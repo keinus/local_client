@@ -1,6 +1,8 @@
 const { completionPresentation } = require('../../../src/agentic/completionStatus');
 const { isAgenticConnectionFailure, failedAgenticInput } = require('./failure-recovery');
 const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope } = require('./follow-ups');
+const { pendingAgenticUserInput, renderAgenticUserInput } = require('./user-input');
 
 function createAgenticView(dependencies: any = {}) {
   const {
@@ -25,7 +27,8 @@ function createAgenticView(dependencies: any = {}) {
     CHAT_ATTACHMENT_ACCEPT,
     CHAT_ATTACHMENT_MAX_COUNT,
     syncSshSheet,
-    syncSlashPicker
+    syncSlashPicker,
+    followUpsAvailable
   } = dependencies;
   const {
     agenticCommandToken,
@@ -88,9 +91,12 @@ function createAgenticView(dependencies: any = {}) {
   }
 
   function syncDraftRunAction() {
-    const button = document.getElementById('startAgenticRunBtn');
-    if (button?.hasAttribute('data-accepts-draft')) {
-      button.disabled = Number(state.agenticAttachmentPendingCount || 0) > 0 || !hasDraftContent(button.dataset.acceptsDraft === 'reply');
+    const pending = state.agenticFollowUpSubmission;
+    const sendingHere = pending && pending.key === composerState?.keyFor();
+    for (const button of document.querySelectorAll('#view-agentic [data-accepts-draft]')) {
+      button.disabled = Number(state.agenticAttachmentPendingCount || 0) > 0 ||
+        Boolean(button.dataset.agenticFollowUpSubmit ? pending : sendingHere) || !hasDraftContent(button.dataset.acceptsDraft === 'reply') ||
+        button.hasAttribute('data-agentic-steering-blocked');
     }
   }
 
@@ -217,8 +223,14 @@ function createAgenticView(dependencies: any = {}) {
       }
     }
     if (composer.hidden !== nextComposer.hidden) composer.hidden = nextComposer.hidden;
-    for (const selector of ['.agentic-workspace-breadcrumb', '.agentic-composer-heading', '.agentic-composer-hint']) {
+    for (const selector of ['.agentic-workspace-breadcrumb', '[data-agentic-follow-up-queue]', '.agentic-composer-heading', '.agentic-composer-hint']) {
       syncPanelNode(composer.querySelector(selector), nextComposer.querySelector(selector));
+    }
+    const question = composer.querySelector('[data-agentic-user-input]');
+    const nextQuestion = nextComposer.querySelector('[data-agentic-user-input]');
+    if (question?.dataset.requestId !== nextQuestion?.dataset.requestId || question?.dataset.runId !== nextQuestion?.dataset.runId) {
+      question?.remove();
+      if (nextQuestion) composer.insertBefore(nextQuestion, composer.querySelector('[data-agentic-follow-up-queue]'));
     }
     const inputShell = composer.querySelector('.composer-input-shell');
     const prompt = inputShell.querySelector('pa-prompt-editor');
@@ -258,7 +270,9 @@ function createAgenticView(dependencies: any = {}) {
     const attachBtn = document.getElementById('attachAgenticFileBtn');
     const attachments = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
     if (attachBtn) {
-      attachBtn.disabled = agenticInputBlocked() || Number(state.agenticAttachmentPendingCount || 0) > 0 || !state.agenticWorkspaceId;
+      const sendingHere = state.agenticFollowUpSubmission?.key && state.agenticFollowUpSubmission.key === composerState?.keyFor();
+      attachBtn.disabled = Boolean(sendingHere) || (agenticInputBlocked() && !followUpScope()) ||
+        Number(state.agenticAttachmentPendingCount || 0) > 0 || !state.agenticWorkspaceId;
     }
     if (!host) return;
     host.classList.toggle('hidden', !attachments.length);
@@ -793,7 +807,48 @@ function createAgenticView(dependencies: any = {}) {
     const label = active ? (stopping ? '중지 중…' : '중지') : startLabel;
     const enabled = active ? context.hasWorkspace : context.canStart && hasDraftContent(Boolean(context.userInput));
     return `<button type="button" id="startAgenticRunBtn" class="composer-send-btn${label === '실행' ? ' send-icon' : ''}"
-      data-agentic-run-action="${active ? 'cancel' : 'start'}"${!active && context.canCompose ? ` data-accepts-draft="${context.userInput ? 'reply' : 'prompt'}"` : ''} title="${escAttr(label)}"${enabled ? '' : ' disabled'}${stopping ? ' aria-disabled="true"' : ''}>${esc(label)}</button>`;
+      data-agentic-run-action="${active ? 'cancel' : 'start'}"${!active && context.canCompose && !context.queue?.starting ? ` data-accepts-draft="${context.userInput ? 'reply' : 'prompt'}"` : ''} title="${escAttr(label)}"${enabled ? '' : ' disabled'}${stopping ? ' aria-disabled="true"' : ''}>${esc(label)}</button>`;
+  }
+
+  function followUpScope() {
+    return followUpsAvailable?.() && activeAgenticFollowUpScope(state, activeAgenticRun(), selectedAgenticRun());
+  }
+
+  function renderFollowUpQueue({ queue, canFollowUp, canStart, userInput, steeringBlocked }) {
+    if (!queue?.items.length) return '<section data-agentic-follow-up-queue hidden></section>';
+    const pauseLabel = {
+      cancelled: '실행 중지로 일시정지',
+      failed: '실행 오류로 일시정지',
+      needs_reply: '답변을 기다리는 중',
+      waiting_approval: '승인을 기다리는 중',
+      blocked: '목표 실행이 중단되어 일시정지',
+      start_failed: '대기 지시 시작 실패'
+    }[queue.paused];
+    return `<section class="agentic-follow-up-queue" data-agentic-follow-up-queue aria-label="후속 지시 대기열">
+      <div class="agentic-follow-up-queue-header">
+        <strong role="status">대기열 ${queue.items.length}건</strong>
+        ${pauseLabel ? `<span role="status">${esc(pauseLabel)}</span>` : ''}
+        ${pauseLabel && canStart && !userInput && queue.paused !== 'needs_reply' ? '<button type="button" class="secondary slim-btn" data-agentic-follow-up-action="resume">대기열 재개</button>' : ''}
+      </div>
+      <ol class="agentic-follow-up-items">
+        ${queue.items.map(item => `<li>
+          <span class="agentic-follow-up-text" title="${escAttr(item.text)}">${esc(item.text)}</span>
+          ${item.attachmentCount ? `<small>첨부 ${item.attachmentCount}개</small>` : ''}
+          ${queue.busyId === item.id ? `<small role="status">${queue.starting ? '시작 중…' : '전송 중…'}</small>` : ''}
+          ${canFollowUp && item.canSteer && !steeringBlocked ? `<button type="button" class="secondary slim-btn" data-agentic-follow-up-action="steer-queued" data-follow-up-id="${escAttr(item.id)}"${queue.busyId ? ' disabled' : ''}>스티어링</button>` : ''}
+          <button type="button" class="secondary slim-btn" data-agentic-follow-up-action="remove" data-follow-up-id="${escAttr(item.id)}" title="이 지시를 대기열에서 삭제"${queue.busyId === item.id ? ' disabled' : ''}>삭제</button>
+        </li>`).join('')}
+      </ol>
+    </section>`;
+  }
+
+  function renderFollowUpActions(context) {
+    const pending = context.followUpPending ? state.agenticFollowUpSubmission.action : '';
+    const disabled = context.attachmentBusy || state.agenticFollowUpSubmission || !hasDraftContent();
+    return `<div class="agentic-follow-up-actions" role="group" aria-label="실행 중 후속 지시">
+      <button type="button" class="secondary slim-btn" data-agentic-follow-up-submit="queue" data-accepts-draft="prompt" title="현재 실행 후 처리 · Enter"${disabled ? ' disabled' : ''}>${pending === 'queue' ? '추가 중…' : '대기열 추가'}</button>
+      <button type="button" class="secondary slim-btn" data-agentic-follow-up-submit="steer" data-accepts-draft="prompt" title="진행 중인 턴에 전달 · Ctrl+Shift+Enter"${context.steeringBlocked ? ' data-agentic-steering-blocked' : ''}${disabled || context.steeringBlocked ? ' disabled' : ''}>${pending === 'steer' ? '전송 중…' : '스티어링'}</button>
+    </div>`;
   }
 
   function renderAgenticComposer(context: any = {}) {
@@ -817,22 +872,24 @@ function createAgenticView(dependencies: any = {}) {
       <div class="composer-shell agentic-composer-panel" data-agentic-composer="true" ${context.hasWorkspace ? '' : 'hidden'}>
         ${historyView.renderAgenticProjectHeader(context.hasWorkspace)}
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
+        ${renderAgenticUserInput(context.liveQuestion, context.run?.runId || context.run?.run_id, { esc, escAttr })}
+        ${renderFollowUpQueue(context)}
         <div class="composer-field">
           <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt"><span>${promptLabel}</span><span data-agentic-composer-status role="status" aria-live="polite" title="${escAttr(activity)}" ${activity ? '' : 'hidden'}>${activity ? ` · ${esc(activity)}` : ''}</span></label></div>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
             <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="${promptLabel}" aria-description="슬래시로 명령과 스킬 열기" aria-expanded="false" placeholder="${placeholder}">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
-            ${renderAgenticCommandMenu(!context.hasWorkspace || context.inputBlocked)}
+            ${renderAgenticCommandMenu(!context.hasWorkspace || context.attachmentBusy || context.followUpPending || (context.inputBlocked && !context.canFollowUp))}
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" title="${approvalHint}">
               <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${approvalLabel}</span>
             </span>
             ${renderAgenticModelControl()}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
-            ${context.userInput ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
+            ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
             ${renderAgenticRunAction(context)}
           </div>
         </div>
-        <div class="agentic-composer-hint"><span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>${context.userInput ? 'Enter 답변 보내기' : 'Enter 실행'} <span>·</span> Shift+Enter 줄바꿈</div>
+        <div class="agentic-composer-hint"><span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>${context.canFollowUp ? (context.steeringBlocked ? 'Enter 대기열 추가' : 'Enter 대기열 추가 · Ctrl+Shift+Enter 스티어링') : context.userInput ? 'Enter 답변 보내기' : 'Enter 실행'} <span>·</span> Shift+Enter 줄바꿈</div>
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
       </div>
     `;
@@ -888,11 +945,17 @@ function createAgenticView(dependencies: any = {}) {
     const reference = Boolean(run && String(run.threadId || run.thread_id || '') !== String(state.agenticThreadId || ''));
     const inputBlocked = agenticInputBlocked(activeRun);
     const attachmentBusy = Number(state.agenticAttachmentPendingCount || 0) > 0;
+    const canFollowUp = Boolean(followUpScope());
+    const queue = reference ? null : currentAgenticFollowUpQueue(state);
+    const followUpPending = Boolean(state.agenticFollowUpSubmission?.key && state.agenticFollowUpSubmission.key === composerState?.keyFor());
     const canCompose = hasWorkspace && !inputBlocked && !reference;
+    const liveQuestion = canFollowUp ? pendingAgenticUserInput(transcript.agenticRunEventList(activeRun)) : null;
+    const nativeReview = canFollowUp && state.agenticWorkspaceKind !== 'ssh' && transcript.agenticCommandFromRun(activeRun)?.command === 'review';
     const composerContext = {
-      hasWorkspace, run: activeRun, inputBlocked, reference, attachmentBusy, canCompose,
+      hasWorkspace, run: activeRun, inputBlocked, reference, attachmentBusy, canCompose, canFollowUp, queue, followUpPending,
       userInput: inputBlocked ? null : agenticThreadUserInput(state.agenticThreadId),
-      canStart: canCompose && !attachmentBusy,
+      liveQuestion, steeringBlocked: Boolean(liveQuestion || nativeReview),
+      canStart: canCompose && !attachmentBusy && !queue?.starting && !followUpPending,
       activeTitle: activeRun ? agenticRunTitle(activeRun) : '새 작업'
     };
     const draft = composerState ? { ...composerState.sync() } : null;

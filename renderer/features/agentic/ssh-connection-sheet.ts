@@ -206,17 +206,17 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
 
   async function chooseRecent(workspaceRecord) {
     reset({ step: 'connecting', busy: true });
-    if (await workspace.applyAgenticWorkspaceSelection(workspaceRecord) === false) return;
     render();
     try {
       const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId: workspaceRecord.id });
-      state.agenticWorkspaceConnectionState = String(out?.connection?.state || 'connected');
+      const connectionState = String(out?.connection?.state || 'connected');
+      if (await workspace.applyAgenticWorkspaceSelection({ ...workspaceRecord, connectionState }) === false) return;
       await refreshApprovals();
       await refreshRuns({ render: false });
       await refreshGit({ render: false });
       flow().open = false;
     } catch (err) {
-      state.agenticWorkspaceConnectionState = 'disconnected';
+      if (state.agenticWorkspaceId === workspaceRecord.id) state.agenticWorkspaceConnectionState = 'disconnected';
       state.agenticRunEvents = [{ type: 'workspace_error', message: err?.message || String(err || 'ssh_reconnect_failed') }];
     }
     render();
@@ -307,8 +307,12 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         reset({ step: 'connecting', busy: true }, invoker);
         render();
         const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId });
+        if (state.agenticWorkspaceId !== workspaceId) return;
         state.agenticWorkspaceConnectionState = String(out?.connection?.state || 'connected');
         flow().open = false;
+        await refreshApprovals();
+        await refreshRuns({ render: false, restoreDraft: true });
+        await refreshGit({ render: false });
       } else if (action === 'disconnect') {
         if (state.agenticRunning) {
           state.agenticRunEvents = [{ type: 'workspace_error', message: '실행 중인 Agentic 작업을 먼저 중지한 뒤 연결을 끊으세요.' }];

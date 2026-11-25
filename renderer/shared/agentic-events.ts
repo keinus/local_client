@@ -36,6 +36,9 @@ function agenticAlwaysRetainEvent(event) {
     'approval_continuation_error',
     'codex_user_input',
     'codex_user_input_answered',
+    'codex_user_input_requested',
+    'codex_user_input_resolved',
+    'user_steer',
     'model_step',
     'completion_evidence',
     'model_attempt_start',
@@ -304,6 +307,7 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
 function agenticEventNeedsTranscriptRender(type) {
   return [
     'codex_goal',
+    'user_steer',
     'final_text',
     'verification_plan',
     'completion_evidence',

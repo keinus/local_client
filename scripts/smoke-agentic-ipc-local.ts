@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 
 async function waitFor(predicate, timeoutMs = 8000) {
@@ -59,10 +60,20 @@ async function main() {
   const electronMock = installElectronMock();
   let mode = 'hold';
   let goalResponses = 0;
+  let questionResponses = 0;
   const upstream = await startCodexResponseServer(({ res }) => {
     if (mode === 'goal') {
       if (++goalResponses === 2) replyCodexCall(res, 'update_goal', { status: 'complete' }, 'goal-complete');
       else replyCodexText(res, goalResponses === 1 ? 'Continue the active goal.' : 'IPC_GOAL_DONE');
+    } else if (mode === 'plan-question') {
+      if (++questionResponses === 1) replyCodexCall(res, 'request_user_input', { questions: [{
+        id: 'method', header: 'Method', question: 'Which method should be in the plan?',
+        isOther: true, isSecret: false, options: [{ label: 'First', description: 'First method' }, { label: 'Second', description: 'Second method' }]
+      }] }, 'plan-question');
+      else replyCodexText(res, '<proposed_plan>\n# Native plan\n\n- Use the chosen method.\n</proposed_plan>');
+    } else if (mode === 'review') {
+      replyCodexText(res, JSON.stringify({ findings: [], overall_correctness: 'patch is correct',
+        overall_explanation: 'IPC_REVIEW_DONE', overall_confidence_score: 0.92 }));
     } else if (mode === 'answer') replyCodexText(res);
     else if (mode === 'fail') res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'controlled provider failure', type: 'invalid_request_error' } }));
   });
@@ -74,11 +85,16 @@ async function main() {
     const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
     saveWorkspaceAgenticRun(workspaceRoot, { runId: 'prior', workspaceId: workspace.id, threadId: 'ipc-thread', model: 'oss-test', status: 'completed',
       prompt: 'Prior user request', finalText: 'Prior assistant answer', messages: [{ role: 'user', content: 'Prior user request' }],
+      events: [
+        { type: 'tool_start', step: 1, callId: 'validation', tool: 'terminal', input: { command: 'echo workspace' } },
+        { type: 'tool_result', step: 1, callId: 'validation', tool: 'terminal', output: { stdout: 'workspace' } }
+      ],
       startedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
-    lifecycle = registerIpc({ dataRoot, logFile: path.join(dataRoot, 'test.log'),
+    const register = (root) => registerIpc({ dataRoot: root, logFile: path.join(root, 'test.log'),
       runtimeState: { appliedConfig: { upstream: { baseUrl: upstream.baseUrl, model: 'oss-test' }, apiPaths: {},
         rag: { enabledDefault: false }, wiki: {}, agentic: { rag: { enabled: false } } }, upstreamToken: '' },
       historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} } });
+    lifecycle = register(dataRoot);
     const invoke = (name, payload) => electronMock.handlers.get('agentic:' + name)({}, payload);
     const draftContext = { workspaceId: workspace.id, threadId: 'ipc-thread' };
     await invoke('save-draft', { ...draftContext, text: 'Current request', token: 'submitted-revision', attachments: [] });
@@ -87,7 +103,11 @@ async function main() {
     const accepted = await invoke('start-run', { ...draftContext, runId: 'ipc-native', prompt: 'Current request', model: 'oss-test', draftToken: 'submitted-revision' });
     assert(accepted.accepted && accepted.status === 'running');
     assert.equal((await invoke('read-drafts', draftContext)).drafts.length, 0, 'the main process must clear an accepted draft even if the renderer has gone away');
-    await waitFor(() => upstream.requests[0], 20000);
+    await waitFor(() => {
+      const run = getWorkspaceAgenticRun(workspaceRoot, 'ipc-native');
+      if (run?.status === 'failed') throw new Error('Native IPC fixture failed before generation: ' + run.error);
+      return upstream.requests[0];
+    }, 20000);
     const input = JSON.stringify(upstream.requests[0].body.input);
     assert(input.includes('Prior user request') && input.includes('Prior assistant answer') && input.includes('Current request'));
     assert.equal((await invoke('get-run', { workspaceId: workspace.id, runId: 'ipc-native' })).run.status, 'running');
@@ -97,17 +117,83 @@ async function main() {
     assert(electronMock.sentRunEvents.some((row) => row.payload?.runId === 'ipc-native'));
     mode = 'answer';
     await invoke('start-run', { workspaceId: workspace.id, threadId: 'ipc-thread', runId: 'ipc-followup', prompt: 'Follow-up request', model: 'oss-test' });
-    await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-followup')?.status === 'completed', 20000);
+    const followup = await waitFor(() => {
+      const row = getWorkspaceAgenticRun(workspaceRoot, 'ipc-followup');
+      return row && row.status !== 'running' && row;
+    }, 20000);
+    assert.equal(followup.status, 'completed', followup.error);
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('Codex fixture answer'));
+
+    mode = 'hold';
+    const queueScope = { workspaceId: workspace.id, threadId: 'queue-thread' };
+    const activeFollowUp = { ...queueScope, runId: 'ipc-queue-active' };
+    const changeFollowUps = (action, payload = {}) => invoke('follow-ups', { ...activeFollowUp, ...payload, action });
+    const queueStart = upstream.requests.length;
+    await invoke('start-run', { ...activeFollowUp, prompt: 'Original task', model: 'oss-test' });
+    const held = await waitFor(() => upstream.requests[queueStart], 20000);
+    await invoke('save-draft', { ...queueScope, text: 'First queued task', token: 'first-queued-revision', attachments: [] });
+    const queueFile = { kind: 'text', name: 'queue.txt', text: 'Saved queue attachment', textLength: 22 };
+    const firstQueued = await changeFollowUps('queue', { rawPrompt: 'First queued task', draftToken: 'first-queued-revision',
+      attachments: [queueFile], submittedAttachments: [queueFile], userContent: [{ type: 'text', text: 'First queued task\nSaved queue attachment' }] });
+    const secondQueued = await changeFollowUps('queue', { rawPrompt: 'Second queued task' });
+    const removed = await changeFollowUps('queue', { rawPrompt: 'Never execute this queued task' });
+    await changeFollowUps('remove', { id: removed.id });
+    const steerQueued = await changeFollowUps('queue', { rawPrompt: 'Steer from the queue' });
+    await assert.rejects(changeFollowUps('steer', { threadId: 'different-thread', rawPrompt: 'Wrong scope' }), /no_active_run/);
+    await changeFollowUps('steer', { rawPrompt: 'Steer from the composer' });
+    await changeFollowUps('steer-queued', { id: steerQueued.id });
+    assert.equal((await invoke('read-drafts', queueScope)).drafts.length, 0);
+    const waiting = await invoke('list-runs', queueScope);
+    assert.deepEqual(waiting.followUps.threads.find(row => row.threadId === queueScope.threadId).items.map(row => row.id),
+      [firstQueued.id, secondQueued.id], 'the main process owns the ordered queue');
+    assert(waiting.runs.every(row => row.runId !== firstQueued.id && row.runId !== secondQueued.id));
+    assert.equal(upstream.requests.length, queueStart + 1, 'queued requests must wait for the active run');
+    mode = 'answer';
+    replyCodexText(held.res, 'Original result');
+    const secondCompleted = await waitFor(() => {
+      const row = getWorkspaceAgenticRun(workspaceRoot, secondQueued.id);
+      return row && row.status !== 'running' && row;
+    }, 20000);
+    assert.equal(secondCompleted.status, 'completed', secondCompleted.error);
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, firstQueued.id).prompt, 'First queued task');
+    assert.equal((await invoke('get-run', { ...queueScope, runId: firstQueued.id, includeAttachments: true })).attachments[0].text, queueFile.text);
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, removed.id), null);
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, steerQueued.id), null);
+    const queueEvents = electronMock.sentRunEvents.filter(row => row.channel === 'agentic:run-event').map(row => row.payload);
+    const terminalIndex = id => queueEvents.findIndex(row => row.runId === id && row.event.type === 'run_terminal');
+    const startedIndex = id => queueEvents.findIndex(row => row.runId === id && row.event.type === 'queued_run_started');
+    assert(terminalIndex(activeFollowUp.runId) >= 0 && startedIndex(firstQueued.id) > terminalIndex(activeFollowUp.runId));
+    assert(terminalIndex(firstQueued.id) >= 0 && startedIndex(secondQueued.id) > terminalIndex(firstQueued.id));
+    assert.deepEqual(getWorkspaceAgenticRun(workspaceRoot, activeFollowUp.runId).events
+      .filter(event => event.type === 'user_steer').map(event => event.text), ['Steer from the composer', 'Steer from the queue']);
+
     mode = 'hold';
     const beforeCancel = upstream.requests.length;
-    await invoke('start-run', { workspaceId: workspace.id, threadId: 'cancel-thread', runId: 'ipc-cancel', prompt: 'Hold until cancellation', model: 'oss-test' });
+    const cancelScope = { workspaceId: workspace.id, threadId: 'cancel-thread', runId: 'ipc-cancel' };
+    await invoke('start-run', { ...cancelScope, prompt: 'Hold until cancellation', model: 'oss-test' });
     await waitFor(() => upstream.requests.length > beforeCancel, 20000);
-    await invoke('cancel-run', { workspaceId: workspace.id, runId: 'ipc-cancel' });
+    const paused = await invoke('follow-ups', { ...cancelScope, action: 'queue', rawPrompt: 'Run only after resuming' });
+    await invoke('cancel-run', cancelScope);
     await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-cancel')?.status === 'cancelled', 20000);
+    assert.equal((await invoke('list-runs', cancelScope)).followUps.threads.find(row => row.threadId === cancelScope.threadId).paused, 'cancelled');
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, paused.id), null);
+    mode = 'answer';
+    await invoke('follow-ups', { ...cancelScope, action: 'resume' });
+    await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, paused.id)?.status === 'completed', 20000);
+
+    mode = 'hold';
+    const failureScope = { workspaceId: workspace.id, threadId: 'failure-thread', runId: 'ipc-fail' };
+    const failureStart = upstream.requests.length;
+    const attachment = { kind: 'text', name: 'example.txt', text: 'Full workspace attachment', textLength: 25 };
+    await invoke('start-run', { ...failureScope, prompt: 'Provider failure case', model: 'oss-test',
+      attachments: [attachment], submittedAttachments: [attachment] });
+    const failing = await waitFor(() => upstream.requests[failureStart], 20000);
+    const pausedAfterFailure = await invoke('follow-ups', { ...failureScope, action: 'queue', rawPrompt: 'Keep this queued after failure' });
     mode = 'fail';
-    await invoke('start-run', { workspaceId: workspace.id, threadId: 'failure-thread', runId: 'ipc-fail', prompt: 'Provider failure case', model: 'oss-test' });
+    failing.res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'controlled provider failure', type: 'invalid_request_error' } }));
     await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-fail')?.status === 'failed', 20000);
+    assert.equal((await invoke('list-runs', failureScope)).followUps.threads.find(row => row.threadId === failureScope.threadId).paused, 'failed');
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, pausedAfterFailure.id), null);
     assert((await invoke('list-approvals', { workspaceId: workspace.id })).approvals.length === 0);
     mode = 'goal';
     const objective = 'Use the attached reference to finish the goal.';
@@ -121,7 +207,82 @@ async function main() {
     assert.equal(goalRun.completionEvidence.goal.status, 'complete');
     assert.match(goalRun.finalText, /IPC_GOAL_DONE/);
     assert(JSON.stringify(upstream.requests[beforeGoal].body.input).includes('ATTACHMENT_EVIDENCE'));
-    console.log('PASS: Electron IPC starts native Codex, persists streamed results, resumes history and handles cancellation/provider failures');
+    const waitForRun = id => waitFor(() => {
+      const row = getWorkspaceAgenticRun(workspaceRoot, id);
+      return row && row.status !== 'running' && row;
+    }, 20000);
+
+    const beforeClear = upstream.requests.length;
+    await invoke('start-run', { workspaceId: workspace.id, threadId: 'goal-thread', runId: 'ipc-goal-clear', prompt: '/goal clear', model: 'oss-test' });
+    const clearedGoal = await waitForRun('ipc-goal-clear');
+    assert.equal(clearedGoal.status, 'completed', clearedGoal.error);
+    assert.match(clearedGoal.finalText, /목표를 삭제했습니다/);
+    assert(clearedGoal.events.some(event => event.type === 'codex_goal' && event.output.goal === null));
+    assert.equal(upstream.requests.length, beforeClear, 'clearing a persisted goal must not start a model turn');
+
+    mode = 'plan-question';
+    const questionScope = { workspaceId: workspace.id, threadId: 'plan-thread', runId: 'ipc-plan' };
+    const beforePlan = upstream.requests.length;
+    await invoke('start-run', { ...questionScope, prompt: '/plan Prepare a small plan', model: 'oss-test' });
+    const question = await waitFor(() => electronMock.sentRunEvents.find(row => row.payload?.runId === questionScope.runId
+      && row.payload.event?.type === 'codex_user_input_requested')?.payload.event.output, 12000);
+    assert.equal((await invoke('get-run', questionScope)).run.status, 'running');
+    assert.equal(upstream.requests.length, beforePlan + 1);
+    assert.match(JSON.stringify(upstream.requests[beforePlan].body.input), /Plan Mode/i, 'the provider must receive the native plan instructions');
+    const answer = { ...questionScope, requestId: question.requestId, answers: { method: 'A custom method' } };
+    assert.throws(() => invoke('answer-user-input', { ...answer, threadId: 'wrong-thread' }), /agentic_user_input_expired/);
+    assert.deepEqual(await invoke('answer-user-input', answer), { ok: true });
+    assert.throws(() => invoke('answer-user-input', answer), /agentic_user_input_expired/);
+    const plan = await waitForRun(questionScope.runId);
+    assert.equal(plan.status, 'completed', plan.error);
+    assert.match(plan.finalText, /Native plan/);
+    assert.match(JSON.stringify(upstream.requests.at(-1).body.input), /A custom method/);
+    assert.equal(plan.events.filter(event => event.type === 'codex_thread').length, 1);
+    assert(plan.events.some(event => event.type === 'codex_user_input_resolved'));
+
+    mode = 'review';
+    const git = (args) => execFileSync('git', args, { cwd: workspaceRoot, stdio: 'pipe' });
+    git(['init', '-q']);
+    fs.writeFileSync(path.join(workspaceRoot, 'review.txt'), 'Before review\n');
+    git(['add', '--', 'review.txt']);
+    git(['-c', 'user.name=IPC fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'review baseline']);
+    fs.writeFileSync(path.join(workspaceRoot, 'review.txt'), 'After review\n');
+    await invoke('start-run', { workspaceId: workspace.id, threadId: 'review-thread', runId: 'ipc-review', prompt: '/review', model: 'oss-test' });
+    const review = await waitForRun('ipc-review');
+    assert.equal(review.status, 'completed', review.error);
+    assert.match(review.finalText, /IPC_REVIEW_DONE/);
+
+    await invoke('save-draft', { ...draftContext, active: true });
+    const imageDraft = { kind: 'image', name: 'draft.png', mime: 'image/png', dataUrl: 'data:image/png;base64,YQ==' };
+    await invoke('save-draft', { ...draftContext, text: 'Workspace draft', token: 'restored-revision', attachments: [imageDraft] });
+    await invoke('save-draft', { ...draftContext, text: 'Workspace draft after edit', token: 'final-revision' });
+    await lifecycle.beginShutdown('restart_with_fresh_profile');
+    const codexHome = path.join(dataRoot, 'agentic', 'codex');
+    assert(!fs.existsSync(path.join(codexHome, 'sessions')), 'the app data directory must not retain native conversations');
+    assert(!fs.existsSync(path.join(codexHome, 'app-threads')), 'the app data directory must not retain native thread mappings');
+    const freshDataRoot = path.join(dataRoot, 'fresh-profile');
+    const reopened = ensureAgenticWorkspace(freshDataRoot, workspaceRoot);
+    lifecycle = register(freshDataRoot);
+    const drafts = await invoke('read-drafts', { workspaceId: reopened.id });
+    assert.equal(drafts.drafts[0]?.text, 'Workspace draft after edit');
+    assert.equal(drafts.drafts[0]?.attachments[0]?.dataUrl, imageDraft.dataUrl);
+    assert.equal(drafts.activeThreadId, draftContext.threadId);
+    assert((await invoke('list-runs', { workspaceId: reopened.id })).runs.some((row) => row.runId === 'ipc-followup'));
+    assert.equal((await invoke('get-execution-log', { workspaceId: reopened.id, runId: 'prior', recordId: 'tool:1:validation' })).record.response.stdout,
+      'workspace', 'tool output comes from the selected workspace');
+    const failed = await invoke('get-run', { workspaceId: reopened.id, runId: 'ipc-fail', includeAttachments: true });
+    assert.equal(failed.attachments[0].text, attachment.text);
+    assert.equal((await invoke('get-run', { workspaceId: reopened.id, runId: 'ipc-fail' })).attachments, undefined);
+    await assert.rejects(invoke('list-runs', { threadId: 'ipc-thread' }), /workspace_required/);
+    mode = 'answer';
+    await invoke('start-run', { ...draftContext, workspaceId: reopened.id, runId: 'ipc-after-restart', prompt: 'Continue after restart' });
+    await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-after-restart')?.status === 'completed', 20000);
+    assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('Follow-up request'));
+    assert.equal(getWorkspaceAgenticRun(workspaceRoot, 'ipc-after-restart').events.find((event) => event.type === 'codex_thread')?.output.threadId,
+      completed.events.find((event) => event.type === 'codex_thread')?.output.threadId, 'the native thread must resume from the workspace');
+    await invoke('start-run', { workspaceId: reopened.id, threadId: 'goal-thread', runId: 'ipc-goal-cleared', prompt: '/goal clear', model: 'oss-test' });
+    assert.match((await waitForRun('ipc-goal-cleared')).finalText, /삭제할 목표가 없습니다/, 'the deleted goal must stay deleted after reopening the workspace');
+    console.log('PASS: Electron IPC resumes native Codex, runs review and plan, replies in the same turn, and clears a persisted goal');
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');
     await upstream.close();

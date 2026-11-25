@@ -101,13 +101,15 @@ function createDesktopRunCoordinator(options: any = {}) {
     return envelope;
   }
 
-  function persist(entry) {
+  async function persist(entry) {
     try {
-      options.persistRun?.(publicSnapshot(entry), {
-        workspaceRoot: String(entry.run.workspaceRoot || '')
+      await options.persistRun?.(publicSnapshot(entry), {
+        workspaceRoot: String(entry.run.workspaceRoot || ''), history: entry.history
       });
-    } catch {
-      // Runtime and session state remain authoritative when workspace history is unavailable.
+      return true;
+    } catch (error) {
+      options.onPersistenceError?.(error, entry.run);
+      return false;
     }
   }
 
@@ -142,7 +144,19 @@ function createDesktopRunCoordinator(options: any = {}) {
     }
   }
 
-  function settle(entry, rawResult: any = {}) {
+  async function finish(entry, terminalEnvelope) {
+    const result = publicSnapshot(entry);
+    entry.result = result;
+    if (!await persist(entry)) terminalEnvelope.event.output.historySaved = false;
+    if (entry.controller.signal.aborted) result.stopRequested = true;
+    publish(terminalEnvelope);
+    active.delete(entry.run.runId);
+    rememberResult(entry.run.runId, result);
+    options.onSettled?.(result);
+    return result;
+  }
+
+  async function settle(entry, rawResult: any = {}) {
     if (entry.terminal) return entry.result;
     entry.terminal = true;
     const status = ['completed', 'waiting_approval'].includes(String(rawResult.status || ''))
@@ -172,13 +186,7 @@ function createDesktopRunCoordinator(options: any = {}) {
         completedAt: entry.run.completedAt
       }
     }, false, true);
-    const result = publicSnapshot(entry);
-    entry.result = result;
-    persist(entry);
-    publish(terminalEnvelope);
-    active.delete(entry.run.runId);
-    rememberResult(entry.run.runId, result);
-    return result;
+    return await finish(entry, terminalEnvelope);
   }
 
   function normalizedErrorDetails(error, entry) {
@@ -189,7 +197,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     }));
   }
 
-  function settleFailure(entry, error) {
+  async function settleFailure(entry, error) {
     if (entry.terminal) return entry.result;
     const cancelled = entry.controller.signal.aborted || (error?.name === 'AbortError' && !/timeout/i.test(String(error.code || error.message || '')));
     const status = cancelled ? 'cancelled' : 'failed';
@@ -241,19 +249,21 @@ function createDesktopRunCoordinator(options: any = {}) {
         completedAt: entry.run.completedAt
       }
     }, false, true);
-    const result = publicSnapshot(entry);
-    entry.result = result;
-    persist(entry);
-    publish(terminalEnvelope);
-    active.delete(entry.run.runId);
-    rememberResult(entry.run.runId, result);
-    return result;
+    return await finish(entry, terminalEnvelope);
   }
 
-  function start({ run, executeOptions }: any = {}) {
+  function findActiveRun({ workspaceId, threadId }) {
+    for (const { run } of active.values()) {
+      if (run.workspaceId === workspaceId && run.threadId === threadId) return run;
+    }
+    return null;
+  }
+
+  function start({ run, executeOptions, history, queued }: any = {}) {
     const runId = String(run?.runId || '').trim();
     if (!runId) throw new Error('run_id_required');
     if (active.has(runId)) throw new Error('agentic_run_already_active');
+    if (run.workspaceId && run.threadId && findActiveRun(run)) throw new Error('agentic_thread_already_running');
     if (!options.runService || typeof options.runService.execute !== 'function') {
       throw new Error('agentic_run_service_required');
     }
@@ -277,6 +287,7 @@ function createDesktopRunCoordinator(options: any = {}) {
         lastSequence: initialSequence
       },
       controller,
+      history,
       events: initialEvents,
       sequence: initialSequence,
       attemptSnapshots: new Map(),
@@ -286,13 +297,22 @@ function createDesktopRunCoordinator(options: any = {}) {
     };
     recentResults.delete(runId);
     active.set(runId, entry);
-    persist(entry);
-    entry.settled = Promise.resolve()
-      .then(() => options.runService.execute({
-        ...(executeOptions || {}),
-        signal: controller.signal,
-        onEvent: (event) => appendEvent(entry, event)
-      }))
+    entry.started = persist(entry);
+    entry.settled = entry.started
+      .then((saved) => {
+        if (!saved && options.requireInitialPersist) throw new Error('agentic_workspace_history_write_failed');
+        if (queued) {
+          const { model, prompt, rawPrompt, attachments, workspaceAttachments, agenticCommand } = entry.run;
+          appendEvent(entry, { type: 'queued_run_started', output: { model, prompt, rawPrompt, attachments, workspaceAttachments, agenticCommand, startedAt } });
+        }
+        return options.runService.execute({
+          ...(executeOptions || {}),
+          signal: controller.signal,
+          onSteerReady: handler => { entry.steer = handler; },
+          onUserInputReady: handler => { entry.answerUserInput = handler; },
+          onEvent: (event) => appendEvent(entry, event)
+        });
+      })
       .then((result) => settle(entry, result))
       .catch((error) => settleFailure(entry, error));
     return publicSnapshot(entry);
@@ -308,6 +328,24 @@ function createDesktopRunCoordinator(options: any = {}) {
       .filter((entry) => !filter.workspaceId || entry.run.workspaceId === filter.workspaceId)
       .filter((entry) => !filter.threadId || entry.run.threadId === filter.threadId)
       .map(publicSnapshot);
+  }
+
+  async function steer({ runId, workspaceId, threadId }, input) {
+    const entry = active.get(runId);
+    if (!entry || entry.terminal || entry.controller.signal.aborted || entry.run.workspaceId !== workspaceId || entry.run.threadId !== threadId) {
+      throw new Error('no_active_run');
+    }
+    if (!entry.steer) throw new Error('agentic_steer_unavailable');
+    await entry.steer(input);
+  }
+
+  function answerUserInput({ runId, workspaceId, threadId }, input) {
+    const entry = active.get(runId);
+    if (!entry?.answerUserInput || entry.terminal || entry.controller.signal.aborted
+      || entry.run.workspaceId !== workspaceId || entry.run.threadId !== threadId) {
+      throw new Error('agentic_user_input_expired');
+    }
+    entry.answerUserInput(input);
   }
 
   async function waitForRun(runId) {
@@ -348,9 +386,14 @@ function createDesktopRunCoordinator(options: any = {}) {
 
   return {
     start,
+    waitForStart: runId => active.get(runId)?.started,
     getSnapshot,
+    getRecentResult: runId => recentResults.get(runId),
+    findActiveRun,
     listSnapshots,
     cancel,
+    steer,
+    answerUserInput,
     waitForRun,
     shutdown
   };

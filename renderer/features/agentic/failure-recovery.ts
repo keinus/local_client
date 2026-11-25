@@ -32,8 +32,9 @@ function failedAgenticInput(run, lockedModel = '') {
   const files = run?.submittedAttachments || run?.attachments;
   const model = String(run?.model || '').trim();
   const knownFiles = Array.isArray(files);
-  const canRetry = Boolean(prompt.trim() && model && (!lockedModel || model === lockedModel) && knownFiles && files.every(file =>
-    file?.kind === 'text' ? originalTextAttachment(file).trim() : originalImageDataUrl(file) || file?.path));
+  const canRetry = Boolean(prompt.trim() && model && (!lockedModel || model === lockedModel) && knownFiles &&
+    (run.workspaceAttachments === true || files.every(file =>
+      file?.kind === 'text' ? originalTextAttachment(file).trim() : originalImageDataUrl(file) || file?.path)));
   return { prompt, model, files: knownFiles ? files : [], knownFiles, canRetry };
 }
 

@@ -1,6 +1,7 @@
 const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 const { mergeRunStatus } = require('../../../src/agentic/runStatus');
+const { pendingAgenticUserInput } = require('./user-input');
 
 function createAgenticTranscript(dependencies: any = {}) {
   const {
@@ -79,12 +80,12 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticCommandOptions() {
     const descriptions = {
-      goal: '목표를 저장하고 완료할 때까지 자동으로 이어서 실행',
+      goal: '목표를 저장해 자동 실행 · /goal clear로 삭제',
       'document-organize': '원문을 보관하고 전체 내용을 여러 Wiki 문서로 작성',
-      plan: '파일과 검증 단계를 포함한 구현 계획',
+      plan: 'Codex Plan 모드에서 구현 계획 작성',
       implement: '기능 구현과 테스트·검증',
       debug: '오류 재현, 원인 분석과 수정',
-      review: '변경 사항의 버그와 회귀 검토',
+      review: '로컬 변경 리뷰 · --base 브랜치 · --commit SHA',
       delegate: '독립적인 작업을 나누어 위임',
       design: '프로젝트 디자인 지침으로 UI 작업',
       misra: 'Airgap Docs MCP의 MISRA 룰북 조회'
@@ -268,6 +269,9 @@ function createAgenticTranscript(dependencies: any = {}) {
         const evidence = completionForRun({ ...run, events: agenticRunEventList(run) });
         if (evidence?.answeredRunId) group.answered.add(evidence.answeredRunId);
         if (run.status === 'completed' && evidence?.engine === 'codex') {
+          const command = agenticCommandFromRun(run);
+          const clearedGoal = command?.command === 'goal' && /^(?:clear|삭제)$/i.test(String(command.prompt ?? run.prompt ?? '').trim());
+          if (clearedGoal || command?.command === 'review') continue;
           const turn = { id, time: runTime(run), index };
           if (!group.latest || isLater(turn, group.latest)) group.latest = turn;
         }
@@ -733,6 +737,12 @@ function createAgenticTranscript(dependencies: any = {}) {
       const type = String(event.type || event.event || '').trim();
       const attemptId = String(event.attemptId || event.attempt_id || '').trim();
       const step = Number(event.step || 0) || 0;
+      if (type === 'user_steer') {
+        reasoningIsLast = false;
+        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_steer', event.ipcSequence || index),
+          kind: 'user_steer', step, text: event.text, output: event.output });
+        continue;
+      }
       if (type === 'artifact_created') {
         reasoningIsLast = false;
         const output = event.output || {};
@@ -1221,6 +1231,8 @@ function createAgenticTranscript(dependencies: any = {}) {
       codex_goal: 'Goal 상태',
       codex_user_input: '질문 도착',
       codex_user_input_answered: '답변 보냄',
+      user_steer: '스티어링',
+      queued_run_started: '대기 지시 실행',
       model_step: 'LLM 응답 수신',
       completion_review: '종료 검토',
       completion_review_progress: '검토 진행',
@@ -1392,6 +1404,9 @@ function createAgenticTranscript(dependencies: any = {}) {
       source: 'run_status'
     };
     const events = agenticRunEventList(run);
+    if (status === 'running' && pendingAgenticUserInput(events)) {
+      return { ...base, activityLabel: '답변 대기 중', tone: 'warning', source: 'codex_user_input_requested' };
+    }
     function activityFromEvent(event) {
       const type = String(event.type || event.event || '').trim();
       if (type === 'codex_goal' && event.output?.goal) {

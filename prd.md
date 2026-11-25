@@ -208,7 +208,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 ### 7.5 Agentic workspace
 
-앱 실행 기록은 `data/agentic`, Codex 상태는 `data/agentic/codex`에 저장한다. workspace의 `.agentic/policy.json`을 native 권한으로 전달하고 추가 실행은 Codex의 approval-gated 요청에 응답한다.
+Agentic은 선택한 workspace의 `.agentic/history/`에서 작업 기록, Codex 세션, 첨부, 초안을 읽고 저장한다. Windows 실행 환경은 앱의 `data/agentic/codex`에 둔다. workspace의 `.agentic/policy.json`을 native 권한으로 전달하고 추가 실행은 Codex의 approval-gated 요청에 응답한다.
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |

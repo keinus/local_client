@@ -1,3 +1,5 @@
+const { applyAgenticFollowUpSnapshot } = require('./follow-ups');
+
 function createAgenticThreadId() {
   return `agentic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -32,7 +34,6 @@ function createAgenticWorkspace(dependencies: any = {}) {
   } = modelService;
   const {
     loadStoredAgenticWorkspaceId,
-    saveStoredAgenticThreadId,
     saveStoredAgenticWorkspaceId
   } = storage;
   let indexRequest = null;
@@ -160,6 +161,19 @@ function createAgenticWorkspace(dependencies: any = {}) {
     return (currentId ? runs.find((run) => agenticRunIdValue(run) === currentId) : null) || selectedAgenticRun();
   }
 
+  function runningAgenticRunInThread(threadId) {
+    return state.agenticRuns?.find(run => agenticRunThreadId(run) === threadId && String(run.status || '').trim().toLowerCase() === 'running') || null;
+  }
+
+  function activateAgenticThread(threadId, runId) {
+    composerState?.activate(threadId);
+    state.agenticThreadId = threadId;
+    const running = runningAgenticRunInThread(threadId);
+    state.agenticRunId = agenticRunIdValue(running) || runId;
+    state.agenticRunning = Boolean(running);
+    state.agenticModel = resolveAgenticModelSelection();
+  }
+
   function explicitlySelectedAgenticRun() {
     const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const selectedId = String(state.agenticSelectedRunId || '').trim();
@@ -262,6 +276,15 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const workspaceId = String(state.agenticWorkspaceId || '').trim();
     const refreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
     state.agenticRunsRefreshGeneration = refreshGeneration;
+    if (options.restoreDraft && composerState) {
+      const threadId = await composerState.loadWorkspace(workspaceId);
+      if (state.agenticWorkspaceId !== workspaceId || state.agenticRunsRefreshGeneration !== refreshGeneration) return;
+      if (threadId) {
+        restoredThreadId = threadId;
+        preserveSelectedThread = true;
+        composerState.activate(threadId, workspaceId);
+      }
+    }
     const autoSelect = options.autoSelect !== false;
     if (!state.agenticRuns?.length) {
       state.agenticHistoryPending = 'recent';
@@ -288,6 +311,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
       throw error;
     }
     if (refreshGeneration !== state.agenticRunsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
+    applyAgenticFollowUpSnapshot(state, out.followUps);
     if (threadToRestore) restoredThreadId = '';
     if (state.agenticHistoryPending === 'recent') state.agenticHistoryPending = '';
     if (state.agenticHistoryError?.kind === 'recent') state.agenticHistoryError = null;
@@ -323,13 +347,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticModel = lockedModel || resolveAgenticModelSelection();
     const previousActiveId = String(state.agenticRunId || '').trim();
     const currentThreadId = String(state.agenticThreadId || '').trim();
-    const runningRun = state.agenticRuns.find((run) => (
-      String(run?.status || '').trim().toLowerCase() === 'running' &&
-      agenticRunIdValue(run) === previousActiveId
-    )) || state.agenticRuns.find((run) => (
-      String(run?.status || '').trim().toLowerCase() === 'running' &&
-      agenticRunThreadId(run) === currentThreadId
-    )) || state.agenticRuns.find((run) => String(run?.status || '').trim().toLowerCase() === 'running');
+    const runningRun = runningAgenticRunInThread(currentThreadId);
     const activeId = agenticRunIdValue(runningRun);
     state.agenticRunning = Boolean(activeId);
     if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
@@ -345,7 +363,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     }
     if (activeId) {
       state.agenticRunId = activeId;
-    } else if (!previousActiveId || !state.agenticRuns.some((run) => agenticRunIdValue(run) === previousActiveId)) {
+    } else if (!state.agenticRuns.some(run => agenticRunIdValue(run) === previousActiveId && agenticRunThreadId(run) === currentThreadId)) {
       state.agenticRunId = state.agenticSelectedRunId;
     }
     if (!activeId && state.agenticRunId === state.agenticSelectedRunId) {
@@ -353,8 +371,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
       const threadId = agenticRunThreadId(selected);
       if (threadId && threadId !== state.agenticThreadId) {
         capturePrompt?.();
-        composerState?.activate(threadId);
-        state.agenticThreadId = threadId;
+        activateAgenticThread(threadId, state.agenticSelectedRunId);
       }
     }
     if (state.agenticTaskSearchQuery?.trim() || state.agenticHistoryLimit > 100) void loadHistoryIndex();
@@ -379,7 +396,6 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticModel = defaultAgenticModelId();
     state.agenticFinalReplayChunksByRunId = {};
     resetOutputScrollState();
-    saveStoredAgenticThreadId(threadId);
     render({ preserveMessages: false });
     const workspaceId = state.agenticWorkspaceId;
     void refreshAgenticRuns({ autoSelect: false }).catch(() => {
@@ -396,11 +412,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticSelectedRunId = agenticRunIdValue(run);
     if (!blocked) {
       const threadId = agenticRunThreadId(run) || state.agenticThreadId;
-      composerState?.activate(threadId);
-      state.agenticThreadId = threadId;
-      state.agenticRunId = agenticRunIdValue(run);
-      state.agenticModel = agenticThreadModel(threadId) || resolveAgenticModelSelection();
-      saveStoredAgenticThreadId(threadId);
+      activateAgenticThread(threadId, state.agenticSelectedRunId);
     }
     state.agenticTaskInboxOpen = false;
     resetHistorySearch();
@@ -465,13 +477,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const archived = !run && state.agenticHistoryIndex?.find(row => agenticRunThreadId(row) === threadId);
     if (archived) return loadArchivedRun(archived);
     capturePrompt?.();
-    composerState.activate(threadId);
-    state.agenticRunId = agenticRunIdValue(run);
+    activateAgenticThread(threadId, agenticRunIdValue(run));
     state.agenticSelectedRunId = state.agenticRunId;
     state.agenticTaskInboxOpen = false;
     resetHistorySearch();
-    state.agenticModel = agenticThreadModel(threadId) || resolveAgenticModelSelection();
-    saveStoredAgenticThreadId(threadId);
     resetOutputScrollState();
     render({ preserveMessages: false });
     return true;

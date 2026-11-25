@@ -65,6 +65,8 @@ contextBridge.exposeInMainWorld('appApi', {
   getAgenticRun: (payload) => ipcRenderer.invoke('agentic:get-run', payload),
   getAgenticExecutionLog: (payload) => ipcRenderer.invoke('agentic:get-execution-log', payload),
   startAgenticRun: (payload) => ipcRenderer.invoke('agentic:start-run', payload),
+  answerAgenticUserInput: (payload) => ipcRenderer.invoke('agentic:answer-user-input', payload),
+  updateAgenticFollowUps: (payload) => ipcRenderer.invoke('agentic:follow-ups', payload),
   cancelAgenticRun: (payload) => ipcRenderer.invoke('agentic:cancel-run', payload),
   listAgenticProcesses: (payload) => ipcRenderer.invoke('agentic:list-processes', payload),
   getAgenticProcess: (payload) => ipcRenderer.invoke('agentic:get-process', payload),
@@ -182,6 +184,11 @@ contextBridge.exposeInMainWorld('appApi', {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('agentic:run-event', wrapped);
     return () => ipcRenderer.removeListener('agentic:run-event', wrapped);
+  },
+  onAgenticFollowUpState: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('agentic:follow-up-state', wrapped);
+    return () => ipcRenderer.removeListener('agentic:follow-up-state', wrapped);
   },
   onAgenticSshConnectionState: (listener) => {
     const wrapped = (_event, payload) => listener(payload);

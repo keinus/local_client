@@ -1,6 +1,9 @@
 const { openAgenticSessionDb } = require('./sessionDb');
 const { CHAT_ATTACHMENT_MAX_BYTES, sanitizeChatAttachmentMetadata } = require('../attachmentStore');
 const { asString } = require('../ipc/payload');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+const { agenticStateDbPath } = require('./privateHome');
 
 function draftAttachments(rows) {
   if (!Array.isArray(rows) || rows.length > 4) throw new Error('invalid_draft:attachments');
@@ -106,4 +109,111 @@ function createAgenticDraftStore(dataRoot) {
   return { read, save, accept, close };
 }
 
-module.exports = { createAgenticDraftStore };
+function createWorkspaceAgenticDraftStore(dataRoot, openHistory) {
+  const pendingByWorkspace = new Map();
+  const fileName = 'drafts.json';
+  const attachmentFile = key => `draft-attachments/${key}.json`;
+  const validAttachmentKey = key => typeof key === 'string' && /^[a-f0-9-]{36}$/.test(key);
+
+  async function saveAttachments(files, attachments) {
+    if (!attachments.length) return '';
+    const key = crypto.randomUUID();
+    await files.ensureGitignore();
+    await files.writeJson(attachmentFile(key), attachments);
+    return key;
+  }
+
+  function readLegacy(workspaceId) {
+    const file = agenticStateDbPath(dataRoot);
+    if (!fs.existsSync(file)) return null;
+    const Database = require('better-sqlite3');
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agentic_drafts'").get()) return null;
+      const activeThreadId = db.prepare('SELECT thread_id FROM agentic_draft_selection WHERE workspace_id = ?').get(workspaceId)?.thread_id || '';
+      const drafts = db.prepare(`SELECT d.thread_id AS threadId, d.token, d.prompt AS text, d.updated_at AS updatedAt, a.payload
+        FROM agentic_drafts d LEFT JOIN agentic_draft_attachments a USING (workspace_id, thread_id)
+        WHERE d.workspace_id = ? ORDER BY d.updated_at DESC`).all(workspaceId);
+      return activeThreadId || drafts.length ? {
+        activeThreadId, drafts: drafts.map(({ payload, ...draft }) => ({ ...draft, attachments: payload ? JSON.parse(payload) : [] }))
+      } : null;
+    } finally {
+      db.close();
+    }
+  }
+
+  async function update(workspaceId, edit = null) {
+    if (!workspaceId) throw new Error('workspace_required');
+    const task = (pendingByWorkspace.get(workspaceId) || Promise.resolve()).catch(() => {}).then(async () => {
+      const { files } = await openHistory(workspaceId);
+      const saved = await files.readJson(fileName);
+      const legacy = saved ? null : readLegacy(workspaceId);
+      const state = saved || legacy || { activeThreadId: '', drafts: [] };
+      if (legacy) {
+        for (const draft of legacy.drafts) {
+          draft.attachmentKey = await saveAttachments(files, draft.attachments);
+          delete draft.attachments;
+        }
+      }
+      const previousKeys = new Set(state.drafts.map(draft => draft.attachmentKey).filter(validAttachmentKey));
+      if (await edit?.(state, files) || legacy) {
+        await files.ensureGitignore();
+        await files.writeJson(fileName, state);
+        for (const draft of state.drafts) previousKeys.delete(draft.attachmentKey);
+        await Promise.allSettled([...previousKeys].map(key => files.remove(attachmentFile(key))));
+      }
+      if (!edit) {
+        const drafts = await Promise.all(state.drafts.map(async ({ attachmentKey, ...draft }) => ({
+          ...draft, attachments: validAttachmentKey(attachmentKey) ? await files.readJson(attachmentFile(attachmentKey)) || [] : []
+        })));
+        return { activeThreadId: state.activeThreadId, drafts };
+      }
+    });
+    pendingByWorkspace.set(workspaceId, task);
+    try {
+      return await task;
+    } finally {
+      if (pendingByWorkspace.get(workspaceId) === task) pendingByWorkspace.delete(workspaceId);
+    }
+  }
+
+  return {
+    read: workspaceId => update(workspaceId),
+    drain: () => Promise.allSettled([...pendingByWorkspace.values()]),
+    async save(input) {
+      const workspaceId = asString(input, 'workspaceId', '', 160).trim();
+      const threadId = asString(input, 'threadId', '', 256).trim();
+      if (!workspaceId || !threadId) throw new Error('invalid_draft:context');
+      await update(workspaceId, async (state, files) => {
+        if (input.active === true) {
+          if (state.activeThreadId === threadId) return false;
+          state.activeThreadId = threadId;
+          return true;
+        }
+        const previous = state.drafts.find(draft => draft.threadId === threadId);
+        const drafts = state.drafts.filter(draft => draft.threadId !== threadId);
+        if (input.empty !== true) {
+          const token = asString(input, 'token', '', 160);
+          if (!token || typeof input.text !== 'string') throw new Error('invalid_draft:content');
+          const attachmentKey = input.attachments === undefined ? previous?.attachmentKey || ''
+            : await saveAttachments(files, draftAttachments(input.attachments));
+          drafts.unshift({ threadId, token, text: input.text, attachmentKey, updatedAt: Date.now() });
+        }
+        state.drafts = drafts;
+        return Boolean(previous) || input.empty !== true;
+      });
+    },
+    async accept(workspaceId, threadId, token, savedToken = '') {
+      if (!token) return;
+      const firstWriterRevision = token.replace(/\/\d{16}$/, '/');
+      await update(workspaceId, state => {
+        const current = state.drafts.find(row => row.threadId === threadId);
+        if (!current || !(current.token === savedToken || (current.token >= firstWriterRevision && current.token <= token))) return false;
+        state.drafts = state.drafts.filter(row => row !== current);
+        return true;
+      });
+    }
+  };
+}
+
+module.exports = { createAgenticDraftStore, createWorkspaceAgenticDraftStore, draftAttachments };

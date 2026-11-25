@@ -185,6 +185,8 @@ function createRendererState(options: any = {}) {
     agenticRunId: '',
     agenticSelectedRunId: '',
     agenticRunLastSequenceById: {},
+    agenticFollowUps: null,
+    agenticFollowUpSubmission: null,
     agenticRunsRefreshGeneration: 0,
     agenticFinalReplayChunksByRunId: {},
     uiBusyCount: 0,

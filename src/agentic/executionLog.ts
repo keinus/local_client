@@ -107,19 +107,46 @@ function createModelExecutionRecord(context, body, strategy) {
   };
 }
 
-function recordToolExecutionEvent(context, event) {
-  if (!context?.dataRoot || !context?.runId || !['tool_start', 'tool_result'].includes(event?.type)) return;
+function toolRecordFromEvent(context, event) {
+  if (!['tool_start', 'tool_result'].includes(event?.type)) return null;
   const complete = event.type === 'tool_result';
   const output = event.output;
   const failed = output?.ok === false || Boolean(event.error);
-  const record = {
+  return {
     runId: context.runId, workspaceId: context.workspaceId, recordId: `tool:${event.step || 0}:${event.callId || event.call_id || event.tool}`,
     kind: 'tool', step: Number(event.step || 0), title: String(event.tool || '도구'),
     status: complete ? output?.approval_required ? 'waiting_approval' : failed ? 'failed' : 'completed' : 'running',
     startedAt: event.at || new Date().toISOString(), completedAt: complete ? new Date().toISOString() : '',
     request: event.input ?? null, response: complete ? output ?? { error: event.error || '' } : undefined
   };
-  saveRecord(context, record);
 }
 
-module.exports = { readExecutionLog, writeExecutionRecord, createModelExecutionRecord, recordToolExecutionEvent };
+function recordToolExecutionEvent(context, event) {
+  if (!context?.dataRoot || !context?.runId) return;
+  const record = toolRecordFromEvent(context, event);
+  if (record) saveRecord(context, record);
+}
+
+function readWorkspaceExecutionLog(run, options: any = {}) {
+  const byId = new Map();
+  for (const event of run?.events || []) {
+    const record = toolRecordFromEvent(run, event);
+    if (!record) continue;
+    const previous = byId.get(record.recordId);
+    if (previous) {
+      previous.status = record.status;
+      previous.completedAt = record.completedAt;
+      previous.response = record.response;
+    } else {
+      const { runId, workspaceId, ...fields } = record;
+      byId.set(record.recordId, { seq: byId.size + 1, ...fields, response: fields.response ?? null });
+    }
+  }
+  if (options.recordId) return { record: byId.get(options.recordId) || null };
+  const after = Math.max(0, Math.floor(Number(options.after) || 0));
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(options.limit) || 100)));
+  const records = [...byId.values()].slice(after, after + limit).map(({ request, response, ...summary }) => summary);
+  return { records, nextCursor: after + records.length < byId.size ? records.at(-1)?.seq || null : null };
+}
+
+module.exports = { readExecutionLog, writeExecutionRecord, createModelExecutionRecord, recordToolExecutionEvent, readWorkspaceExecutionLog };

@@ -230,14 +230,11 @@ function touchAgenticWorkspace(dataRoot, workspaceId) {
   writeRegistry(dataRoot, { ...state, workspaces });
 }
 
-function agenticWorkspaceStorageRoot(dataRoot, workspace) {
-  if (!workspace || typeof workspace !== 'object') throw new Error('workspace_unknown');
-  if (workspace.kind !== 'ssh') return String(workspace.root || '').trim();
+function legacySshWorkspaceHistoryRoot(dataRoot, workspace) {
+  if (workspace?.kind !== 'ssh') return '';
   const id = String(workspace.id || '').trim();
   if (!isValidWorkspaceId(id)) throw new Error('invalid_workspace_id');
-  const storageRoot = path.join(resolveAgenticHome(dataRoot), 'workspaces', id, 'runtime');
-  fs.mkdirSync(storageRoot, { recursive: true });
-  return storageRoot;
+  return path.join(resolveAgenticHome(dataRoot), 'workspaces', id, 'runtime');
 }
 
 function publicAgenticWorkspace(record) {
@@ -271,6 +268,6 @@ module.exports = {
   listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
-  agenticWorkspaceStorageRoot,
+  legacySshWorkspaceHistoryRoot,
   publicAgenticWorkspace
 };

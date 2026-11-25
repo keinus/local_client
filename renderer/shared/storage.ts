@@ -2,11 +2,9 @@ const STORAGE_KEY_PREFIX = 'personal-archive';
 const LEGACY_STORAGE_KEY_PREFIX = 'local-rag';
 const LAST_ACTIVE_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-active-thread-id`;
 const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
-const LAST_AGENTIC_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
 const AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
 const LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-active-thread-id`;
 const LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
-const LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
 const LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
 
 function readStoragePreference(primaryKey, legacyKey = '') {
@@ -40,27 +38,11 @@ function saveStoredActiveThreadId(threadId) {
   }
 }
 
-function saveStoredAgenticThreadId(threadId) {
-  try {
-    writeStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY, threadId);
-  } catch {
-    // Best-effort UI preference only.
-  }
-}
-
 function saveStoredAgenticWorkspaceId(workspaceId) {
   try {
     writeStoragePreference(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY, workspaceId);
   } catch {
     // Best-effort UI preference only.
-  }
-}
-
-function loadStoredAgenticThreadId() {
-  try {
-    return readStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY);
-  } catch {
-    return '';
   }
 }
 
@@ -75,17 +57,13 @@ function loadStoredAgenticWorkspaceId() {
 module.exports = {
   LAST_ACTIVE_THREAD_STORAGE_KEY,
   LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
-  LAST_AGENTIC_THREAD_STORAGE_KEY,
   AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY,
   LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
-  LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY,
   LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   readStoragePreference,
   writeStoragePreference,
   saveStoredActiveThreadId,
-  saveStoredAgenticThreadId,
   saveStoredAgenticWorkspaceId,
-  loadStoredAgenticThreadId,
   loadStoredAgenticWorkspaceId
 };

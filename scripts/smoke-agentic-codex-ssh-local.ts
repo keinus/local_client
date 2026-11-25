@@ -7,12 +7,18 @@ const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/cod
 const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { codexCommandResults } = require('../src/agentic/codexCommandResults');
 const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
+const { fakeRemote } = require('./smoke-agentic-ssh-workspace-backend');
+const { openAgenticWorkspaceHistory } = require('../src/agentic/workspaceHistory');
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ssh-local-'));
   const calls: string[] = [];
   const listFiles = 'rg --files --no-config .';
+  const remote = fakeRemote();
+  const sshWorkspace = { id: 'ssh-project', kind: 'ssh', root: '/srv/project' };
   const backend = {
+    root: sshWorkspace.root,
+    session: remote.session,
     ensureReady: async () => {},
     resolvePath: async (file) => ({ relativePath: file, absolutePath: '/srv/project/' + file }),
     readFile: async (file) => {
@@ -34,7 +40,12 @@ async function main() {
       return { ok: true, exitCode: 0, stdout: 'note.txt\nresult.txt\n', stderr: '' };
     }
   };
+  let resume = false;
   const provider = await startCodexResponseServer(({ body, res }) => {
+    if (resume) {
+      assert(JSON.stringify(body.input).includes('Remote work completed.'), 'the new profile must load the remote native conversation');
+      return replyCodexText(res, 'Remote conversation continued.');
+    }
     const outputs = body.input.filter(item => item.type === 'function_call_output');
     const last = outputs.at(-1);
     const tool = (name, args, id) => {
@@ -61,12 +72,14 @@ async function main() {
   });
   try {
     const service = createCodexRunService();
+    const { files: workspaceFiles } = await openAgenticWorkspaceHistory(sshWorkspace, backend);
+    let savedNativeId = '';
     for (const executionMode of [undefined, 'manual']) {
       calls.length = 0;
       const approvals = [];
       const events = [];
       const result = await service.execute({
-        dataRoot, threadId: `ssh-${executionMode}`, runId: `ssh-${executionMode}`,
+        dataRoot, workspaceFiles, threadId: `ssh-${executionMode}`, runId: `ssh-${executionMode}`,
         runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
         workspaceContext: { kind: 'ssh', workspaceId: 'ssh-project', workspaceRoot: '/srv/project', backend,
           policy: { writeMode: 'ask', executeMode: 'ask' } },
@@ -83,6 +96,7 @@ async function main() {
         }
       });
       assert.equal(result.finalText, 'Remote work completed.');
+      if (executionMode === undefined) savedNativeId = result.codexThreadId;
       const modelRequest = JSON.stringify(provider.requests.at(-1).body);
       assert.match(modelRequest, /remote OS is Linux.*\/bin\/sh/);
       assert.match(modelRequest, /<environment_context>.*local Codex host/);
@@ -92,7 +106,22 @@ async function main() {
       assert.deepEqual(codexCommandResults(events).map(row => [row.command, row.status, row.exitCode]),
         [[listFiles, 'passed', 0]], 'the SSH verification list must retain exactly the executed command');
     }
-    console.log('PASS: local Codex runs remote tools through SSH with automatic or execution-only approval');
+    await shutdownCodexRuns();
+    resume = true;
+    const reopenedWorkspace = { ...sshWorkspace, id: 'ssh-project-other-profile' };
+    const reopened = await openAgenticWorkspaceHistory(reopenedWorkspace, backend);
+    const result = await createCodexRunService().execute({
+      dataRoot: path.join(dataRoot, 'fresh-profile'), workspaceFiles: reopened.files, threadId: 'ssh-undefined', runId: 'ssh-resumed',
+      runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
+      workspaceContext: { kind: 'ssh', workspaceId: reopenedWorkspace.id, workspaceRoot: sshWorkspace.root, backend,
+        policy: { writeMode: 'ask', executeMode: 'ask' } },
+      messages: [{ role: 'user', content: 'Continue the remote conversation.' }],
+      signal: AbortSignal.timeout(30000)
+    });
+    assert.equal(result.codexThreadId, savedNativeId);
+    assert.equal(result.finalText, 'Remote conversation continued.');
+    assert(!fs.existsSync(path.join(dataRoot, 'agentic', 'codex', 'sessions')));
+    console.log('PASS: SSH tools, approvals, and workspace-only history resume on a fresh profile');
   } finally {
     await shutdownCodexRuns();
     await provider.close();

@@ -382,7 +382,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const action = String(commandMenuItem.getAttribute('data-agentic-command-menu-action') || '');
       state.agenticCommandMenuOpen = false;
       if (action === 'attach') {
-        if (state.agenticRunning) return;
         actions.render();
         setTimeout(() => document.getElementById('agenticFileInput')?.click(), 0);
         return;
@@ -392,8 +391,9 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
         return;
       }
     }
-    if (target?.closest?.('#attachAgenticFileBtn')) {
-      if (state.agenticRunning) return;
+    const attachButton = target?.closest?.('#attachAgenticFileBtn');
+    if (attachButton) {
+      if (attachButton.disabled) return;
       state.agenticCommandMenuOpen = !state.agenticCommandMenuOpen;
       actions.render();
       return;
@@ -401,6 +401,19 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const removeAttachmentButton = target?.closest?.('[data-agentic-attachment-remove]');
     if (removeAttachmentButton) {
       actions.removeAttachment(removeAttachmentButton.dataset.agenticAttachmentRemove);
+      return;
+    }
+    const submitFollowUp = target?.closest?.('[data-agentic-follow-up-submit]');
+    if (submitFollowUp) {
+      if (!submitFollowUp.disabled) {
+        document.getElementById('agenticTaskPrompt')?.focus();
+        void actions.submitFollowUp(submitFollowUp.dataset.agenticFollowUpSubmit);
+      }
+      return;
+    }
+    const followUpAction = target?.closest?.('[data-agentic-follow-up-action]');
+    if (followUpAction) {
+      if (!followUpAction.disabled) void actions.changeFollowUp(followUpAction.dataset.agenticFollowUpAction, followUpAction.dataset.followUpId);
       return;
     }
     const runAction = target?.closest?.('#startAgenticRunBtn');
@@ -422,6 +435,11 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
     }
+  });
+  host.addEventListener('submit', (event) => {
+    if (!event.target?.matches?.('[data-agentic-user-input]')) return;
+    event.preventDefault();
+    void actions.answerUserInput(event.target);
   });
   host.addEventListener('input', (event) => {
     if (event.target?.matches?.('[data-agentic-task-search]')) {
@@ -540,15 +558,17 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.render();
       return;
     }
-    if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && !event.shiftKey) {
-      if (event.isComposing || Number(event.keyCode) === 229) return;
+    const steer = state.agenticRunning && event.shiftKey && (event.ctrlKey || event.metaKey);
+    if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && (!event.shiftKey || steer)) {
       event.preventDefault();
-      if (state.agenticRunning) return;
-      actions.startRun();
+      if (event.repeat) return;
+      if (steer && host.querySelector('[data-agentic-steering-blocked]')) return;
+      if (state.agenticRunning) void actions.submitFollowUp(steer ? 'steer' : 'queue');
+      else void actions.startRun();
     }
   }, true);
   host.addEventListener('paste', (event) => {
-    if (event.target?.id !== 'agenticTaskPrompt' || state.agenticRunning) return;
+    if (event.target?.id !== 'agenticTaskPrompt' || document.getElementById('attachAgenticFileBtn')?.disabled) return;
     const files = attachmentFilesFromClipboard(event.clipboardData);
     if (!files.length) return;
     event.preventDefault();

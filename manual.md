@@ -713,6 +713,19 @@ npm run benchmark:wiki-search-runtime -- --data-root="<data 경로>" --cases="<W
 4. 실행 중 답변·추론·도구 활동을 확인하고 필요하면 취소합니다. 사용자 승인 모드의 명령은 승인 카드에서 결정합니다.
 5. 작업 기록에서 제목이나 상태로 프로젝트 전체의 작업을 검색하고 이전 대화를 열어 이어서 요청합니다. 새 실행은 저장된 Codex thread를 재개합니다.
 
+### 리뷰·계획·목표 명령
+
+- 로컬 Git 작업공간에서 `/review`를 보내면 미커밋 변경을 리뷰합니다. `/review --base <브랜치>`는 브랜치와 비교하고, `/review --commit <SHA>`는 해당 커밋을 검토합니다. 리뷰 범위를 설명하려면 `/review <검토 지시>`를 사용하세요. SSH 작업공간에서는 일반 Agentic 턴으로 검토합니다.
+- `/plan <요청>`은 해당 요청을 Codex Plan 모드로 실행합니다. 다음 요청에서도 계획 모드를 사용하려면 `/plan`을 붙이세요.
+- `/goal clear` 또는 `/목표 삭제`는 현재 대화에 저장된 목표를 삭제합니다. 실행 중이면 명령을 대기열에 추가하거나 현재 실행을 중지한 뒤 보낼 수 있습니다.
+
+### 실행 중 후속 지시
+
+- **대기열 추가** 또는 `Enter`로 지시를 예약합니다. 현재 실행이 정상 완료되면 같은 대화에서 추가한 순서대로 실행됩니다. 입력창 위 대기열에서 건별로 스티어링하거나 삭제할 수 있습니다.
+- **스티어링** 또는 `Ctrl+Shift+Enter`로 진행 중인 Codex 턴에 지시를 추가합니다. 전달된 지시는 대화에 표시됩니다. `/goal`과 `/skill` 같은 슬래시 명령은 대기열에 추가해 별도 턴에서 실행합니다.
+- Codex가 일반 질문을 하면 입력창 위에 표시된 질문에 답하고 **답변 보내기**를 누르세요. 같은 턴이 이어서 실행됩니다. 작성 중인 후속 지시 초안은 보관됩니다.
+- 실행을 중지했거나 오류가 나면 남은 지시는 일시정지됩니다. **대기열 재개**를 누르면 다음 지시부터 시작합니다. 대기열은 앱을 실행하는 동안 유지됩니다.
+
 환경 설정에서 명령 실행 승인 방식을 선택합니다. 에이전트 옵션에서 Codex 상태, Responses 경로, 에이전트의 RAG 사용과 승인 대기시간을 확인합니다. **항상 승인**이 기본이며 기본 로컬 작업공간의 파일 변경·명령·LAN·localhost 접근과 활성 MCP 도구 호출을 승인 요청 없이 진행합니다. 별도로 지정한 작업공간의 읽기·쓰기·실행 제한은 네이티브 파일·셸 도구에 유지됩니다. MCP 서버의 동작 범위는 서버 설정과 도구 allow/deny 목록으로 관리합니다. **사용자 승인**을 선택하면 로컬 파일 변경과 명령 실행에 대한 Codex 승인 요청을 확인합니다. 승인 방식과 대기시간은 기존 대화의 재개를 포함한 다음 실행부터 적용됩니다.
 
 `agentic.apiMode`는 `responses`로 고정되고 기존 Chat Completions 저장값은 자동 전환됩니다. Agentic·Chat·Wiki 초안 작성의 Responses 경로는 `apiPaths.upstreamResponsesPath`에서 함께 설정합니다.
@@ -749,7 +762,7 @@ Agentic은 Codex의 `update_plan` 도구를 기본으로 켭니다. 모델이 �
 
 RAG가 켜져 있을 때 새 질문이나 검색 요청에 관련 Wiki/MCP 발췌를 보냅니다. 동일한 청크는 한 번만 붙이고 문서 본문과 전체 참고자료의 설정 한도를 지킵니다. “계속”, “다시”, “이어서”처럼 작업을 잇기만 하는 지시는 검색 없이 기존 Codex 스레드에 전달합니다.
 
-도구 관리의 스킬 목록에서 기본 제공되는 Superpowers와 Matt Pocock 스킬을 관리할 수 있습니다. Superpowers Git 버전은 패키지 관리에서 별도로 설치하거나 업데이트할 수 있습니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 다른 slash 명령은 원래 명령을 전달하며 이전 엔진 전용 workflow 프롬프트는 삽입하지 않습니다.
+도구 관리의 스킬 목록에서 기본 제공되는 Superpowers와 Matt Pocock 스킬을 관리할 수 있습니다. Superpowers Git 버전은 패키지 관리에서 별도로 설치하거나 업데이트할 수 있습니다. 활성 MCP 서버는 Codex에 연결하고 명시적으로 고른 `/skill`은 native skill 입력으로 넘깁니다. 일반 슬래시 명령은 입력한 명령과 함께 Codex에 전달합니다.
 
 Playwright MCP는 앱에 포함되며 새 설치와 업데이트의 **도구 관리 → MCP 서버**에 자동 등록됩니다. 전체 MCP와 Playwright 항목을 켜면 Agentic에서 설치된 Google Chrome을 헤드리스 모드와 격리 프로필로 실행합니다. 이미 `playwright` ID를 쓰고 있으면 기존 설정이 우선합니다. 앱은 `agentic.mcp.bundledPlaywrightRegistered`에 등록 여부를 기록해 삭제한 항목이 다시 나타나는 것을 방지합니다.
 
@@ -757,7 +770,7 @@ Playwright MCP는 앱에 포함되며 새 설치와 업데이트의 **도구 관
 
 SSH 연결 화면에서 호스트 키를 확인하고 필요하면 재연결합니다. Codex와 모델·MCP 연결은 로컬에 있습니다. 원격 파일은 SFTP로 처리하고, 셸 명령은 원격 Linux 작업 폴더의 `/bin/sh`에서 SSH 계정 권한으로 실행합니다. 모델에 이 원격 환경을 명시하며, 사용자 승인 모드에서는 명령 실행 전에 확인합니다. SSH 호스트에 Codex 설치나 포트 포워딩은 필요 없습니다.
 
-앱 실행 기록은 `data/agentic`, Codex 상태와 세션은 `data/agentic/codex`에 저장합니다. 과거 사용자·답변 문맥은 첫 전환 때 전달하고 이전 시스템·도구 프롬프트는 제외합니다. 과거 승인 재개 데이터로 명령을 다시 실행하지 않습니다.
+작업 기록, Codex 대화, 첨부, 초안은 선택한 workspace의 `.agentic/history/`에 저장합니다. SSH workspace의 기록은 연결 후 원격 폴더에서 열 수 있습니다. 이전 버전이 앱에 저장한 SSH 작업 기록과 초안은 해당 workspace를 열 때 가져옵니다. 이전 버전의 대화를 처음 이어갈 때는 저장된 사용자 메시지와 답변을 전달합니다.
 
 Windows x64의 새 Codex OSS 실행 엔진은 전체 설치본 또는 Windows ZIP으로 설치하세요. 기존 설치에서 `app.asar`만 교체하면 설치되어 있던 Codex를 사용합니다. [Codex 실행 엔진](docs/agentic-codex-runtime.md)
 
@@ -782,13 +795,14 @@ Portable 실행:
 | 설정 | `data/app-config.json` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | 채팅 history | `data/llm_wiki.sqlite` |
-| Agentic session DB | `data/agentic/state.sqlite` |
-| Codex 실행 세션·앱 대화 매핑 | `data/agentic/codex/`, `data/agentic/codex/app-threads/` |
+| Agentic 작업 기록·세션·첨부·초안 | workspace의 `.agentic/history/` |
+| Agentic Windows 실행 환경 | `data/agentic/codex/` |
+| 이전 Agentic session DB | `data/agentic/state.sqlite` |
 | Wiki 작성용 Codex 상태 | `data/agentic/wiki-author-codex/` |
 | Chat 생성용 Codex 작업 영역 | `data/codex/generation/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
-| Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
+| Chat 이미지 첨부 | `data/attachments/chat/` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | master key | `data/secrets/local_secret_key.bin` |
 | 로그 | `data/logs/app.log` |

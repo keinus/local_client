@@ -29,18 +29,14 @@ const {
 const {
   LAST_ACTIVE_THREAD_STORAGE_KEY,
   LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
-  LAST_AGENTIC_THREAD_STORAGE_KEY,
   AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY,
   LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
-  LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY,
   LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   readStoragePreference,
   writeStoragePreference,
   saveStoredActiveThreadId,
-  saveStoredAgenticThreadId,
   saveStoredAgenticWorkspaceId,
-  loadStoredAgenticThreadId,
   loadStoredAgenticWorkspaceId
 } = require('./shared/storage');
 const {
@@ -110,7 +106,7 @@ const { createChatFeature } = require('./features/chat');
 const { createAdminFeature } = require('./features/admin');
 
 const state = createRendererState({
-  initialAgenticThreadId: loadStoredAgenticThreadId() || createAgenticThreadId()
+  initialAgenticThreadId: createAgenticThreadId()
 });
 
 let adminFeature = null;
@@ -166,7 +162,6 @@ agenticFeature = createAgenticFeature({
   shouldKeepScrollAtBottom,
   scrollDistanceFromBottom,
   focusElementWithoutScroll,
-  saveStoredAgenticThreadId,
   saveStoredAgenticWorkspaceId,
   loadStoredAgenticWorkspaceId,
   AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,

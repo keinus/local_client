@@ -5,6 +5,7 @@ function createCodexEventProjection(emit, context: any = {}) {
   const steps = new Map<string, number>();
   const artifacts = new Set<string>();
   let usage = null;
+  let reviewText = '';
   function step(id) {
     if (!steps.has(id)) steps.set(id, steps.size + 1);
     return steps.get(id);
@@ -30,7 +31,7 @@ function createCodexEventProjection(emit, context: any = {}) {
           } catch { /* Referenced paths may be missing, outside scope, or not image files. */ }
         }
       }
-      if (method === 'item/agentMessage/delta') {
+      if (method === 'item/agentMessage/delta' || method === 'item/plan/delta') {
         const row = messages.get(callId) || { text: '' };
         if (row.completed) return;
         row.text += String(params.delta || '');
@@ -38,12 +39,15 @@ function createCodexEventProjection(emit, context: any = {}) {
         emit({ type: 'text_delta', text: String(params.delta || ''), callId });
       } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
         emit({ type: 'reasoning_delta', reasoning: String(params.delta || ''), callId });
-      } else if (method === 'item/completed' && item.type === 'agentMessage') {
+      } else if (method === 'item/completed' && ['agentMessage', 'plan', 'exitedReviewMode'].includes(item.type)) {
         const previous = messages.get(callId);
-        const text = String(item.text ?? previous?.text ?? '');
+        const text = String(item.text ?? item.review ?? previous?.text ?? '');
+        if (item.type === 'agentMessage' && reviewText && text === reviewText) return;
+        const phase = item.type === 'agentMessage' ? item.phase : 'final_answer';
+        if (item.type === 'exitedReviewMode') reviewText = text;
         if (!previous?.text && text) emit({ type: 'text_delta', text, callId });
-        messages.set(callId, { text, phase: item.phase, completed: true });
-        if (callId) emit({ type: 'final_text', callId, text, output: { phase: item.phase } });
+        messages.set(callId, { text, phase, completed: true });
+        if (callId) emit({ type: 'final_text', callId, text, output: { phase } });
       } else if (['item/started', 'item/completed'].includes(method)
         && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'collabAgentToolCall', 'dynamicToolCall', 'imageGeneration', 'imageView'].includes(item.type)) {
         const number = step(callId);
@@ -77,7 +81,7 @@ function createCodexEventProjection(emit, context: any = {}) {
         inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0,
         cachedInputTokens: usage.cachedInputTokens || 0 } });
       const rows = [...messages.values()];
-      return rows.filter((row) => row.phase === 'final_answer').map((row) => row.text).join('\n\n')
+      return reviewText || rows.filter((row) => row.phase === 'final_answer').map((row) => row.text).join('\n\n')
         || rows.at(-1)?.text || '';
     }
   };

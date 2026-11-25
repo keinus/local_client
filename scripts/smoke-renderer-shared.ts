@@ -202,9 +202,6 @@ async function main() {
   const storage = loadRendererModule(repoRoot, 'renderer/shared/storage.ts', {
     window: { localStorage }
   });
-  values.set(storage.LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY, ' legacy-thread ');
-  assert(storage.loadStoredAgenticThreadId() === 'legacy-thread', 'legacy Agentic thread read changed');
-  assert(values.get(storage.LAST_AGENTIC_THREAD_STORAGE_KEY) === 'legacy-thread', 'legacy Agentic thread migration changed');
   storage.saveStoredAgenticWorkspaceId(' workspace-1 ');
   assert(values.get(storage.LAST_AGENTIC_WORKSPACE_STORAGE_KEY) === 'workspace-1', 'current workspace write changed');
   assert(values.get(storage.LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY) === 'workspace-1', 'legacy workspace mirror changed');
@@ -220,8 +217,6 @@ async function main() {
       }
     }
   });
-  assert(throwingStorage.loadStoredAgenticThreadId() === '', 'best-effort storage read changed');
-  throwingStorage.saveStoredAgenticThreadId('ignored');
 
   const noticePanel = { hidden: true, classList: { hidden: true, toggle(_name, force) { this.hidden = force; } } };
   const elements = {

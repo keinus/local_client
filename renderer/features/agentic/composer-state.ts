@@ -59,8 +59,10 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     draft.token = token;
     const empty = !text && !attachments.length;
     // Only send attachment bodies until the main process has saved this exact list.
+    // Accepting an in-flight follow-up can remove the saved list before this new revision writes.
+    const includeAttachments = state.agenticFollowUpSubmission?.key === key || storedAttachments.get(key) !== attachments;
     const payload = { workspaceId, threadId, text, token, empty,
-      ...(storedAttachments.get(key) === attachments ? {} : { attachments }) };
+      ...(includeAttachments ? { attachments } : {}) };
     void write(key, payload, () => {
       draft.savedToken = empty ? '' : token;
       storedAttachments.set(key, attachments);

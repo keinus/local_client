@@ -37,7 +37,7 @@ npm.cmd run smoke:all
 
 | 영역 | 명령 |
 | --- | --- |
-| Codex 프로토콜·설정·실행 수명 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime` |
+| Codex 프로토콜·설정·실행 수명·리뷰·계획·동일 턴 질문 응답·Goal 삭제 | `npm run smoke:agentic-codex-client`, `npm run smoke:agentic-codex-config`, `npm run smoke:agentic-codex-runtime`, `npm run smoke:agentic-ipc-local` |
 | Agentic 실행·승인 표시와 재시작 복원 | `npm run smoke:agentic-completion-ui`, `npm run smoke:agentic-drafts` |
 | Agentic 프로젝트 선택·작업 기록·오류 복구 | `npm run smoke:agentic-project-picker`, `npm run smoke:agentic-history-view`, `npm run smoke:agentic-failure-recovery` |
 | 연결 재사용·취소·장애 후 폐기 | `npm run smoke:codex-connections` |

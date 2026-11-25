@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { createSshWorkspaceBackend } = require('../src/agentic/ssh/sshWorkspaceBackend');
+const { openAgenticWorkspaceHistory, saveWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
 
 const posix = path.posix;
 const DIR = 0o040755;
@@ -162,10 +163,34 @@ async function main() {
   }
   assert(escaped, 'SSH backend should reject path escape');
 
+  const sshWorkspace = { id: backend.workspaceId, kind: 'ssh', root: backend.root };
+  const previousRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-ssh-history-'));
+  try {
+    saveWorkspaceAgenticRun(previousRoot, { workspaceId: sshWorkspace.id, threadId: 'shared-thread',
+      runId: 'older', prompt: 'Legacy SSH history', status: 'completed', completedAt: '2025-01-01T00:00:00Z' });
+    const history = await openAgenticWorkspaceHistory(sshWorkspace, backend, previousRoot);
+    await history.save({ runId: 'recent', threadId: 'shared-thread', prompt: 'SSH history', status: 'running' });
+    await history.save({ runId: 'recent', status: 'completed', finalText: 'Workspace answer' });
+    assert([...remote.nodes.keys()].filter(name => /^\/srv\/project\/\.agentic\/history\/runs\/.+\.json$/.test(name)).length === 2,
+      'both the imported record and the new record must live on the SSH workspace');
+    const reopened = await openAgenticWorkspaceHistory({ ...sshWorkspace, id: 'ws_other_install' }, backend);
+    const run = await reopened.get('recent', { threadId: 'shared-thread' });
+    assert(run?.finalText === 'Workspace answer' && run?.workspaceId === 'ws_other_install', 'fresh profile must reopen remote history');
+    assert((await reopened.get('recent', { threadId: 'different-thread' })) === null, 'run detail must be scoped to its thread');
+    const page = await reopened.list({ threadId: 'shared-thread', limit: 1 });
+    assert(page.runs[0]?.runId === 'recent' && page.hasMore, 'SSH history must sort and paginate on the selected thread');
+    assert((await reopened.context(run))[0]?.runId === 'older', 'older SSH history should be readable on another profile');
+  } finally {
+    if (path.dirname(fs.realpathSync(previousRoot)) === fs.realpathSync(os.tmpdir())) {
+      fs.rmSync(previousRoot, { recursive: true, force: true });
+    }
+  }
+
   console.log(JSON.stringify({ ok: true, kind: backend.kind, root: backend.root }));
 }
 
-main().catch((err) => {
+if (require.main === module) main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
 });
+module.exports = { fakeRemote };

@@ -268,7 +268,7 @@ Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. �
 
 Agentic은 RAG가 켜진 새 질문에서 기존 Wiki/MCP 검색 서비스를 호출하고 출처·제목·발췌를 Codex에 전달합니다. `계속` 같은 재개 지시는 저장된 대화에 바로 전달합니다. 작업용 MCP와 명시적으로 선택한 스킬은 Codex에 연결합니다.
 
-Codex 상태는 앱의 `data/agentic/codex`에 저장하고 같은 thread의 후속 요청을 재개합니다. 기존 실행 기록은 계속 볼 수 있습니다. 새 완료 표시는 턴 종료를 의미하며 별도 테스트 성공 판정은 아닙니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
+Agentic의 작업 기록, Codex 대화, 첨부, 초안은 선택한 workspace의 `.agentic/history/`에 저장합니다. 다른 설치에서도 같은 workspace를 열면 이전 작업을 찾고 대화를 이어갈 수 있습니다. SSH workspace에서는 연결 후 원격 폴더에서 기록을 읽습니다. 검증 탭은 실제 명령의 종료 코드와 출력을 보여 줍니다.
 
 로컬 Agentic은 모델에 OS 이름과 Codex가 감지한 셸을 안내합니다. Windows의 기본 셸은 PowerShell입니다. SSH 작업공간에서도 Codex는 로컬에서 실행하며, 파일 작업은 SFTP로, 셸 명령은 원격 Linux의 `/bin/sh`로 처리합니다. 모델에는 원격 실행 환경을 별도로 명시합니다.
 
@@ -294,12 +294,13 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | local master key | `data/secrets/local_secret_key.bin` |
 | 채팅 history | `data/llm_wiki.sqlite` |
-| Agentic session DB | `data/agentic/state.sqlite` |
-| Agentic native 세션 | `data/agentic/codex/` (승인 대기는 프로세스 메모리) |
+| Agentic 작업 기록·세션·첨부·초안 | workspace의 `.agentic/history/` |
+| Agentic Windows 실행 환경 | `data/agentic/codex/` |
+| 이전 Agentic session DB | `data/agentic/state.sqlite` |
 | Chat Codex 생성·Wiki 작성 영역 | `data/codex/generation/`, `data/agentic/wiki-author-codex/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | 관리형 MCP packages | `data/mcp/packages/` |
-| Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
+| Chat 이미지 첨부 | `data/attachments/chat/` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
 | Renderer 진단 로그 | `data/logs/renderer-diagnostics.log` |

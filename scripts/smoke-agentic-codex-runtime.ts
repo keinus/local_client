@@ -46,6 +46,7 @@ async function main() {
   let searches = 0;
   let searchedQuery = '';
   let retrievedDocHits: any[] = [{ source_uri: 'wiki:sample', title: '근거', retrieval_text: 'RAG_EVIDENCE_42' }];
+  let cancelDuringResume;
   const service = createCodexRunService({
     recordEvent: () => {},
     readSkillContent: (input) => ({ name: input.name, path: path.join(dataRoot, 'selected', 'SKILL.md') }),
@@ -66,14 +67,35 @@ async function main() {
           if (method === 'initialize') return {};
           if (method === 'windowsSandbox/readiness') return { status: 'ready' };
           if (method === 'skills/extraRoots/set') return {};
+          if (method === 'thread/goal/clear') return { cleared: true };
+          if (method === 'thread/resume') cancelDuringResume?.abort('cancel-before-goal-clear');
           if (method.startsWith('thread/')) return { thread: { id: 'codex-thread' } };
           if (method === 'turn/interrupt') {
             notify('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
             return {};
           }
+          if (method === 'review/start') {
+            notify('turn/started', { turn: { id: 'review-worker', rootTurnId: 'turn-1' } });
+            notify('item/completed', { item: { id: 'review-1', type: 'exitedReviewMode', review: '리뷰 결과' } });
+            notify('item/completed', { item: { id: 'review-message', type: 'agentMessage', text: '리뷰 결과' } });
+            notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+            return { turn: { id: 'turn-1' }, reviewThreadId: 'codex-thread' };
+          }
           if (method === 'turn/start') {
             if (scenario === 'reject-start') throw new Error('fixture turn rejected');
-            if (scenario === 'approval') {
+            if (scenario === 'planning') {
+              notify('item/plan/delta', { itemId: 'plan-1', delta: '1. 구조 확인' });
+              notify('item/completed', { item: { id: 'plan-1', type: 'plan', text: '1. 구조 확인\n2. 검증 실행' } });
+              notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+            } else if (scenario === 'native-question') {
+              notify('turn/started', { turn: { id: 'turn-1' } });
+              handlers.onRequest({ id: 102, method: 'item/tool/requestUserInput', params: {
+                threadId: 'codex-thread', turnId: 'turn-1', itemId: 'question-native', questions: [
+                  { id: 'choice', header: '경로', question: '어떤 경로인가요?', options: [{ label: 'A' }, { label: 'B' }] },
+                  { id: 'detail', header: '세부 사항', question: '세부 사항을 입력하세요.', options: null }
+                ]
+              } });
+            } else if (scenario === 'approval') {
               for (const [id, target] of [[96, 'note.txt'], [97, '.env'], [98, '../outside.txt']]) {
                 const itemId = `patch-${id}`;
                 notify('item/started', { item: { id: itemId, type: 'fileChange', changes: [{ path: path.resolve(dataRoot, String(target)), kind: { type: 'add' } }] } });
@@ -103,6 +125,14 @@ async function main() {
           if (id >= 96 && id <= 98) { patchDecisions.push([id, value.decision]); return; }
           if (id === 100) { assert.deepEqual(value, { answers: {} }); return; }
           if (id === 101) { assert.equal(value.action, 'cancel'); return; }
+          if (id === 102) {
+            if (scenario !== 'native-question') throw new Error('unexpected native answer');
+            assert.deepEqual(value, { answers: { choice: { answers: ['B'] }, detail: { answers: ['세부 답변'] } } });
+            notify('serverRequest/resolved', { requestId: id });
+            notify('item/completed', { item: { type: 'agentMessage', id: 'answered-in-turn', text: '같은 턴의 답변', phase: 'final_answer' } });
+            notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+            return;
+          }
           assert.equal(id, 99);
           assert.equal(value.decision, 'accept');
           notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
@@ -241,10 +271,68 @@ async function main() {
   await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'skill', skillNames: ['selected'], source: 'slash' } });
   assert(requests.filter((row) => row.method === 'turn/start').at(-1).params.input.some((row) => row.type === 'skill' && row.name === 'selected'));
   assert(requests.some((row) => row.method === 'skills/extraRoots/set'));
-  await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'plan', source: 'slash', token: '/plan', instruction: 'LEGACY_COMMAND_PROMPT' } });
-  const commandInput = requests.filter((row) => row.method === 'turn/start').at(-1).params.input;
-  assert(commandInput.some((row) => row.text?.startsWith('/plan ')));
+  scenario = 'planning';
+  const planned = await service.execute({ ...options, ragEnabled: false, agenticCommand: { command: 'plan', source: 'slash', token: '/plan', instruction: 'LEGACY_COMMAND_PROMPT' } });
+  const planParams = requests.filter(row => row.method === 'turn/start').at(-1).params;
+  assert.equal(planParams.collaborationMode?.mode, 'plan');
+  assert.equal(planParams.collaborationMode.settings.model, 'oss-model');
+  assert(planParams.input.some(row => row.text === '현재 질문'));
+  assert.equal(planned.finalText, '1. 구조 확인\n2. 검증 실행');
   assert(!JSON.stringify(requests).includes('LEGACY_COMMAND_PROMPT'));
+  scenario = 'success';
+  await service.execute({ ...options, ragEnabled: false });
+  assert.equal(requests.filter(row => row.method === 'turn/start').at(-1).params.collaborationMode?.mode, 'default');
+
+  for (const [prompt, target] of [
+    ['', { type: 'uncommittedChanges' }],
+    ['--base main', { type: 'baseBranch', branch: 'main' }],
+    ['--commit 0123abc', { type: 'commit', sha: '0123abc', title: null }],
+    ['변경한 설정 파일을 검토해 줘', { type: 'custom', instructions: '변경한 설정 파일을 검토해 줘' }]
+  ] as const) {
+    const before = requests.length;
+    const review = await service.execute({ ...options, messages: [{ role: 'user', content: prompt }],
+      agenticCommand: { command: 'review', prompt, source: 'slash', token: '/review' } });
+    assert.deepEqual(requests.slice(before).find(row => row.method === 'review/start')?.params.target, target);
+    assert(!requests.slice(before).some(row => row.method === 'turn/start'));
+    assert.equal(review.finalText, '리뷰 결과');
+    assert.equal(review.codexTurnId, 'turn-1');
+    assert.equal(review.events.filter(row => row.type === 'text_delta' && row.text === '리뷰 결과').length, 1);
+  }
+  const beforeClear = requests.length;
+  const cleared = await service.execute({ ...options, agenticCommand: { command: 'goal', prompt: 'clear' },
+    messages: [{ role: 'user', content: 'clear' }] });
+  assert.deepEqual(requests.slice(beforeClear).find(row => row.method === 'thread/goal/clear')?.params,
+    { threadId: 'codex-thread', origin: 'user' });
+  assert(!requests.slice(beforeClear).some(row => row.method === 'turn/start'));
+  assert.match(cleared.finalText, /목표를 삭제/);
+  cancelDuringResume = new AbortController();
+  const beforeCancelClear = requests.length;
+  await assert.rejects(service.execute({ ...options, signal: cancelDuringResume.signal,
+    agenticCommand: { command: 'goal', prompt: 'clear' }, messages: [{ role: 'user', content: 'clear' }] }), /cancel-before-goal-clear/);
+  assert(!requests.slice(beforeCancelClear).some(row => row.method.startsWith('thread/goal/')), 'cancel before resume must leave the goal untouched');
+  cancelDuringResume = null;
+
+  let answerUserInput;
+  let receiveQuestion;
+  const requestedQuestion = new Promise<any>(resolve => { receiveQuestion = resolve; });
+  scenario = 'native-question';
+  const beforeQuestion = requests.length;
+  const liveQuestion = service.execute({ ...options, ragEnabled: false, runId: 'native-question',
+    onUserInputReady: answer => { answerUserInput = answer; },
+    onEvent: event => { if (event.type === 'codex_user_input_requested') receiveQuestion(event.output); }
+  });
+  const inputRequest = await Promise.race([requestedQuestion, liveQuestion.then(() => assert.fail('turn ended before the user answered'))]);
+  assert.equal(inputRequest.questions.length, 2);
+  assert.throws(() => answerUserInput({ requestId: inputRequest.requestId, answers: { choice: 'C', detail: '세부 답변' } }), /agentic_user_input_invalid/);
+  answerUserInput({ requestId: inputRequest.requestId, answers: { choice: 'B', detail: '세부 답변' } });
+  assert.throws(() => answerUserInput({ requestId: inputRequest.requestId, answers: {} }), /agentic_user_input_expired/);
+  const inTurnReply = await liveQuestion;
+  assert.equal(inTurnReply.finalText, '같은 턴의 답변');
+  assert.equal(inTurnReply.codexTurnId, 'turn-1');
+  assert.equal(requests.slice(beforeQuestion).filter(row => row.method === 'turn/start').length, 1);
+  assert(!requests.slice(beforeQuestion).some(row => row.method === 'turn/interrupt'));
+  assert(inTurnReply.events.some(row => row.type === 'codex_user_input_resolved'));
+
   scenario = 'question';
   const question = await service.execute({ ...options, runId: 'question', ragEnabled: false });
   assert(question.finalText.includes('어떤 경로를 사용할까요?'));

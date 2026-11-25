@@ -119,7 +119,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'appendRunThinking', 'appendRunEvent', 'appendFinalReplayChunk',
     'takeFinalReplayText', 'clearFinalReplay', 'refreshApprovals',
     'decideApproval', 'handleApprovalClick', 'recoverRun', 'startRun', 'cancelRun',
-    'handleRunEvent'
+    'answerUserInput', 'submitFollowUp', 'changeFollowUp', 'handleFollowUpState', 'handleRunEvent'
   ],
   smokeHook: [
     'agenticSmokeRenderHookEnabled', 'installSmokeHook'
@@ -1047,6 +1047,14 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   state.agenticRuns.unshift({ ...failedBeforeSending, runId: 'other', threadId: 'unrelated', status: 'completed',
     completionEvidence: { engine: 'codex', status: 'completed', taskStatus: 'unverified' } });
   assert.equal(transcript.agenticCurrentActivity(question2).status, 'needs_reply', 'unrelated threads cannot answer a question');
+  state.agenticRuns = [
+    { runId: 'review', threadId: 'thread-current', status: 'completed', startedAt: '2026-11-19T10:04:00Z',
+      agenticCommand: { command: 'review' }, completionEvidence: { engine: 'codex', status: 'completed' } },
+    { runId: 'clear-goal', threadId: 'thread-current', status: 'completed', startedAt: '2026-11-19T10:03:00Z',
+      agenticCommand: { command: 'goal' }, prompt: 'clear', completionEvidence: { engine: 'codex', status: 'completed' } },
+    ...state.agenticRuns
+  ];
+  assert.equal(transcript.agenticThreadUserInput('thread-current')?.kind, 'secret', 'review and goal removal must leave an earlier question actionable');
   state.agenticRuns.unshift({ ...failedBeforeSending, runId: 'accepted', events: [{ type: 'codex_user_input_answered', output: { runId: 'question-2' } }] });
   assert.equal(transcript.agenticCurrentActivity(question2).runLabel, '답변 보냄', 'an accepted answer remains sent even if the model fails');
   assert.equal(transcript.agenticThreadUserInput('thread-current'), null);
@@ -1056,6 +1064,10 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   assert.equal(transcript.agenticThreadUserInput('thread-current')?.kind, 'secret', 'a compact same-thread head remains actionable');
   state.agenticHistoryIndex = null;
   state.agenticRuns = [];
+  const inTurnQuestion = { type: 'codex_user_input_requested', output: { requestId: '1', questions: [{ id: 'choice' }] } };
+  assert.equal(transcript.agenticCurrentActivity({ status: 'running', events: [inTurnQuestion] }).activityLabel, '답변 대기 중');
+  assert.notEqual(transcript.agenticCurrentActivity({ status: 'running', events: [inTurnQuestion,
+    { type: 'codex_user_input_resolved', output: { requestId: '1' } }] }).activityLabel, '답변 대기 중');
   for (const type of ['todo_snapshot', 'tool_result']) {
     for (const cleared of [{ todos: [] }, { result: { todos: [] } }]) {
       const latest = transcript.latestAgenticTodoOutput({ events: [
@@ -1494,6 +1506,7 @@ function assertAuxiliaryContracts(sources) {
     [
       ['toggle', true],
       ['click', undefined],
+      ['submit', undefined],
       ['input', undefined],
       ['change', undefined],
       // Composer commands and attachment paste run before the editor consumes them.

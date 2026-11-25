@@ -19,7 +19,7 @@
 제품의 핵심은 세 가지 분리다.
 
 1. **원본과 근거의 분리**: raw source는 미검토 원본이고, Chat RAG와 Agentic RAG는 기본적으로 `active + current` Wiki page만 근거로 사용한다.
-2. **로컬 상태와 upstream 추론의 분리**: 자료, 설정, history, vector index, agentic state는 로컬 `data/` 아래에 남고, upstream 모델 서버는 추론만 맡는다.
+2. **앱 데이터와 upstream 추론의 분리**. 자료, 설정, Chat history, vector index는 앱의 `data/`에 저장한다. Agentic 기록은 선택한 workspace에 저장하고 upstream 모델 서버는 추론을 맡는다.
 3. **대화와 작업의 분리**: Chat은 citation 기반 대화, Agentic은 workspace와 approval policy가 있는 실행 작업을 담당한다.
 
 ### 1.1 구현된 기능 범위
@@ -159,11 +159,12 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 | Wiki assets | `data/wiki_assets/` |
 | Knowledge blob 원본·변형 | `data/wiki_assets/objects/<hash 앞 2자리>/<SHA-256>` |
 | 자료 수신 임시 파일 | `data/wiki_assets/staging/captures/` |
-| Chat/Agentic image attachments | `data/attachments/chat/` |
+| Chat image attachments | `data/attachments/chat/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers model cache | `data/models/transformers/` |
-| Agentic session DB | `data/agentic/state.sqlite` |
-| Agentic Codex 세션과 앱 대화 매핑 | `data/agentic/codex/`, `data/agentic/codex/app-threads/` |
+| 이전 Agentic session DB | `data/agentic/state.sqlite` |
+| Agentic 작업 기록·세션·첨부·초안 | workspace의 `.agentic/history/` |
+| Agentic Windows 실행 환경 | `data/agentic/codex/` |
 | Chat 및 Wiki 작성의 별도 Codex 작업 영역 | `data/codex/generation/`, `data/agentic/wiki-author-codex/` |
 | Agentic skill packs | `data/agentic/skill-packs/` |
 | SSH workspace·신뢰 host | `data/agentic/ssh/ssh-workspaces.json`, `data/agentic/ssh/known-hosts.json` |
@@ -429,7 +430,7 @@ Agentic의 실행 엔진은 번들 Codex app-server다. Electron이 자식 프�
 
 workspace registry와 `.agentic/policy.json`으로 작업공간을 관리한다. 기본 로컬 작업공간은 Codex 내장 권한 프로필을 사용한다. 별도로 설정한 읽기 루트나 차단 패턴은 사용자 지정 권한 프로필에 적용한다. `agentic.approvals.executionMode`의 기본값 `always`는 허용된 파일 변경과 셸 실행을 자동으로 진행한다. `manual`은 Codex의 로컬 파일 변경과 셸 실행 승인 요청을 사용자에게 전달한다. 승인·거절은 원래 native 요청에 응답하며, 과거 승인 재개 payload는 실행할 수 없다.
 
-Codex 상태는 `data/agentic/codex` 아래 전용 CODEX_HOME에 기록한다. 저장된 native thread를 재개하고 최초 전환에는 과거 사용자·답변 문맥을 넘긴다. Codex가 기본 프롬프트를 관리하며, 앱은 `thread/start`와 `thread/resume`의 `developerInstructions`로 명령 실행 환경을 안내한다. 로컬에서는 OS 이름과 `<environment_context>`의 `<shell>`에 맞는 문법을 안내한다. Windows 기본 셸은 PowerShell이다.
+Codex 세션은 workspace의 `.agentic/history/`에 저장한다. 실행 중에는 OS 임시 폴더에서 native thread를 열고 턴이 끝나면 저장한 뒤 정리한다. 이전 버전에서 전환할 때는 workspace의 과거 사용자 메시지와 답변으로 이어 간다. Codex가 기본 프롬프트를 관리하며, 앱은 `thread/start`와 `thread/resume`의 `developerInstructions`로 명령 실행 환경을 안내한다. 로컬에서는 OS 이름과 `<environment_context>`의 `<shell>`에 맞는 문법을 안내한다. Windows 기본 셸은 PowerShell이다.
 
 RAG는 `src/ragPreparationService.ts`의 retrievalOnly 검색 결과를 사용한다. 검색 발췌와 출처를 현재 사용자 입력에 첨부하고 활성화·scope·취소 정책을 유지한다. 설정된 MCP와 명시적 skill 입력은 Codex에 연결한다.
 

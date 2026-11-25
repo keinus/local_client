@@ -46,7 +46,6 @@ function createAgenticFeature(dependencies: any = {}) {
     shouldKeepScrollAtBottom,
     scrollDistanceFromBottom,
     focusElementWithoutScroll,
-    saveStoredAgenticThreadId,
     saveStoredAgenticWorkspaceId,
     loadStoredAgenticWorkspaceId,
     AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
@@ -80,7 +79,7 @@ function createAgenticFeature(dependencies: any = {}) {
   let view;
   let controller;
   let sshSheet;
-  let sshEventsBound = false;
+  let agenticApiEventsBound = false;
   const composerState = createAgenticComposerState({ state, getAppApi, onStorageStatusChange: () => view?.syncComposerStatus() });
 
   const transcript = createAgenticTranscript({
@@ -153,7 +152,6 @@ function createAgenticFeature(dependencies: any = {}) {
     modelService,
     storage: {
       loadStoredAgenticWorkspaceId,
-      saveStoredAgenticThreadId,
       saveStoredAgenticWorkspaceId
     },
     getAppApi,
@@ -222,7 +220,8 @@ function createAgenticFeature(dependencies: any = {}) {
     CHAT_ATTACHMENT_ACCEPT,
     CHAT_ATTACHMENT_MAX_COUNT,
     syncSshSheet: (host) => sshSheet?.sync(host),
-    syncSlashPicker: () => slashPicker.sync()
+    syncSlashPicker: () => slashPicker.sync(),
+    followUpsAvailable: () => typeof getAppApi()?.updateAgenticFollowUps === 'function'
   });
 
   controller = createAgenticRunController({
@@ -253,7 +252,6 @@ function createAgenticFeature(dependencies: any = {}) {
       mergeAgenticRunEventList,
       mergeAgenticFinalEventList
     },
-    storage: { saveStoredAgenticThreadId },
     getAppApi,
     withUiBusy,
     nextPaintFrame,
@@ -274,10 +272,11 @@ function createAgenticFeature(dependencies: any = {}) {
     escAttr
   });
 
-  function bindSshApiEvents() {
-    if (sshEventsBound) return;
-    sshEventsBound = true;
+  function bindAgenticApiEvents() {
+    if (agenticApiEventsBound) return;
+    agenticApiEventsBound = true;
     const appApi = getAppApi();
+    appApi?.onAgenticFollowUpState?.(controller.handleFollowUpState);
     appApi?.onAgenticSshConnectionState?.((event) => sshSheet.handleConnectionState(event));
     appApi?.onAgenticSshAuthPrompt?.((event) => sshSheet.handleAuthPrompt(event));
     appApi?.onAgenticSshHostVerificationRequired?.((event) => sshSheet.handleHostPrompt(event));
@@ -338,6 +337,9 @@ function createAgenticFeature(dependencies: any = {}) {
     removeAttachment: controller.removeAttachment,
     startRun: controller.startRun,
     cancelRun: controller.cancelRun,
+    answerUserInput: controller.answerUserInput,
+    submitFollowUp: controller.submitFollowUp,
+    changeFollowUp: controller.changeFollowUp,
     resizePrompt: view.resizePrompt,
     addAttachmentFiles: controller.addAttachmentFiles,
     agenticModelLocked: workspace.agenticModelLocked,
@@ -352,7 +354,7 @@ function createAgenticFeature(dependencies: any = {}) {
       actions
     }),
     bindEvents: () => {
-      bindSshApiEvents();
+      bindAgenticApiEvents();
       bindAgenticEvents({
         host: document.getElementById('view-agentic'),
         state,

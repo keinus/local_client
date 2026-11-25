@@ -115,11 +115,18 @@ async function checkPortableDrafts() {
     assert.equal(editor.state.agenticThreadId, taskId, 'startup selected unrelated history over the active unsent task');
     assert.equal(editor.state.agenticTaskDraft.length, longText.length, 'the full prompt must survive a process restart');
     assert.equal(editor.state.agenticTaskDraft === longText, true);
-    const saved = editor.composer.snapshot();
-    const parts = buildUserMessageContent(saved.text, saved.attachments);
+    const followUp = editor.composer.snapshot();
+    const parts = buildUserMessageContent(followUp.text, followUp.attachments);
     assert(parts[0].text.includes(source), 'the preview cannot replace full text at send time');
     assert.equal(parts[1].image_url.url, image, 'the restored image must be sendable');
-    assert.equal(saved.attachments[1].path, 'attachments/chat/picture.png');
+    assert.equal(followUp.attachments[1].path, 'attachments/chat/picture.png');
+
+    editor.state.agenticFollowUpSubmission = { key: followUp.key, action: 'steer' };
+    store.accept('project-a', taskId, followUp.draftToken, followUp.savedDraftToken);
+    editor.composer.setText('스티어링 전송 중에 수정한 초안');
+    editor.state.agenticFollowUpSubmission = null;
+    assert.equal(store.read('project-a').drafts[0].attachments[1]?.dataUrl, image, 'late text edits must retain their attachments after follow-up acceptance');
+    const saved = editor.composer.snapshot();
 
     editor.composer.clearSubmitted(saved);
     assert.equal(store.read('project-a').drafts.length, 1, 'optimistic dispatch must keep the draft until the main process accepts');
@@ -165,6 +172,15 @@ async function checkPortableDrafts() {
     store.accept('project-a', taskId, immediate.draftToken, immediate.savedDraftToken);
     acknowledge();
     assert.equal(store.read('project-a').drafts.length, 0, 'late acknowledgements cannot leave a sent draft behind');
+
+    api.listAgenticRuns = async () => ({ runs: [{ runId: 'queued-background', threadId: 'another-thread', workspaceId: 'project-a', status: 'running' }] });
+    await editor.workspace.refreshAgenticRuns({ autoSelect: false });
+    assert.equal(editor.state.agenticThreadId, taskId);
+    assert.equal(editor.state.agenticRunning, false, 'a queue starting in another thread must not block this composer');
+    assert(editor.workspace.selectRun('queued-background'));
+    assert.equal(editor.state.agenticThreadId, 'another-thread');
+    assert.equal(editor.state.agenticRunId, 'queued-background');
+    assert.equal(editor.state.agenticRunning, true, 'opening the background run must enable its live actions');
   } finally {
     store.close();
     fs.rmSync(dataRoot, { recursive: true, force: true });

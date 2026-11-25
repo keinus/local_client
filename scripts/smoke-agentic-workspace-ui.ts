@@ -138,7 +138,7 @@ function main() {
   assert(/실행/.test(agenticViewSource), 'workspace summary should show execute mode');
   assert(/agenticSelectedRunId:\s*''/.test(stateSource), 'selected run state missing');
   assert(/agenticThreadId:\s*initialAgenticThreadId/.test(stateSource), 'Agentic conversation thread state missing');
-  assert(/initialAgenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createAgenticThreadId\(\)/.test(app), 'Agentic conversation thread state injection missing');
+  assert(/initialAgenticThreadId:\s*createAgenticThreadId\(\)/.test(app), 'Agentic conversation thread state injection missing');
   assert(/agenticModel:\s*'local-mvp-model'/.test(stateSource), 'independent Agentic model state missing');
   assert(/function\s+agenticCapableModelRecords/.test(modelsSource), 'Agentic-capable model catalog helper missing');
   assert(/function\s+defaultAgenticModelId/.test(modelsSource), 'Agentic default model resolver missing');
@@ -163,8 +163,7 @@ function main() {
   assert(/function\s+agenticCommandFromPrompt/.test(transcriptSource), 'Agentic renderer command parser missing');
   assert(/function\s+renderAgenticCommandBadge/.test(transcriptSource), 'Agentic command badge renderer missing');
   assert(/function\s+renderAgenticCommandMenu/.test(agenticViewSource), 'Agentic plus command menu renderer missing');
-  assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(storageSource), 'last agentic conversation storage key missing');
-  assert(/function\s+saveStoredAgenticThreadId/.test(storageSource), 'agentic conversation local persistence helper missing');
+  assert(!app.includes('saveStoredAgenticThreadId') && !app.includes('loadStoredAgenticThreadId'), 'Agentic thread selection must be stored in the workspace');
   assert(/function\s+startNewAgenticConversation/.test(agenticWorkspaceSource), 'new Agentic conversation helper missing');
   assert(/id="newAgenticConversationBtn"/.test(agenticHistoryViewSource), 'new Agentic conversation button missing');
   assert(/actions\.startNewAgenticConversation\(\)/.test(agenticEventBindingsSource), 'new Agentic conversation click handler missing');
@@ -311,7 +310,7 @@ function main() {
   assert(/resizePrompt\(\)/.test(viewSource), 'Agentic composer should auto-size after each view render');
   assert(/#chatPrompt,\s*#agenticTaskPrompt\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(css), 'Chat and Agentic composers should share the same auto-grow cap');
   assert(/\.agentic-composer-panel textarea\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(agenticCss), 'Agentic v3 composer should honor the shared auto-grow cap');
-  assert(/renderAgenticCommandMenu\(!context\.hasWorkspace\s*\|\|\s*context\.inputBlocked\)/.test(viewSource), 'Agentic plus button should open the command menu instead of direct-only file attach');
+  assert(/renderAgenticCommandMenu\(!context\.hasWorkspace[^\n]*context\.inputBlocked\s*&&\s*!context\.canFollowUp/.test(viewSource), 'Agentic command menu should stay available when the active composer accepts follow-ups');
   assert(/data-agentic-command-menu-action="attach"/.test(agenticViewSource), 'Agentic command menu should include file attachment action');
   assert(/data-agentic-command-menu-action="command"/.test(agenticViewSource), 'Agentic command menu should include command actions');
   assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(agenticViewSource), 'Agentic command menu items should carry command ids');
@@ -412,7 +411,8 @@ function main() {
   assert(/agenticTaskPrompt[\s\S]*schedulePromptResize\(\)/.test(bindEventsSource), 'Agentic composer input should schedule resizing with its content');
   assert(/function\s+schedulePromptResize\(\)[\s\S]*requestAnimationFrame[\s\S]*actions\.resizePrompt\(\)/.test(bindEventsSource), 'Agentic composer resize scheduling should flush through the shared resize action');
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
-  assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
+  assert(/event\.key\s*===\s*'Enter'\s*&&\s*\(!event\.shiftKey\s*\|\|\s*steer\)/.test(bindEventsSource)
+    && /actions\.submitFollowUp\(steer\s*\?\s*'steer'\s*:\s*'queue'\)/.test(bindEventsSource), 'Agentic Enter should submit and its modified shortcut should steer during a run');
   assert(/event\.preventDefault\(\)[\s\S]*actions\.startRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');
   assert(/agenticRunLastSequenceById/.test(agenticControllerSource), 'agentic run sequence guard missing');
   assert(/liveOutput/.test(agenticControllerSource), 'agentic live output state missing');

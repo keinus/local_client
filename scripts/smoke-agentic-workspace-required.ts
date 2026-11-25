@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { startChatTestServer } = require('./chat-test-server');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { listWorkspaceAgenticRuns } = require('../src/agentic/workspaceHistory');
 const { readAgenticSseResponse } = require('./agentic-smoke-http');
 const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
 
@@ -106,7 +106,7 @@ async function main() {
     assert(valid.doneSeen, 'valid workspace SSE completion missing');
     assert(valid.finalText.includes('workspace contract ok'), 'valid workspace response missing');
     assert(upstream.requests.length === 1, 'valid workspace should start one native Codex model turn');
-    const runs = createAgenticSessionStore(dataRoot).listRuns('valid-workspace', 1);
+    const runs = listWorkspaceAgenticRuns(workspaceRoot, { threadId: 'valid-workspace', limit: 1 });
     assert(runs.length === 1 && runs[0].workspace_id === workspace.id, 'stored run should include workspace id');
 
     console.log(JSON.stringify({ ok: true, workspaceId: workspace.id, upstreamCalls: upstream.requests.length }));

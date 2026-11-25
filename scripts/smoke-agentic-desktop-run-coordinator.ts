@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 const { createDesktopRunCoordinator } = require('../src/agentic/desktopRunCoordinator');
+const { createDesktopFollowUps } = require('../src/agentic/desktopFollowUps');
 
 function deferred() {
   let resolve;
@@ -17,6 +18,62 @@ function baseRun(runId) {
     model: 'model-1',
     status: 'running'
   };
+}
+
+async function checkFollowUpRaces() {
+  const requested = [];
+  const providerReply = deferred();
+  const terminalPersistStarted = deferred();
+  const terminalPersist = deferred();
+  let firstQueuedId = '';
+  const runs = createDesktopRunCoordinator({
+    runService: {
+      async execute({ kind, onEvent }) {
+        if (kind === 'question') onEvent({ type: 'codex_user_input', output: { kind: 'question' } });
+        if (kind === 'sending_failed') throw new Error('reply not accepted');
+        if (kind === 'reply') onEvent({ type: 'codex_user_input_answered', output: { runId: 'question' } });
+        if (kind === 'queued') await providerReply.promise;
+        return { status: 'completed' };
+      }
+    },
+    persistRun(snapshot) {
+      if (snapshot.runId === firstQueuedId && snapshot.status === 'completed') {
+        terminalPersistStarted.resolve();
+        return terminalPersist.promise;
+      }
+    },
+    onSettled: run => followUps.settled(run)
+  });
+  const followUps = createDesktopFollowUps({ runs, publish: () => {},
+    startRun: async (input) => {
+      requested.push(input.runId);
+      runs.start({ run: baseRun(input.runId), executeOptions: { kind: 'queued' } });
+    }
+  });
+  const input = { rawPrompt: 'Follow-up work', attachments: [] };
+  const question = baseRun('question');
+  const queueState = () => followUps.snapshot(question.workspaceId).threads[0];
+  runs.start({ run: question, executeOptions: { kind: 'question' } });
+  firstQueuedId = followUps.enqueue(question, input, true);
+  await runs.waitForRun('question');
+  assert.equal(queueState().paused, 'needs_reply');
+  await assert.rejects(followUps.change(question, 'resume', ''), /agentic_follow_up_reply_required/);
+  runs.start({ run: baseRun('sending-failed'), executeOptions: { kind: 'sending_failed' } });
+  await runs.waitForRun('sending-failed');
+  assert.equal(queueState().paused, 'needs_reply', 'a failed reply must not clear the question');
+  const reply = baseRun('reply');
+  runs.start({ run: reply, executeOptions: { kind: 'reply' } });
+  await runs.waitForRun('reply');
+  assert.deepEqual(requested, [firstQueuedId]);
+  const lateQueuedId = followUps.enqueue(reply, input, true);
+  providerReply.resolve();
+  await terminalPersistStarted.promise;
+  const stop = runs.cancel(firstQueuedId);
+  terminalPersist.resolve();
+  await stop;
+  assert.equal(queueState().paused, 'cancelled', 'Stop during the terminal save must pause the rest of the queue');
+  assert.deepEqual(queueState().items.map(item => item.id), [lateQueuedId]);
+  assert.deepEqual(requested, [firstQueuedId]);
 }
 
 async function main() {
@@ -232,6 +289,8 @@ async function main() {
     runId: 'cancel-run',
     reason: 'no_active_run'
   });
+
+  await checkFollowUpRaces();
 
   console.log(JSON.stringify({ ok: true }));
 }

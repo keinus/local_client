@@ -155,12 +155,11 @@ const phase2OwnerContracts = [
   ['renderer/shared/storage.ts', [
     'STORAGE_KEY_PREFIX', 'LEGACY_STORAGE_KEY_PREFIX',
     'LAST_ACTIVE_THREAD_STORAGE_KEY', 'LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
-    'LAST_AGENTIC_THREAD_STORAGE_KEY', 'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
     'LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY', 'LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
-    'LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY', 'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
     'readStoragePreference', 'writeStoragePreference', 'saveStoredActiveThreadId',
-    'saveStoredAgenticThreadId', 'saveStoredAgenticWorkspaceId',
-    'loadStoredAgenticThreadId', 'loadStoredAgenticWorkspaceId'
+    'saveStoredAgenticWorkspaceId', 'loadStoredAgenticWorkspaceId'
   ]],
   ['renderer/state.ts', ['createConversationFindState', 'createRendererState']],
   ['renderer/shared/dom.ts', [
@@ -334,12 +333,11 @@ const phase2ExportContracts = [
   ['renderer/shared/conversation-text.ts', ownerNames['renderer/shared/conversation-text.ts']],
   ['renderer/shared/storage.ts', [
     'LAST_ACTIVE_THREAD_STORAGE_KEY', 'LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
-    'LAST_AGENTIC_THREAD_STORAGE_KEY', 'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
     'LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY', 'LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
-    'LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY', 'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
     'readStoragePreference', 'writeStoragePreference', 'saveStoredActiveThreadId',
-    'saveStoredAgenticThreadId', 'saveStoredAgenticWorkspaceId',
-    'loadStoredAgenticThreadId', 'loadStoredAgenticWorkspaceId'
+    'saveStoredAgenticWorkspaceId', 'loadStoredAgenticWorkspaceId'
   ]],
   ['renderer/state.ts', ownerNames['renderer/state.ts']],
   ['renderer/shared/dom.ts', ownerNames['renderer/shared/dom.ts']],
@@ -653,7 +651,7 @@ const phase5DependencyContracts = [
 
 const phase6OwnerContracts = [
   ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
-    'addAgenticWorkspaceOpenEvent', 'bindSshApiEvents', 'createAgenticFeature', 'selectCenterView'
+    'addAgenticWorkspaceOpenEvent', 'bindAgenticApiEvents', 'createAgenticFeature', 'selectCenterView'
   ]]
 ];
 
@@ -662,6 +660,8 @@ const phase6ExportContracts = [
   ['renderer/features/agentic/transcript-view.ts', ['createAgenticTranscriptView']],
   ['renderer/features/agentic/git.ts', ['createAgenticGit']],
   ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
+  ['renderer/features/agentic/follow-ups.ts', ['currentAgenticFollowUpQueue', 'applyAgenticFollowUpSnapshot', 'activeAgenticFollowUpScope']],
+  ['renderer/features/agentic/user-input.ts', ['pendingAgenticUserInput', 'renderAgenticUserInput']],
   ['renderer/features/agentic/run-workspace-view.ts', ['createAgenticRunWorkspaceView']],
   ['renderer/features/agentic/history-view.ts', ['createAgenticHistoryView']],
   ['renderer/features/agentic/view.ts', ['createAgenticView']],
@@ -764,7 +764,7 @@ const phase6FactoryContracts = [
       'applyCommandDraft', 'updateRun', 'appendRunOutput', 'appendRunThinking',
       'appendRunEvent', 'appendFinalReplayChunk', 'takeFinalReplayText',
       'clearFinalReplay', 'refreshApprovals', 'decideApproval',
-      'handleApprovalClick', 'recoverRun', 'startRun', 'cancelRun', 'handleRunEvent'
+      'handleApprovalClick', 'recoverRun', 'startRun', 'cancelRun', 'answerUserInput', 'submitFollowUp', 'changeFollowUp', 'handleFollowUpState', 'handleRunEvent'
     ]
   },
   {
@@ -784,15 +784,15 @@ const phase6FactoryContracts = [
 ];
 
 const phase6DependencyContracts = [
-  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand']],
+  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand', './user-input']],
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
-  ['renderer/features/agentic/workspace.ts', []],
+  ['renderer/features/agentic/workspace.ts', ['./follow-ups']],
   ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
-  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './failure-recovery', './layout']],
-  ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus', './failure-recovery']],
+  ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './failure-recovery', './layout', './follow-ups', './user-input']],
+  ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus', './failure-recovery', './follow-ups']],
   ['renderer/features/agentic/events.ts', ['./layout']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [

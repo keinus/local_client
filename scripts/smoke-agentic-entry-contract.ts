@@ -31,8 +31,8 @@ function main() {
   const agenticView = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const preload = read('preload.ts');
   const ipc = read('src/ipc.ts');
-  const startHandlerStart = ipc.indexOf("ipcMain.handle('agentic:start-run'");
-  const startHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:cancel-run'", startHandlerStart);
+  const startHandlerStart = ipc.indexOf('async function startAgenticRun(');
+  const startHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:follow-ups'", startHandlerStart);
   const startHandlerSource = ipc.slice(startHandlerStart, startHandlerEnd);
   const approvalHandlerStart = ipc.indexOf("ipcMain.handle('agentic:decide-approval'");
   const approvalHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:list-runs'", approvalHandlerStart);
@@ -52,7 +52,8 @@ function main() {
   assert(/require\('\.\/features\/agentic'\)/.test(app), 'renderer should import the sole Agentic feature entry');
   assert(!/require\(['"]\.\/features\/agentic\//.test(app), 'renderer should not import Agentic leaf modules');
   assert(/agenticFeature\s*=\s*createAgenticFeature\(\{/.test(app), 'renderer should create one Agentic feature facade');
-  assert(/initialAgenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createAgenticThreadId\(\)/.test(app), 'stored Agentic thread IDs should short-circuit new ID creation');
+  assert(/initialAgenticThreadId:\s*createAgenticThreadId\(\)/.test(app) && !app.includes('loadStoredAgenticThreadId()'),
+    'the Agentic thread should restore from its workspace');
   assert(!/createNewAgenticThreadId/.test(app), 'legacy Agentic thread ID creator should be removed');
   assert(/function\s+render\s*\(/.test(agenticView), 'renderer should define the Agentic render operation');
   assert(/id="agenticWorkspacePickerBtn"/.test(agenticView), 'Agentic view should include workspace picker button');
@@ -62,7 +63,7 @@ function main() {
   assert(/const\s+inputBlocked\s*=\s*agenticInputBlocked\(activeRun\)/.test(agenticView), 'Agentic render should derive active-run input blocking');
   assert(
     /const\s+canCompose\s*=\s*hasWorkspace\s*&&\s*!inputBlocked\s*&&\s*!reference;/.test(agenticView)
-      && /canStart:\s*canCompose\s*&&\s*!attachmentBusy,/.test(agenticView)
+      && /canStart:\s*canCompose\s*&&\s*!attachmentBusy\s*&&\s*!queue\?\.starting/.test(agenticView)
       && /const\s+enabled\s*=\s*active\s*\?\s*context\.hasWorkspace\s*:\s*context\.canStart\s*&&\s*hasDraftContent\(/.test(agenticView)
       && /\$\{enabled\s*\?\s*''\s*:\s*' disabled'\}/.test(agenticView),
     'Agentic must block starting while referencing another thread and allow stopping an active run'
@@ -70,13 +71,13 @@ function main() {
 
   assert(/id="view-agentic"/.test(html), 'index.html should include Agentic view host');
 
-  for (const api of ['selectAgenticWorkspace', 'listAgenticWorkspaces', 'startAgenticRun', 'cancelAgenticRun']) {
+  for (const api of ['selectAgenticWorkspace', 'listAgenticWorkspaces', 'startAgenticRun', 'answerAgenticUserInput', 'updateAgenticFollowUps', 'cancelAgenticRun']) {
     assert(preload.includes(api), `preload should expose ${api}`);
   }
   assert(/onAgenticRunEvent:\s*\(listener\)/.test(preload), 'preload should expose the dedicated Agentic run event subscription');
   assert(/ipcRenderer\.on\('agentic:run-event'/.test(preload), 'preload should subscribe to the dedicated Agentic run event channel');
 
-  for (const channel of ['agentic:select-workspace', 'agentic:list-workspaces', 'agentic:start-run', 'agentic:cancel-run']) {
+  for (const channel of ['agentic:select-workspace', 'agentic:list-workspaces', 'agentic:start-run', 'agentic:answer-user-input', 'agentic:follow-ups', 'agentic:cancel-run']) {
     assert(ipc.includes(channel), `ipc should handle ${channel}`);
   }
 
@@ -97,7 +98,7 @@ function main() {
   assert(/decideCodexApproval\(/.test(approvalHandlerSource), 'approvals must reply to the pending native Codex request');
   assert(!/localProviderChatUrl|longLivedFetch|postJson/.test(approvalHandlerSource), 'approval continuation must not fetch the embedded provider');
 
-  console.log(JSON.stringify({ ok: true, checks: 43 }));
+  console.log(JSON.stringify({ ok: true, checks: 45 }));
 }
 
 main();

@@ -213,7 +213,7 @@ async function main() {
           prompt.value = ${JSON.stringify(draft)};
           prompt.dispatchEvent(new Event('input', { bubbles: true }));
           document.querySelector('[data-agentic-continue-run]').click();
-          return document.querySelector('[data-agentic-continue-run]').disabled
+          return document.querySelector('[data-agentic-continue-run]')?.disabled !== false
             && document.getElementById('agenticTaskPrompt').value === ${JSON.stringify(draft)};
         })()`);
         assert(submitted, '이어가기 should send immediately while preserving the draft and locking the button');
@@ -226,11 +226,11 @@ async function main() {
         const latestUser = items.filter(item => item.role === 'user').at(-1);
         assert.deepEqual(latestUser.content.map(item => item.text), ['계속']);
         assert(JSON.stringify(items).includes('Agentic completion button smoke'), 'Codex should continue the existing conversation');
-        assert.equal(await client.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), true);
+        assert.equal(await client.evaluate("document.querySelector('[data-agentic-continue-run]')?.disabled !== false"), true);
         fakeUpstream.releaseResponse();
         assert.equal(await client.evaluate(`(async () => {
           const deadline = Date.now() + 20000;
-          while (document.querySelector('[data-agentic-continue-run]')?.disabled && Date.now() < deadline) {
+          while (document.querySelector('[data-agentic-continue-run]')?.disabled !== false && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           return document.querySelector('[data-agentic-continue-run]')?.disabled === false
@@ -240,12 +240,13 @@ async function main() {
 
       const requestCount = fakeUpstream.requests.length;
       const draftAfterStop = '중지 후에도 보존할 초안';
+      const queuedAfterStop = '중지하면 대기할 후속 지시';
       await client.evaluate(`(() => {
         const prompt = document.getElementById('agenticTaskPrompt');
         prompt.value = '중지 동작을 확인할 작업';
         prompt.dispatchEvent(new Event('input', { bubbles: true }));
         document.getElementById('startAgenticRunBtn').click();
-        prompt.value = ${JSON.stringify(draftAfterStop)};
+        prompt.value = ${JSON.stringify(queuedAfterStop)};
         prompt.dispatchEvent(new Event('input', { bubbles: true }));
         prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         return true;
@@ -254,7 +255,14 @@ async function main() {
       while (fakeUpstream.requests.length === requestCount && Date.now() < stopDeadline) {
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'Enter during the run must not interrupt or resubmit it');
+      assert.equal(fakeUpstream.requests.length, requestCount + 1, 'Enter during the run must queue the follow-up without interrupting it');
+      await waitForEvaluation(client, `document.querySelector('[data-agentic-follow-up-queue] li')?.textContent.includes(${JSON.stringify(queuedAfterStop)})
+        && document.getElementById('agenticTaskPrompt')?.value === ''`);
+      await client.evaluate(`(() => {
+        const prompt = document.getElementById('agenticTaskPrompt');
+        prompt.value = ${JSON.stringify(draftAfterStop)};
+        prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
       const stop = await client.evaluate(`(() => {
         const button = document.getElementById('startAgenticRunBtn');
         const rect = button.getBoundingClientRect();
@@ -270,7 +278,7 @@ async function main() {
         while (Date.now() < deadline) {
           const action = ${readRunAction};
           const status = document.querySelector('[data-agentic-run-status-label]')?.textContent.trim();
-          if (action.label === '실행' && action.enabled && status === '취소') {
+          if (action.label === '실행' && action.enabled && status === '취소' && document.querySelector('[data-agentic-follow-up-action="resume"]')) {
             return { action, status, draft: document.getElementById('agenticTaskPrompt').value };
           }
           await new Promise(resolve => setTimeout(resolve, 50));

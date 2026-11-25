@@ -160,7 +160,7 @@ class SshWorkspaceBackend {
     let current = absolutePath;
     while (true) {
       try {
-        return String(await sftpCall(sftp, 'realpath', current));
+        return { absolute: current, canonical: String(await sftpCall(sftp, 'realpath', current)) };
       } catch (err) {
         if (!isMissingError(err)) throw err;
       }
@@ -181,8 +181,8 @@ class SshWorkspaceBackend {
         canonicalPath = String(await sftpCall(sftp, 'realpath', absolutePath));
       } catch (err) {
         if (!isMissingError(err) || options.allowMissing !== true) throw err;
-        const canonicalParent = await this.nearestExistingRealPath(sftp, posix.dirname(absolutePath));
-        canonicalPath = posix.join(canonicalParent, posix.basename(absolutePath));
+        const parent = await this.nearestExistingRealPath(sftp, posix.dirname(absolutePath));
+        canonicalPath = posix.join(parent.canonical, posix.relative(parent.absolute, absolutePath));
       }
       canonicalPath = posix.normalize(canonicalPath);
       if (!pathInside(root, canonicalPath)) throw new Error('workspace_path_escape');
@@ -263,7 +263,12 @@ class SshWorkspaceBackend {
       } catch (err) {
         if (!isMissingError(err)) throw err;
         signal?.throwIfAborted();
-        await sftpCall(sftp, 'mkdir', current, { mode: 0o755 });
+        try {
+          await sftpCall(sftp, 'mkdir', current, { mode: 0o755 });
+        } catch (mkdirError) {
+          const attrs = await sftpCall(sftp, 'stat', current).catch(() => null);
+          if (!attrs || !isDirectory(attrs)) throw mkdirError;
+        }
       }
       const canonical = String(await sftpCall(sftp, 'realpath', current));
       if (!pathInside(root, posix.normalize(canonical))) throw new Error('workspace_path_escape');
@@ -281,6 +286,11 @@ class SshWorkspaceBackend {
     finally { if (writesByWorkspace.get(key) === write) writesByWorkspace.delete(key); }
   }
 
+  async removeFile(relativePath) {
+    const target = await this.resolvePath(relativePath, 'write');
+    await this.session.withSftp(sftp => sftpCall(sftp, 'unlink', target.absolutePath));
+  }
+
   async writeResolvedFile(target, content, options) {
     const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), options.encoding || 'utf8');
     const signal = options.signal;
@@ -288,17 +298,18 @@ class SshWorkspaceBackend {
     try {
       signal?.throwIfAborted();
       return await this.session.withSftp(async (sftp) => {
-        let current: Buffer | null = null;
-        try {
-          const value: any = await sftpCall(sftp, 'readFile', target.absolutePath);
-          current = Buffer.isBuffer(value) ? value : Buffer.from(value || '');
-        } catch (err) {
-          if (!isMissingError(err)) throw err;
-        }
-        if (options.expectedExists === true && !current) throw new Error('stale_file');
-        if (options.expectedExists === false && current) throw new Error('stale_file');
         const expectedHash = String(options.expectedHash || options.expected_hash || '').trim();
-        if (expectedHash && (!current || hashBuffer(current) !== expectedHash)) throw new Error('stale_file');
+        if (typeof options.expectedExists === 'boolean' || expectedHash) {
+          let current: Buffer | null = null;
+          try {
+            const value: any = await sftpCall(sftp, 'readFile', target.absolutePath);
+            current = Buffer.isBuffer(value) ? value : Buffer.from(value || '');
+          } catch (err) {
+            if (!isMissingError(err)) throw err;
+          }
+          if (typeof options.expectedExists === 'boolean' && options.expectedExists !== Boolean(current)) throw new Error('stale_file');
+          if (expectedHash && (!current || hashBuffer(current) !== expectedHash)) throw new Error('stale_file');
+        }
 
         signal?.throwIfAborted();
         await this.ensureDirectory(sftp, posix.dirname(target.absolutePath), signal);
@@ -439,6 +450,7 @@ module.exports = {
   normalizeRelativePath,
   assertRemotePolicy,
   shQuote,
+  isMissingError,
   isRemoteConnectionLoss,
   remoteOperationAmbiguous,
   SshWorkspaceBackend,

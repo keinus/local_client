@@ -108,6 +108,7 @@ function codexProcessOptions(options, home) {
   const settings = {
     model_provider: 'privatearchive', model: runtime.model, 'model_providers.privatearchive': provider,
     ...codexContextConfig(runtime),
+    ...(options.workspaceSession ? { sqlite_home: home, 'features.local_thread_store_compression': false } : {}),
     'analytics.enabled': false, 'feedback.enabled': false,
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
     ...(process.platform === 'win32' && shellEnabled && context.kind !== 'ssh' ? {

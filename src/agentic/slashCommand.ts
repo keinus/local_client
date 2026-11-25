@@ -264,6 +264,24 @@ function resolveAgenticCommand(value, options: any = {}) {
   return inferAgenticCommand(value);
 }
 
+function clearsCodexGoal(command) {
+  return command?.command === 'goal' && /^(?:clear|삭제)$/i.test(String(command.prompt || '').trim());
+}
+
+function codexReviewTarget(prompt) {
+  const instructions = String(prompt || '').trim();
+  if (!instructions) return { type: 'uncommittedChanges' };
+  if (!/^--(?:base|commit)(?:\s|$)/.test(instructions)) return { type: 'custom', instructions };
+  const [flag, ref, extra] = instructions.split(/\s+/);
+  if (!extra && flag === '--base' && ref && !ref.startsWith('-') && !/[\x00-\x1f]/.test(ref)) {
+    return { type: 'baseBranch', branch: ref };
+  }
+  if (!extra && flag === '--commit' && /^[0-9a-f]{7,64}$/i.test(ref || '')) {
+    return { type: 'commit', sha: ref, title: null };
+  }
+  throw new Error('codex_review_target_invalid: /review --base <브랜치> 또는 /review --commit <커밋 SHA>를 입력하세요.');
+}
+
 function stripAgenticSlashCommandText(value) {
   const parsed = parseAgenticSlashCommandText(value);
   return parsed ? parsed.prompt : String(value || '');
@@ -336,6 +354,8 @@ module.exports = {
   parseAgenticSlashCommandText,
   normalizeAgenticCommand,
   resolveAgenticCommand,
+  clearsCodexGoal,
+  codexReviewTarget,
   stripAgenticSlashCommandText,
   stripAgenticSlashCommandFromContent,
   readProjectDesignContext,

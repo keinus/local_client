@@ -1,12 +1,20 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+const { promisify } = require('node:util');
+
+const gzip = promisify(zlib.gzip);
+const gunzip = promisify(zlib.gunzip);
+const MAX_SESSION_BYTES = 256 * 1024 * 1024;
+const GOAL_FILES = ['goals_1.sqlite', 'goals_1.sqlite-wal'];
 
 function codexSessionPaths(options: any = {}) {
   if (!options.dataRoot) throw new Error('codex_data_root_required');
   const home = path.join(path.resolve(options.dataRoot), 'agentic', 'codex');
   const key = crypto.createHash('sha256').update(JSON.stringify([
-    options.workspaceContext?.workspaceId || '', options.workspaceContext?.workspaceRoot || '',
+    ...(options.workspaceFiles ? [] : [options.workspaceContext?.workspaceId || '', options.workspaceContext?.workspaceRoot || '']),
     options.threadId || 'default', options.runtime?.baseUrl || '',
     ...(options.workspaceContext?.kind === 'ssh' ? ['local-codex',
       options.workspaceContext.policy?.writeMode || 'ask',
@@ -34,4 +42,81 @@ function saveCodexSession(file, row) {
   fs.renameSync(temp, file);
 }
 
-module.exports = { codexSessionPaths, readCodexSession, saveCodexSession };
+async function stageWorkspaceCodexSession(files, paths) {
+  // Only copy runtime history. Codex loads its configuration from a fresh app
+  // owned directory, so workspace files cannot supply a trusted Codex config.
+  const name = `codex/${paths.key}.json.gz`;
+  const archive = await files.read(name);
+  const stored = archive && JSON.parse((await gunzip(archive, { maxOutputLength: MAX_SESSION_BYTES })).toString('utf8'));
+  const base = fs.realpathSync(os.tmpdir());
+  const home = fs.mkdtempSync(path.join(base, 'pa-agentic-codex-'));
+  const sandboxLinks = [];
+  let rolloutPath = '';
+
+  async function clean() {
+    for (const link of sandboxLinks) await fs.promises.unlink(link);
+    if (path.dirname(fs.realpathSync(home)) !== base) throw new Error('codex_session_path_escape');
+    await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      for (const directory of ['.sandbox', '.sandbox-bin', '.sandbox-secrets']) {
+        const source = path.join(paths.home, directory);
+        if (!fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) continue;
+        const link = path.join(home, directory);
+        fs.symlinkSync(source, link, 'junction');
+        sandboxLinks.push(link);
+      }
+    }
+    if (stored) {
+      if (typeof stored.session?.threadId !== 'string' || !/^(?:\d{4}\/\d{2}\/\d{2}\/)?rollout-[0-9a-z-]+\.jsonl$/i.test(stored.rollout?.name)
+        || typeof stored.rollout?.data !== 'string') throw new Error('codex_session_unreadable');
+      rolloutPath = path.join(home, 'sessions', stored.rollout.name);
+      fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
+      fs.writeFileSync(rolloutPath, Buffer.from(stored.rollout.data, 'base64'), { mode: 0o600 });
+      for (const filename of GOAL_FILES) {
+        if (typeof stored.goals?.[filename] !== 'string') continue;
+        fs.writeFileSync(path.join(home, filename), Buffer.from(stored.goals[filename], 'base64'), { mode: 0o600 });
+      }
+    }
+  } catch (error) {
+    await clean();
+    throw error;
+  }
+
+  return {
+    home,
+    stored: stored?.session || null,
+    get rolloutPath() { return rolloutPath; },
+    setRolloutPath(value) {
+      if (!value) return;
+      const file = fs.existsSync(value) ? fs.realpathSync(value) : path.resolve(value);
+      const sessions = path.join(home, 'sessions');
+      const relative = path.relative(path.toNamespacedPath(sessions), path.toNamespacedPath(file));
+      if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
+      rolloutPath = path.join(sessions, relative);
+    },
+    async save(session) {
+      if (!session || !rolloutPath || !fs.existsSync(rolloutPath)) return;
+      const real = fs.realpathSync(rolloutPath);
+      const relative = path.relative(home, real);
+      if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
+      const goals = {};
+      for (const filename of GOAL_FILES) {
+        const file = path.join(home, filename);
+        if (fs.existsSync(file)) goals[filename] = fs.readFileSync(file).toString('base64');
+      }
+      const nameInSessions = path.relative(path.join(home, 'sessions'), real).split(path.sep).join('/');
+      const snapshot = { session, goals, rollout: { name: nameInSessions, data: fs.readFileSync(real).toString('base64') } };
+      const data = Buffer.from(JSON.stringify(snapshot));
+      if (data.length > MAX_SESSION_BYTES) throw new Error('codex_workspace_session_too_large');
+      await files.ensureGitignore();
+      const expected = archive ? { expectedHash: crypto.createHash('sha256').update(archive).digest('hex') } : { expectedExists: false };
+      await files.write(name, await gzip(data), expected);
+    },
+    clean
+  };
+}
+
+module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession };

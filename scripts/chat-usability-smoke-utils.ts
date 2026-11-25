@@ -164,7 +164,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
       assert(result === true, 'Electron zoom failed: ' + JSON.stringify(result));
       await sleep(250);
     },
-    release() { held.splice(0).forEach(finish); },
+    release(reply = finish) { held.splice(0).forEach(reply); },
     async capture(file) {
       const result = await client.send('Page.captureScreenshot', { format: 'png' });
       const target = path.join(outputDir, file + '.png');

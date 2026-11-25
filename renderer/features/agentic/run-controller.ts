@@ -1,5 +1,6 @@
 const { mergeRunStatus } = require('../../../src/agentic/runStatus');
 const { failedAgenticInput, recoverAgenticAttachments } = require('./failure-recovery');
+const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope, applyAgenticFollowUpSnapshot } = require('./follow-ups');
 
 function createAgenticRunController(dependencies: any = {}) {
   const {
@@ -13,7 +14,6 @@ function createAgenticRunController(dependencies: any = {}) {
     modelService,
     attachments,
     events,
-    storage,
     getAppApi,
     withUiBusy,
     nextPaintFrame,
@@ -77,9 +77,19 @@ function createAgenticRunController(dependencies: any = {}) {
     mergeAgenticRunEventList,
     mergeAgenticFinalEventList
   } = events;
-  const { saveStoredAgenticThreadId } = storage;
   const recoveringRuns = new Set();
   let liveGitRefreshTimer: ReturnType<typeof setTimeout>;
+  let startingRun: { id: string; request: Promise<any> };
+
+  function agenticFollowUpScope() {
+    if (typeof getAppApi()?.updateAgenticFollowUps !== 'function') return null;
+    return activeAgenticFollowUpScope(state, activeAgenticRun(), selectedAgenticRun());
+  }
+
+  function followUpSending() {
+    const pending = state.agenticFollowUpSubmission;
+    return pending && pending.key === composerState?.keyFor();
+  }
 
   function scheduleLiveGitRefresh(workspaceId) {
     clearTimeout(liveGitRefreshTimer);
@@ -96,8 +106,7 @@ function createAgenticRunController(dependencies: any = {}) {
   }
 
   async function addAgenticAttachmentFiles(fileList) {
-    const appApi = getAppApi();
-    if (state.agenticRunning) return;
+    if (followUpSending() || (state.agenticRunning && !agenticFollowUpScope())) return;
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
     const operation = composerState?.beginAttachment();
@@ -121,16 +130,13 @@ function createAgenticRunController(dependencies: any = {}) {
         try {
           if (!composerState && (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
           if (isChatImageFile(file)) {
-            if (typeof appApi?.saveChatAttachment !== 'function') {
-              throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
-            }
             const prepared = await prepareChatImageAttachment(file);
-            const saved = await appApi.saveChatAttachment(prepared);
+            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prepared.dataUrl));
             const nextAttachment = {
-              ...chatAttachmentMetadata(saved),
+              ...chatAttachmentMetadata(prepared),
+              id: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''),
               kind: 'image',
               dataUrl: prepared.dataUrl,
-              thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
               clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
             };
             if (composerState) {
@@ -190,7 +196,7 @@ function createAgenticRunController(dependencies: any = {}) {
   function applyAgenticCommandDraft(commandName) {
     const command = canonicalAgenticCommandName(commandName);
     const token = agenticCommandToken(command);
-    if (!token || state.agenticRunning) return;
+    if (!token || (state.agenticRunning && !agenticFollowUpScope())) return;
     const promptEl = document.getElementById('agenticTaskPrompt');
     const current = String(promptEl?.value || state.agenticTaskDraft || '');
     const parsed = agenticCommandFromPrompt(current);
@@ -347,7 +353,6 @@ function createAgenticRunController(dependencies: any = {}) {
     ).trim();
     if (targetThreadId) {
       state.agenticThreadId = targetThreadId;
-      saveStoredAgenticThreadId(targetThreadId);
     }
     if (targetModel) state.agenticModel = targetModel;
     if (approved === true && targetRunId) {
@@ -495,10 +500,15 @@ function createAgenticRunController(dependencies: any = {}) {
         !Number(state.agenticAttachmentPendingCount || 0);
     };
     if (!['retry', 'restore'].includes(mode) || !stillSelected() || recoveringRuns.has(runId)) return;
-    const original = failedAgenticInput(run);
+    let original = failedAgenticInput(run);
     if (!original.prompt.trim()) return;
     recoveringRuns.add(runId);
     try {
+      if (run.workspaceAttachments && !run.submittedAttachments) {
+        const saved = await getAppApi().getAgenticRun({ workspaceId, threadId, runId, includeAttachments: true }).catch(() => null);
+        if (Array.isArray(saved?.attachments)) original = failedAgenticInput({ ...run, submittedAttachments: saved.attachments });
+        else original.canRetry = false;
+      }
       const { attachments, missing } = await recoverAgenticAttachments(original.files, runId, getAppApi());
       if (!stillSelected()) return;
       const lockedModel = agenticThreadModel(threadId);
@@ -532,9 +542,111 @@ function createAgenticRunController(dependencies: any = {}) {
     }
   }
 
+  function buildAgenticRunInput(text, submittedAttachments) {
+    const hasTextAttachments = submittedAttachments.some(attachment => attachment?.kind === 'text');
+    const rawPrompt = text || (submittedAttachments.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
+    return {
+      rawPrompt,
+      prompt: buildPromptWithTextAttachments(rawPrompt, submittedAttachments).trim(),
+      userContent: buildUserMessageContent(rawPrompt, submittedAttachments),
+      attachments: chatAttachmentMetadataList(submittedAttachments),
+      ...(submittedAttachments.length ? { submittedAttachments } : {})
+    };
+  }
+
+  function handleAgenticFollowUpState(snapshot) {
+    if (applyAgenticFollowUpSnapshot(state, snapshot)) renderAgenticView({ preserveMessages: true });
+  }
+
+  async function answerAgenticUserInput(form) {
+    const appApi = getAppApi();
+    const scope = agenticFollowUpScope();
+    const button = form.querySelector('button[type="submit"]');
+    const feedback = form.querySelector('[data-agentic-user-input-feedback]');
+    if (!button || button.disabled || !feedback || scope?.runId !== form.dataset.runId) return;
+    const answers = Object.fromEntries(Array.from(form.querySelectorAll('[data-question-id]'),
+      (field: HTMLInputElement | HTMLSelectElement) => [field.dataset.questionId, field.value]));
+    button.disabled = true;
+    feedback.textContent = '';
+    try {
+      const result = await appApi.answerAgenticUserInput({ ...scope, requestId: form.dataset.requestId, answers });
+      if (!result?.ok) throw new Error('agentic_user_input_expired');
+    } catch (error) {
+      feedback.textContent = String(error?.message || error).includes('agentic_user_input_invalid')
+        ? '각 질문에 답변을 입력해 주세요.' : '답변을 전달하지 못했습니다. 현재 실행 상태를 확인해 주세요.';
+      button.disabled = false;
+    }
+  }
+
+  function followUpError(action, error) {
+    const message = String(error?.message || error || '');
+    if (message.includes('agentic_steer_requires_new_run')) return '슬래시 명령은 대기열에 추가해 실행하세요.';
+    if (action.startsWith('steer')) return '현재 턴에 지시를 전달하지 못했습니다. 실행 상태를 확인해 주세요.';
+    if (message.includes('agentic_follow_up_busy')) return '대기 지시를 처리 중입니다. 잠시 기다려 주세요.';
+    if (message.includes('no_active_run')) return '대기 지시를 추가할 실행을 찾지 못했습니다. 지시를 다시 보내 주세요.';
+    return '대기 지시를 처리하지 못했습니다. 다시 시도해 주세요.';
+  }
+
+  async function submitAgenticFollowUp(action) {
+    const scope = agenticFollowUpScope();
+    if (!scope || !composerState || state.agenticFollowUpSubmission || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    view.capturePrompt?.();
+    const submission = composerState.snapshot();
+    const text = String(submission.text || '').trim();
+    if (!text && !submission.attachments.length) return;
+    const inCurrentComposer = () => submission.key === composerState.keyFor();
+    state.agenticFollowUpSubmission = { key: submission.key, action };
+    state.agenticComposerNotice = '';
+    state.agenticCommandMenuOpen = false;
+    renderAgenticView({ preserveMessages: true });
+    try {
+      if (startingRun?.id === scope.runId && (await startingRun.request)?.accepted !== true) throw new Error('no_active_run');
+      const result = await getAppApi().updateAgenticFollowUps({
+        ...scope, action, ...buildAgenticRunInput(text, submission.attachments),
+        draftToken: submission.draftToken, savedDraftToken: submission.savedDraftToken
+      });
+      if (result?.ok !== true) throw new Error(result?.error);
+      const cleared = composerState.clearSubmitted(submission);
+      if (inCurrentComposer()) {
+        if (cleared) {
+          state.agenticAttachmentPanelOpen = false;
+          const prompt = document.getElementById('agenticTaskPrompt');
+          if (prompt) prompt.value = '';
+        }
+        if (result.draftClearFailed) state.agenticComposerNotice = '지시를 전송했지만 저장된 초안을 지우지 못했습니다.';
+      }
+      handleAgenticFollowUpState(result.followUps);
+    } catch (error) {
+      if (inCurrentComposer()) state.agenticComposerNotice = followUpError(action, error);
+    } finally {
+      state.agenticFollowUpSubmission = null;
+      renderAgenticView({ preserveMessages: true });
+    }
+  }
+
+  async function changeAgenticFollowUp(action, id) {
+    const appApi = getAppApi();
+    if (typeof appApi?.updateAgenticFollowUps !== 'function') return;
+    const { agenticWorkspaceId: workspaceId, agenticThreadId: threadId } = state;
+    const scope = action === 'steer-queued' ? agenticFollowUpScope() : { workspaceId, threadId };
+    if (!scope) return;
+    state.agenticComposerNotice = '';
+    try {
+      const result = await appApi.updateAgenticFollowUps({ ...scope, action, id });
+      if (result?.ok !== true) throw new Error(result?.error);
+      handleAgenticFollowUpState(result.followUps);
+    } catch (error) {
+      if (workspaceId === state.agenticWorkspaceId && threadId === state.agenticThreadId) {
+        state.agenticComposerNotice = followUpError(action, error);
+        renderAgenticView({ preserveMessages: true });
+      }
+    }
+  }
+
   async function startAgenticRun({ continuation = false, retryInput = null } = {}) {
     const appApi = getAppApi();
     if (state.agenticRunning || state.agenticCanceling || typeof appApi?.startAgenticRun !== 'function') return;
+    if (followUpSending() || currentAgenticFollowUpQueue(state)?.starting) return;
     const activeRun = activeAgenticRun();
     if (transcript.agenticInputBlocked?.(activeRun)) return;
     const userInput = transcript.agenticThreadUserInput(state.agenticThreadId);
@@ -556,14 +668,12 @@ function createAgenticRunController(dependencies: any = {}) {
       : [...(retryInput?.attachments || submission?.attachments || (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []))];
     const rawPrompt = continuation ? '계속' : String(retryInput?.text ?? submission?.text ?? (state.agenticTaskDraft || promptEl?.value || '')).trim();
     if (userInput && !rawPrompt) return;
-    const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
-    const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
+    const input = buildAgenticRunInput(rawPrompt, agenticAttachmentsForSend);
+    const prompt = input.rawPrompt;
     const promptCommand = agenticCommandFromPrompt(prompt);
-    const displayPrompt = promptCommand ? promptCommand.prompt : prompt;
-    const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
-    const userContent = buildUserMessageContent(prompt, agenticAttachmentsForSend);
+    const displayPrompt = promptCommand && (promptCommand.prompt || promptCommand.command !== 'review') ? promptCommand.prompt : prompt;
     const workspaceId = String(state.agenticWorkspaceId || '').trim();
-    if (!workspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
+    if (!workspaceId || (!input.prompt && !agenticAttachmentsForSend.length)) return;
     const generation = state.agenticWorkspaceGeneration;
     const sameWorkspace = () => workspaceId === state.agenticWorkspaceId && generation === state.agenticWorkspaceGeneration;
     const startedAt = new Date().toISOString();
@@ -587,7 +697,6 @@ function createAgenticRunController(dependencies: any = {}) {
     }
     state.agenticModel = agenticModel;
     state.agenticThreadId = threadId;
-    saveStoredAgenticThreadId(threadId);
     const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const pendingRun = {
       runId: pendingRunId,
@@ -600,7 +709,7 @@ function createAgenticRunController(dependencies: any = {}) {
       prompt: displayPrompt,
       rawPrompt: prompt,
       raw_prompt: prompt,
-      attachments: chatAttachmentMetadataList(agenticAttachmentsForSend),
+      attachments: input.attachments,
       ...(agenticAttachmentsForSend.length ? { submittedAttachments: agenticAttachmentsForSend } : {}),
       ...(promptCommand ? { agenticCommand: promptCommand, agentic_command: promptCommand } : {}),
       finalText: '',
@@ -631,17 +740,16 @@ function createAgenticRunController(dependencies: any = {}) {
     state.agenticCommandMenuOpen = false;
     renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
     try {
-      const out = await appApi.startAgenticRun({
+      const request = appApi.startAgenticRun({
         workspaceId,
         ...(submission?.draftToken ? { draftToken: submission.draftToken, savedDraftToken: submission.savedDraftToken } : {}),
-        prompt: promptWithAttachments,
-        rawPrompt: prompt,
+        ...input,
         runId: pendingRunId,
         model: agenticModel,
-        threadId,
-        userContent,
-        attachments: pendingRun.attachments
+        threadId
       });
+      startingRun = { id: pendingRunId, request };
+      const out = await request;
       if (out?.accepted !== true) {
         throw new Error(String(out?.error || 'agentic_run_not_accepted'));
       }
@@ -714,6 +822,7 @@ function createAgenticRunController(dependencies: any = {}) {
         state.agenticComposerNotice = '실행을 시작하지 못해 지시와 첨부를 복원했습니다.';
       }
     } finally {
+      if (startingRun?.id === pendingRunId) startingRun = undefined;
       if (sameWorkspace()) {
         clearAgenticFinalReplay(pendingRunId);
         await Promise.all([refreshAgenticApprovals(), refreshAgenticGit({ render: false })]);
@@ -774,6 +883,7 @@ function createAgenticRunController(dependencies: any = {}) {
     if (currentWorkspaceId && workspaceId !== currentWorkspaceId) return;
     const previousSequence = Math.max(0, Number(state.agenticRunLastSequenceById?.[runId] || 0) || 0);
     if (sequence <= previousSequence) return;
+    const queuedStart = envelope.event.type === 'queued_run_started';
     const knownRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
       .some((run) => agenticRunIdValue(run) === runId);
     if (!knownRun) {
@@ -791,7 +901,7 @@ function createAgenticRunController(dependencies: any = {}) {
         agenticEvents: [],
         startedAt: new Date().toISOString()
       }, ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])].slice(0, 100);
-      if (!state.agenticRunId && (!state.agenticThreadId || String(state.agenticThreadId) === threadId)) {
+      if (!queuedStart && !state.agenticRunId && (!state.agenticThreadId || String(state.agenticThreadId) === threadId)) {
         state.agenticRunId = runId;
         state.agenticSelectedRunId = runId;
         state.agenticRunning = true;
@@ -802,6 +912,17 @@ function createAgenticRunController(dependencies: any = {}) {
       [runId]: sequence
     };
     const agentic = { ...envelope.event, ipcSequence: sequence };
+    if (queuedStart) {
+      updateAgenticRun(runId, agentic.output);
+      appendAgenticRunEvent(runId, agentic);
+      if (state.agenticThreadId === threadId && (!state.agenticRunning || state.agenticRunId === runId)) {
+        if (!state.agenticSelectedRunId || state.agenticSelectedRunId === state.agenticRunId) state.agenticSelectedRunId = runId;
+        state.agenticRunId = runId;
+        state.agenticRunning = true;
+      }
+      renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+      return;
+    }
     let transcriptNeedsRender = false;
     if (agentic) {
       const agenticError = agenticEventErrorMessage(agentic);
@@ -856,6 +977,7 @@ function createAgenticRunController(dependencies: any = {}) {
         if (String(state.agenticRunId || '') === runId) {
           state.agenticRunning = status === 'waiting_approval' && Boolean(currentRun?.approvalResumePendingId);
           state.agenticCanceling = false;
+          if (output.historySaved === false) state.agenticComposerNotice = '워크스페이스에 작업 기록을 저장하지 못했습니다.';
         }
         if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
           renderAgenticMessages();
@@ -948,7 +1070,8 @@ function createAgenticRunController(dependencies: any = {}) {
       view.syncComposerStatus?.();
       // Settle the text above an image before another delta can patch that text node.
       if (type === 'artifact_created' && renderAgenticRunMessagesFromState(runId)) return;
-      if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence', 'codex_user_input_answered'].includes(type)) {
+      if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence',
+        'codex_user_input_answered', 'codex_user_input_requested', 'codex_user_input_resolved'].includes(type)) {
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
       }
       if (
@@ -982,6 +1105,10 @@ function createAgenticRunController(dependencies: any = {}) {
     recoverRun: recoverAgenticRun,
     startRun: startAgenticRun,
     cancelRun: cancelAgenticRun,
+    answerUserInput: answerAgenticUserInput,
+    submitFollowUp: submitAgenticFollowUp,
+    changeFollowUp: changeAgenticFollowUp,
+    handleFollowUpState: handleAgenticFollowUpState,
     handleRunEvent: handleAgenticRunEvent
   };
 }

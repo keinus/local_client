@@ -5,7 +5,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { startChatTestServer } = require('./chat-test-server');
 const { initWiki, createWikiDoc, rebuildWikiSearchIndex } = require('../src/wikiStore');
-const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { listWorkspaceAgenticRuns } = require('../src/agentic/workspaceHistory');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { postAgenticSse } = require('./agentic-smoke-http');
 const { startCodexResponseServer } = require('./fixtures/codex-responses');
@@ -72,7 +72,7 @@ async function main() {
     const input = JSON.stringify(upstream.requests[0].body.input);
     assert(input.includes('Unique Evidence Body CODEx_RAG_7491'), input);
     assert(input.includes('source_uri') && input.includes('Codex RAG Evidence'), 'RAG must retain source identity');
-    const runs = createAgenticSessionStore(dataRoot).listRuns('rag-first', 1, { includeEvents: true });
+    const runs = listWorkspaceAgenticRuns(workspaceRoot, { threadId: 'rag-first', limit: 1 });
     assert.equal(runs[0].events.filter((event) => event.type === 'rag_search_result').length, 1);
     const tail = await request(tailMarker, 'rag-tail');
     assert(tail.doneSeen);

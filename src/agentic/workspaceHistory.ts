@@ -6,6 +6,8 @@ const { completionForRun, taskStatusForCompletion } = require('./completionStatu
 const { mergeRunStatus } = require('./runStatus');
 const { codexCommandResults } = require('./codexCommandResults');
 const { sanitizeChatAttachmentMetadata } = require('../attachmentStore');
+const { createWorkspaceHistoryFiles } = require('./workspaceHistoryFiles');
+const { textFromTextPartsOnly } = require('../thinkingContent');
 
 const HISTORY_VERSION = 2;
 const MAX_TEXT_CHARS = 0;
@@ -146,7 +148,7 @@ function normalizeMessage(message: any = {}) {
   if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
-    content: clipText(message.content || '')
+    content: clipText(Array.isArray(message.content) ? textFromTextPartsOnly(message.content) : message.content || '')
   };
   if (message.name) out.name = String(message.name || '').slice(0, 128);
   if (message.tool_call_id || message.toolCallId) {
@@ -340,6 +342,7 @@ function normalizeRunRecord(input: any = {}) {
     thread_id: String(input.threadId || input.thread_id || '').trim(),
     workspaceId: String(input.workspaceId || input.workspace_id || '').trim(),
     workspace_id: String(input.workspaceId || input.workspace_id || '').trim(),
+    ...(input.workspaceAttachments === true ? { workspaceAttachments: true } : {}),
     requestId: String(input.requestId || input.request_id || '').trim(),
     request_id: String(input.requestId || input.request_id || '').trim(),
     model: String(input.model || '').trim(),
@@ -388,9 +391,13 @@ function normalizeRunRecord(input: any = {}) {
 
 function writeJsonAtomic(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  const tmp = `${filePath}.tmp-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, filePath);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 function readJson(filePath) {
@@ -519,6 +526,162 @@ function getWorkspaceAgenticRun(workspaceRoot, runId, options: any = {}) {
   return row ? normalizeRunRecord(row) : null;
 }
 
+function compactConversationText(text, limit) {
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.55);
+  return `${text.slice(0, head).trimEnd()}\n\n[...agentic conversation content truncated...]\n\n${text.slice(head + 80 - limit).trimStart()}`;
+}
+
+function buildWorkspaceConversationMessages(runs, currentContent) {
+  const messages = [];
+  for (const run of [...runs].reverse()) {
+    const priorUser = run.messages?.findLast(message => message.role === 'user' && message.content.trim());
+    const steering = (run.events || []).filter(event => event.type === 'user_steer').map(event => event.text);
+    const prompt = [priorUser?.content || run.prompt, ...steering].filter(Boolean).join('\n\n').trim();
+    const answer = String(run.finalText || run.final_text || '').trim();
+    if (prompt) messages.push({ role: 'user', content: compactConversationText(prompt, 8000) });
+    if (answer) messages.push({ role: 'assistant', content: compactConversationText(answer, 12000) });
+  }
+  messages.push({ role: 'user', content: currentContent });
+  return messages.slice(-24);
+}
+
+const sshImports = new Map();
+let cachedSshDirectory = '';
+let cachedSshFiles = new Map();
+
+async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot = '') {
+  const files = createWorkspaceHistoryFiles(workspace, backend);
+  const attachmentsName = runId => `attachments/${safeRunFileName(runId)}`;
+  const attachmentStore = {
+    async saveAttachments(runId, attachments) {
+      await files.ensureGitignore();
+      await files.writeJson(attachmentsName(runId), attachments);
+    },
+    async getAttachments(runId) {
+      return await files.readJson(attachmentsName(runId));
+    }
+  };
+  const attachWorkspace = run => run && { ...run, workspaceId: workspace.id,
+    ...(run.workspace_id !== undefined ? { workspace_id: workspace.id } : {}) };
+  const runName = runId => `runs/${safeRunFileName(runId)}`;
+  if (!files.remote) {
+    files.localPath('runs');
+    return {
+      files,
+      ...attachmentStore,
+      async save(input) {
+        files.localPath(runName(input.runId || input.run_id));
+        await files.ensureGitignore();
+        return attachWorkspace(saveWorkspaceAgenticRun(files.root, input));
+      },
+      async list(options) {
+        const page = listWorkspaceAgenticRunPage(files.root, options);
+        return { ...page, runs: page.runs.map(attachWorkspace) };
+      },
+      async get(runId, options) {
+        files.localPath(runName(runId));
+        return attachWorkspace(getWorkspaceAgenticRun(files.root, runId, options));
+      },
+      async context(run) {
+        return getWorkspaceAgenticRunContext(files.root, run).map(attachWorkspace);
+      }
+    };
+  }
+  const cacheKey = `${workspace.id}:${files.root}`;
+
+  async function save(input) {
+    const runId = String(input.runId || input.run_id || '').trim();
+    if (!runId) throw new Error('agentic_run_id_required');
+    const name = runName(runId);
+    const existing = await files.readJson(name);
+    const run = attachWorkspace(normalizeRunRecord(mergeWorkspaceRunInput(existing, input)));
+    await files.ensureGitignore();
+    await files.writeJson(name, run);
+    if (cacheKey === cachedSshDirectory) cachedSshFiles.delete(path.posix.basename(name));
+    return run;
+  }
+
+  async function remoteRuns(threadId = '') {
+    const entries = (await files.list('runs')).filter(entry => entry.name.endsWith('.json'));
+    const previous = cacheKey === cachedSshDirectory ? cachedSshFiles : new Map();
+    const cache = new Map();
+    const checkedAt = Date.now();
+    const runs = [];
+    for (let index = 0; index < entries.length; index += 8) {
+      const rows = await Promise.all(entries.slice(index, index + 8).map(async entry => {
+        const name = `runs/${entry.name}`;
+        const known = previous.get(entry.name);
+        if (known && known.size === entry.size && known.mtimeMs === entry.mtimeMs && checkedAt - known.checkedAt < 30000) return { name, cached: known };
+        const row = await files.readJson(name);
+        if (!(row?.runId || row?.run_id)) return null;
+        return { name, row, cached: { size: entry.size, mtimeMs: entry.mtimeMs, checkedAt, summary: workspaceRunSummary(row) } };
+      }));
+      for (const entry of rows.filter(Boolean)) {
+        const { summary } = entry.cached;
+        cache.set(path.posix.basename(entry.name), entry.cached);
+        if (!threadId || summary.threadId === threadId) runs.push({ ...entry, summary });
+      }
+    }
+    cachedSshDirectory = cacheKey;
+    cachedSshFiles = cache;
+    return runs.sort((a, b) => b.summary.completedAt.localeCompare(a.summary.completedAt)
+      || b.summary.runId.localeCompare(a.summary.runId));
+  }
+
+  async function readRemoteRows(entries) {
+    const runs = await Promise.all(entries.map(entry => entry.row || files.readJson(entry.name)));
+    return runs.filter(Boolean).map(row => attachWorkspace(normalizeRunRecord(row)));
+  }
+
+  if (legacyRoot && fs.existsSync(workspaceRunDir(legacyRoot))) {
+    const key = `${legacyRoot}:${workspace.root}`;
+    let pending = sshImports.get(key);
+    if (!pending) {
+      pending = (async () => {
+        if (await files.readJson('legacy-imported.json')) return;
+        for (const entry of workspaceRunEntries(legacyRoot)) {
+          const row = readJson(entry.filePath);
+          if (row && entry.summary.workspaceId === workspace.id && !await files.readJson(runName(entry.summary.runId))) {
+            await save(row);
+          }
+        }
+        await files.writeJson('legacy-imported.json', { version: 1 });
+      })().catch(error => {
+        sshImports.delete(key);
+        throw error;
+      });
+      sshImports.set(key, pending);
+    }
+    await pending;
+  }
+
+  return {
+    files,
+    ...attachmentStore,
+    save,
+    async list(options: any = {}) {
+      const rows = await remoteRuns(options.threadId);
+      if (options.historyIndex === true) return { runs: rows.map(entry => attachWorkspace(entry.summary)), hasMore: false };
+      const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
+      return { runs: await readRemoteRows(rows.slice(0, limit)), hasMore: rows.length > limit };
+    },
+    async get(runId, options: any = {}) {
+      const row = await files.readJson(runName(runId));
+      if (!row) return null;
+      const run = attachWorkspace(normalizeRunRecord(row));
+      return run.runId === runId && (!options.threadId || run.threadId === options.threadId) ? run : null;
+    },
+    async context(run) {
+      if (!run?.threadId) return [];
+      const rows = await remoteRuns(run.threadId);
+      const position = rows.findIndex(entry => entry.summary.runId === run.runId);
+      return position < 0 ? [] : await readRemoteRows(rows.slice(Math.max(0, position - 10), position + 11)
+        .filter(entry => entry.summary.runId !== run.runId));
+    }
+  };
+}
+
 module.exports = {
   workspaceHistoryDir,
   workspaceRunDir,
@@ -527,5 +690,7 @@ module.exports = {
   listWorkspaceAgenticRunPage,
   getWorkspaceAgenticRunContext,
   listWorkspaceAgenticRuns,
-  getWorkspaceAgenticRun
+  getWorkspaceAgenticRun,
+  openAgenticWorkspaceHistory,
+  buildWorkspaceConversationMessages
 };

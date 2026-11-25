@@ -25,9 +25,8 @@ const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly }
 const { auditCitations } = require('./citationAudit');
 const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/runEvents');
 const { executeAgenticRun } = require('./agentic/agenticRunService');
-const { createAgenticSessionStore } = require('./agentic/sessionStore');
-const { getAgenticWorkspace, agenticWorkspaceStorageRoot } = require('./agentic/workspaceRegistry');
-const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
+const { getAgenticWorkspace, legacySshWorkspaceHistoryRoot } = require('./agentic/workspaceRegistry');
+const { openAgenticWorkspaceHistory, buildWorkspaceConversationMessages } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
@@ -2455,8 +2454,9 @@ function createChatService(options) {
       : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
-    const persistChatHistory = !agenticEnabled || agenticMetadata.include_chat_history === true || agenticMetadata.includeChatHistory === true;
+    const persistChatHistory = !agenticEnabled;
     let agenticWorkspaceContext = null;
+    let agenticHistory;
     if (agenticEnabled) {
       const workspaceId = String(agenticMetadata.workspace_id || agenticMetadata.workspaceId || '').trim();
       if (!workspaceId) {
@@ -2481,11 +2481,16 @@ function createChatService(options) {
           return;
         }
       }
+      try {
+        agenticHistory = await openAgenticWorkspaceHistory(workspace, remoteExecution?.workspaceBackend, legacySshWorkspaceHistoryRoot(dataRoot, workspace));
+      } catch {
+        jsonError(res, 503, 'Agentic workspace history unavailable', 'agentic_workspace_history_unavailable');
+        return;
+      }
       agenticWorkspaceContext = {
         workspaceId: workspace.id,
         workspaceRoot: workspace.root,
         rootLabel: workspace.rootLabel,
-        historyRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
         kind: workspace.kind || 'local',
         platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
         backend: remoteExecution?.workspaceBackend || null,
@@ -2761,9 +2766,11 @@ function createChatService(options) {
         const streamEvents = [];
         const stopAgenticHeartbeat = startSseHeartbeat(res);
         try {
+          const { runs } = await agenticHistory.list({ threadId, limit: 12 });
+          const messages = runs.length ? buildWorkspaceConversationMessages(runs, lastUserMessage?.content) : body.messages;
           const onAgenticEvent = (event) => {
             const compact = compactAgenticEvent(event);
-            streamEvents.push(compact);
+            streamEvents.push(event);
             onLog(`req_id=${reqId} agentic_event=${compactLogField(agenticEventLogLabel(compact), 96)}`);
             logAgenticRecoveryDetail(onLog, reqId, compact);
             if (isStream && compact.type !== 'final_text' && compact.type !== 'done') {
@@ -2780,12 +2787,13 @@ function createChatService(options) {
             },
             modelProfile,
             dataRoot,
+            workspaceFiles: agenticHistory.files,
             wikiConfig: live.wikiConfig,
             historyStore,
             threadId,
             sessionId: runId,
             runId,
-            messages: body.messages,
+            messages,
             approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
             workspaceContext: agenticWorkspaceContext,
             agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,
@@ -2809,56 +2817,24 @@ function createChatService(options) {
           const stats = result.stats || summarizeAgenticEvents(result.events);
           const agenticStatus = String(result.status || stats.status || 'completed');
           try {
-            createAgenticSessionStore(dataRoot).appendRun({
+            await agenticHistory.save({
               runId,
               threadId,
-              workspaceId: agenticWorkspaceContext?.workspaceId || '',
+              workspaceId: agenticWorkspaceContext.workspaceId,
               requestId: reqId,
               model: body.model,
               status: agenticStatus,
-              createdAt: runStartedAt,
-              completedAt: Date.now(),
+              prompt: userText,
               finalText,
               events: streamEvents,
               messages: result.messages,
-              systemMessage: result.systemMessage,
-              systemPrompt: result.systemPrompt,
-              sessionId: result.sessionId || runId,
-              persistedIncrementally: result.persistedIncrementally === true,
-              keepSessionOpen: result.keepSessionOpen === true || result.longLivedSession === true,
+              startedAt: new Date(runStartedAt).toISOString(),
+              completedAt: new Date().toISOString(),
               stats
             });
-            if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
-                runId,
-                threadId,
-                workspaceId: agenticWorkspaceContext.workspaceId || '',
-                requestId: reqId,
-                model: body.model,
-                status: agenticStatus,
-                prompt: userText,
-                finalText,
-                events: streamEvents,
-                messages: result.messages,
-                startedAt: new Date(runStartedAt).toISOString(),
-                completedAt: new Date().toISOString(),
-                stats
-              });
-            }
           } catch (storeErr) {
             onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
           }
-
-          appendCompletedHistoryTurn(finalText, {
-            streamed: isStream,
-            source: 'agentic',
-            rag_trace: ragTrace,
-            agentic_trace: {
-              run_id: runId,
-              ...stats,
-              events: streamEvents.slice(0, 80)
-            }
-          });
 
           if (isStream) {
             await writeAgenticTextStream(res, body.model, finalText, logStreamEvent);
@@ -2897,61 +2873,33 @@ function createChatService(options) {
             error_count: 1
           };
           try {
-            createAgenticSessionStore(dataRoot).appendRun({
+            await agenticHistory.save({
               runId,
               threadId,
-              workspaceId: agenticWorkspaceContext?.workspaceId || '',
+              workspaceId: agenticWorkspaceContext.workspaceId,
               requestId: reqId,
               model: body.model,
               status: 'failed',
-              createdAt: runStartedAt,
-              completedAt: Date.now(),
+              prompt: userText,
               finalText,
               events: streamEvents,
-              messages: [],
-              sessionId: runId,
-              persistedIncrementally: false,
+              startedAt: new Date(runStartedAt).toISOString(),
+              completedAt: new Date().toISOString(),
+              error: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+              statusDetail: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+              errorLog: [{
+                type: 'runtime_error',
+                step: Number(errorEvent.step || 0) || 0,
+                status: 'failed',
+                message: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+                error: String(errorEvent.output?.error || errorEvent.message || 'agentic_runtime_failed'),
+                output: errorEvent.output || {}
+              }],
               stats
             });
-            if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
-                runId,
-                threadId,
-                workspaceId: agenticWorkspaceContext.workspaceId || '',
-                requestId: reqId,
-                model: body.model,
-                status: 'failed',
-                prompt: userText,
-                finalText,
-                events: streamEvents,
-                startedAt: new Date(runStartedAt).toISOString(),
-                completedAt: new Date().toISOString(),
-                error: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                statusDetail: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                errorLog: [{
-                  type: 'runtime_error',
-                  step: Number(errorEvent.step || 0) || 0,
-                  status: 'failed',
-                  message: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                  error: String(errorEvent.output?.error || errorEvent.message || 'agentic_runtime_failed'),
-                  output: errorEvent.output || {}
-                }],
-                stats
-              });
-            }
           } catch (storeErr) {
             onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
           }
-          appendCompletedHistoryTurn(finalText, {
-            streamed: isStream,
-            source: 'agentic_error',
-            rag_trace: ragTrace,
-            agentic_trace: {
-              run_id: runId,
-              ...stats,
-              events: streamEvents.slice(0, 80)
-            }
-          });
           onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(errorMessage, 240)}`);
           if (isStream) {
             await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent, err.agenticFinalText);
