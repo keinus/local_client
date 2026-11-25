@@ -20,7 +20,7 @@ function checkConnectionSettingsRoute() {
   const clicks = [];
   const host = { addEventListener(type, listener) { if (type === 'click') clicks.push(listener); } };
   let focused;
-  const document = { addEventListener: noOp, getElementById(id) {
+  const document = { addEventListener: noOp, querySelectorAll: () => [], getElementById(id) {
     if (id === 'view-agentic') return host;
     if (id === 'admin-ai-connection-heading') return { focus() { focused = id; } };
     return null;
