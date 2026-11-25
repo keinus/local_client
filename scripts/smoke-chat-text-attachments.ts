@@ -77,8 +77,7 @@ function main() {
     'createRendererState',
     'createChatView',
     'createAgenticView',
-    'addAgenticAttachmentFiles',
-    'startAgenticRun'
+    'addAgenticAttachmentFiles'
   ]);
   const preparedOwner = rendererDeclaration(rendererSources, 'prepareChatTextAttachment');
   assert(preparedOwner.relativePath === 'renderer/shared/attachments.ts', 'text attachment preparation owner mismatch');
@@ -107,7 +106,10 @@ function main() {
   assert(/id="agenticFileInput"/.test(attachmentViews), 'Agentic file input missing');
   assert(/function\s+addAgenticAttachmentFiles/.test(attachmentViews), 'Agentic text attachment helper missing');
   assert(/hasDuplicateAgenticAttachment\(nextAttachment\)/.test(attachmentViews), 'Agentic text attachments should reject duplicates before append');
-  assert(/buildPromptWithTextAttachments\(prompt,\s*agenticAttachmentsForSend\)/.test(attachmentViews), 'Agentic start should merge text attachments into the prompt');
+  const agenticStart = rendererFunctionSource(rendererSources, 'startAgenticRun');
+  const agenticInput = rendererFunctionSource(rendererSources, 'buildAgenticRunInput');
+  assert(/\bbuildAgenticRunInput\(/.test(agenticStart) && /\bbuildPromptWithTextAttachments\(/.test(agenticInput),
+    'Agentic start should build input that merges text attachments into the prompt');
 
   console.log(JSON.stringify({ ok: true }));
 }
