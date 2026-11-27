@@ -166,7 +166,7 @@ function createBeforeQuitHandler({
       await chatClosePromise;
       await runStep('stopping_mcp', () => closeMcpProcessHostFn());
       await runStep('stopping_search_projection', () => closeWikiSearchProjectionHostFn());
-      await runStep('stopping_gpu', () => closeEmbeddingHostFn({
+      await runStep('stopping_embedding', () => closeEmbeddingHostFn({
         onProgress: (progress) => emitProgress({
           ...progress,
           elapsedMs: Date.now() - startedAt

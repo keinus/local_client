@@ -145,7 +145,6 @@ function verifyE5EmbeddingModel(appOutDir) {
     path.join(modelDir, 'tokenizer.json'),
     path.join(modelDir, 'tokenizer_config.json'),
     path.join(modelDir, 'special_tokens_map.json'),
-    path.join(modelDir, 'onnx', 'model.onnx'),
     path.join(modelDir, 'onnx', 'model_quantized.onnx')
   ];
   const missing = required.filter((filePath) => !fs.existsSync(filePath)

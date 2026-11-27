@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const nodeCrypto = require('node:crypto');
 const { DEFAULT_API_PATHS, normalizeApiPaths, validateApiPaths } = require('./apiPaths');
+const { PERSONAL_SYSTEM_PROMPT_MAX_CHARS } = require('./chatRequestPolicy');
 const {
   MAX_UPSTREAM_MAX_BYTES,
   MIN_UPSTREAM_MAX_BYTES,
@@ -20,7 +21,7 @@ const { DEFAULT_COMPOSITION_TIMEOUTS, COMPOSITION_TIMEOUT_CONFIG_KEYS } = requir
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
-const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
+const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'cpu';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const SEARCH_SYNC_MODE_VERSION = 1;
 const LEGACY_WIKI_RERANK_KEYS = Object.freeze([
@@ -50,6 +51,7 @@ function stripPersistedSecrets(config) {
 function defaultConfig() {
   return {
     apiPaths: { ...DEFAULT_API_PATHS },
+    chat: { personalSystemPrompt: '' },
     rag: defaultRagSettings(),
     agentic: defaultAgenticSettings(),
     upstream: {
@@ -149,6 +151,7 @@ function mergeConfig(defaults, raw) {
     ...defaults,
     ...(raw || {}),
     apiPaths: normalizeApiPaths({ ...defaults.apiPaths, ...((raw && raw.apiPaths) || {}) }),
+    chat: { ...defaults.chat, ...raw?.chat },
     rag: normalizeRagSettings((raw && raw.rag) || {}),
     agentic: normalizeAgenticSettings({ ...defaults.agentic, ...((raw && raw.agentic) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
@@ -190,18 +193,8 @@ function migrateAlwaysOnLocalEmbedding(config) {
   wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
   wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
   wiki.embeddingBaseUrl = '';
-  const device = String(wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
-  if (!new Set(['auto', 'cpu', 'webgpu']).has(device)) {
-    wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
-  } else {
-    wiki.embeddingDevice = device;
-  }
-  const dtype = String(wiki.embeddingDtype || '').trim().toLowerCase();
-  if (!new Set(['fp32', 'q8', 'q4']).has(dtype)) {
-    wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
-  } else {
-    wiki.embeddingDtype = dtype;
-  }
+  wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
+  wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
   return config;
 }
 
@@ -402,6 +395,10 @@ function assertIntegerInRange(value, key, min, max) {
 
 function validateRuntimeConfig(config) {
   assertPositiveNumber(config.upstream.timeoutMs, 'upstream.timeoutMs');
+  const personalSystemPrompt = config.chat?.personalSystemPrompt;
+  if (personalSystemPrompt !== undefined && (typeof personalSystemPrompt !== 'string' || personalSystemPrompt.length > PERSONAL_SYSTEM_PROMPT_MAX_CHARS)) {
+    throw new Error(`invalid_config: chat.personalSystemPrompt must be a string of up to ${PERSONAL_SYSTEM_PROMPT_MAX_CHARS} characters`);
+  }
   for (const key of Object.values(COMPOSITION_TIMEOUT_CONFIG_KEYS)) {
     if (config.wiki?.[String(key)] !== undefined) assertIntegerInRange(config.wiki[String(key)], 'wiki.' + key, 1, 2147483647);
   }
@@ -544,13 +541,16 @@ function validateRuntimeConfig(config) {
     if (typeof config.wiki.embeddingTokenEnv !== 'string') {
       throw new Error('invalid_config: wiki.embeddingTokenEnv must be a string');
     }
+    const localEmbedding = embeddingProvider === DEFAULT_LOCAL_EMBEDDING_PROVIDER;
+    const allowedDevices = localEmbedding ? [DEFAULT_LOCAL_EMBEDDING_DEVICE] : ['auto', 'cpu', 'webgpu'];
+    const allowedDtypes = localEmbedding ? [DEFAULT_LOCAL_EMBEDDING_DTYPE] : ['fp32', 'q8', 'q4'];
     const embeddingDevice = String(config.wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
-    if (!new Set(['auto', 'cpu', 'webgpu']).has(embeddingDevice)) {
-      throw new Error('invalid_config: wiki.embeddingDevice must be auto|cpu|webgpu');
+    if (!allowedDevices.includes(embeddingDevice)) {
+      throw new Error(`invalid_config: wiki.embeddingDevice must be ${allowedDevices.join('|')}`);
     }
     const embeddingDtype = String(config.wiki.embeddingDtype || DEFAULT_LOCAL_EMBEDDING_DTYPE).trim().toLowerCase();
-    if (!new Set(['fp32', 'q8', 'q4']).has(embeddingDtype)) {
-      throw new Error('invalid_config: wiki.embeddingDtype must be fp32|q8|q4');
+    if (!allowedDtypes.includes(embeddingDtype)) {
+      throw new Error(`invalid_config: wiki.embeddingDtype must be ${allowedDtypes.join('|')}`);
     }
   }
   if (String(config.wiki.rawSourceEditMode || '') !== 'replace_row') {

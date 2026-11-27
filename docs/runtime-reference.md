@@ -31,6 +31,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 
 | 설정 | 기본값 (JSON) |
 | --- | --- |
+| `chat.personalSystemPrompt` | `""` |
 | `rag.enabledDefault` | `true` |
 | `rag.contextMaxCharsTotal` | `64000` |
 | `rag.contextDocsMaxChars` | `52000` |
@@ -162,7 +163,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `wiki.embeddingProvider` | `"local_transformers"` |
 | `wiki.embeddingModel` | `"dragonkue/multilingual-e5-small-ko-v2"` |
 | `wiki.embeddingDimensions` | `384` |
-| `wiki.embeddingDevice` | `"auto"` |
+| `wiki.embeddingDevice` | `"cpu"` |
 | `wiki.embeddingDtype` | `"q8"` |
 | `wiki.embeddingBatchMode` | `"auto"` |
 | `wiki.embeddingBatchSize` | `16` |

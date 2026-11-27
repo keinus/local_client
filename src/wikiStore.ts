@@ -80,7 +80,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   embeddingProvider: 'local_transformers',
   embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
   embeddingDimensions: 384,
-  embeddingDevice: 'auto',
+  embeddingDevice: 'cpu',
   embeddingDtype: 'q8',
   embeddingBatchMode: 'auto',
   embeddingBatchSize: 16,

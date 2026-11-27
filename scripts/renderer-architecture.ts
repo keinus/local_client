@@ -43,6 +43,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
     targetPath: 'src/chatRequestPolicy.ts'
   },
   {
+    sourcePath: 'renderer/features/admin/pages/retrieval.ts',
+    targetPath: 'src/chatRequestPolicy.ts'
+  },
+  {
     sourcePath: 'renderer/features/agentic/transcript.ts',
     targetPath: 'src/agentic/skillCommand.ts'
   },

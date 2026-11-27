@@ -80,7 +80,7 @@ v0.6.23의 Agentic 회귀 기준은 thread model invariant, persistent session/r
 - `npm run smoke:conversation-find`
 - `npm run smoke:html-preview`
 - `npm run smoke:main-lifecycle`
-- `npm run smoke:graceful-gpu-shutdown`
+- `npm run smoke:graceful-embedding-shutdown`
 - `npm run smoke:wiki-vector-drain-process`
 
 실행 메모:
@@ -174,7 +174,7 @@ v0.6.23의 Agentic 회귀 기준은 thread model invariant, persistent session/r
 - `smoke:context`
   - context hit relevance filtering과 deterministic output
 
-- `smoke:main-lifecycle`, `smoke:graceful-gpu-shutdown`
+- `smoke:main-lifecycle`, `smoke:graceful-embedding-shutdown`
   - Provider/IPC/utility process/LanceDB/SQLite 종료 순서와 renderer 진행 표시
 
 - `smoke:mcp-process-manager`
@@ -286,7 +286,7 @@ v0.6.23의 Agentic 회귀 기준은 thread model invariant, persistent session/r
 - 자동화 기준:
   - `smoke:html-preview`
   - `smoke:main-lifecycle`
-  - `smoke:graceful-gpu-shutdown`
+  - `smoke:graceful-embedding-shutdown`
 
 ### QS-PROV-001 `/v1/models` fallback 응답
 

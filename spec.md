@@ -592,7 +592,7 @@ npm run smoke:chat-validation
 npm run smoke:ipc-contract
 npm run smoke:electron-security
 npm run smoke:main-lifecycle
-npm run smoke:graceful-gpu-shutdown
+npm run smoke:graceful-embedding-shutdown
 npm run smoke:renderer-bootstrap-resilience
 ```
 
@@ -676,7 +676,7 @@ npm run smoke:conversation-find
 2. 기본 `after_commit` 모드는 짧은 delay 동안 write를 병합하고 search projection utility process를 지연 시작한다.
 3. utility process가 SQLite queue를 batch로 읽고 tokenizer-aware chunk를 만든다.
 4. 첫 단계에서 LanceDB chunk/edge/head를 commit해 lexical 검색 가능 상태를 만들고 vector mask만 queue에 남긴다.
-5. 둘째 단계에서 embedding cache를 조회하고, 누락 text는 CPU 8/WebGPU 32 및 token 상한 안의 동적 batch로 shared embedding host에 `index` priority RPC를 보낸다. 메모리 압력 오류는 batch를 절반으로 줄여 재시도한다.
+5. 둘째 단계에서 embedding cache를 조회하고, 누락 text는 CPU 최대 8개 및 token 상한 안의 동적 batch로 shared embedding host에 `index` priority RPC를 보낸다. 메모리 압력 오류는 batch를 절반으로 줄여 재시도한다.
 6. 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 batch의 LanceDB commit을 겹친다.
 7. SQLite `wiki_search_doc_state`의 channel 상태와 indexed revision/hash를 갱신하고 남은 queue를 이어 처리한다.
 8. 실패하면 exponential backoff와 status/reason을 남기고 기존 active generation 검색은 계속 가능하게 둔다.

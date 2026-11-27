@@ -22,7 +22,7 @@ function createFakeE5Root() {
   return root;
 }
 
-function e5Config(device = 'auto') {
+function e5Config(device, dtype) {
   return {
     wiki: {
       semanticSearchEnabled: true,
@@ -30,7 +30,7 @@ function e5Config(device = 'auto') {
       embeddingModel: 'intfloat/multilingual-e5-small',
       embeddingDimensions: 999,
       embeddingDevice: device,
-      embeddingDtype: 'q8',
+      embeddingDtype: dtype,
       embeddingBaseUrl: '',
       embeddingTokenEnv: '',
       embeddingTimeoutMs: 10000
@@ -46,12 +46,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
         pipelineLoadAttempts.push({ task, model, options });
         assert(task === 'feature-extraction', `unexpected pipeline task ${task}`);
         assert(model === 'dragonkue/multilingual-e5-small-ko-v2', `unexpected pipeline model ${model}`);
-        if (options?.device === 'webgpu') {
-          assert(options?.dtype === 'fp32', `webgpu E5 should use fp32, got ${options?.dtype}`);
-          throw new Error('simulated webgpu unavailable');
-        }
-        assert(options?.device === 'cpu', `fallback pipeline should load on cpu, got ${options?.device}`);
-        assert(options?.dtype === 'q8', `CPU E5 fallback should use q8, got ${options?.dtype}`);
+        assert(options?.device === 'cpu', `E5 pipeline should load on cpu, got ${options?.device}`);
+        assert(options?.dtype === 'q8', `E5 pipeline should use q8, got ${options?.dtype}`);
         return async (inputs, callOptions) => {
           extractorCalls += 1;
           const rows = Array.isArray(inputs) ? inputs : [inputs];
@@ -82,34 +78,36 @@ const {
 
 async function main() {
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeE5Root();
+  const root = createFakeE5Root();
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = root;
   try {
-    const config = e5Config('auto');
+    const config = e5Config('webgpu', 'fp32');
     const support = getWikiVectorSupportStatus(config);
     assert(support.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', `support should report Korean E5, got ${support.embeddingModel}`);
     assert(support.embeddingDimensions === 384, `support should report 384 dims, got ${support.embeddingDimensions}`);
-    assert(support.embeddingDevice === 'auto', `support should report configured auto device, got ${support.embeddingDevice}`);
+    assert(support.embeddingDevice === 'cpu' && support.embeddingDtype === 'q8',
+      `legacy settings should resolve to CPU Q8: ${JSON.stringify(support)}`);
 
     const [queryVector] = await embedTexts(['한국어 English query'], config, { inputType: 'query' });
     assert(queryVector.length === 384, `E5 should return 384 dims, got ${queryVector.length}`);
     const norm = Math.sqrt(queryVector.reduce((sum, value) => sum + value * value, 0));
     assert(Math.abs(norm - 1) < 0.0001, `E5 vector should be normalized, got ${norm}`);
-    assert(pipelineLoadAttempts.length === 2, `auto device should try webgpu then cpu, got ${pipelineLoadAttempts.length}`);
-    assert(pipelineLoadAttempts[0].options.device === 'webgpu', `first attempt should be webgpu, got ${pipelineLoadAttempts[0].options.device}`);
-    assert(pipelineLoadAttempts[1].options.device === 'cpu', `second attempt should be cpu, got ${pipelineLoadAttempts[1].options.device}`);
+    assert(pipelineLoadAttempts.length === 1, `only the CPU Q8 pipeline should load, got ${pipelineLoadAttempts.length} attempts`);
     assert(extractorInputs[0][0].startsWith('query: '), `query prefix missing: ${extractorInputs[0][0]}`);
 
-    const [docVector] = await embedTexts(['문서 본문'], config, { inputType: 'document' });
+    const [docVector] = await embedTexts(['문서 본문'], e5Config('auto', 'q4'), { inputType: 'document' });
     assert(docVector.length === 384, `document embedding should return 384 dims, got ${docVector.length}`);
     assert(extractorInputs[1][0].startsWith('passage: '), `document prefix missing: ${extractorInputs[1][0]}`);
     assert(extractorCalls === 2, `cached CPU extractor should serve both calls, got ${extractorCalls}`);
+    assert(pipelineLoadAttempts.length === 1, 'legacy settings should share the CPU Q8 pipeline');
 
     const postLoadSupport = getWikiVectorSupportStatus(config);
-    assert(postLoadSupport.embeddingRuntimeDevice === 'cpu', `runtime device should report cpu fallback, got ${postLoadSupport.embeddingRuntimeDevice}`);
-    assert(
-      String(postLoadSupport.embeddingDeviceFallbackReason || '').includes('simulated webgpu unavailable'),
-      `fallback reason should be surfaced, got ${postLoadSupport.embeddingDeviceFallbackReason}`
-    );
+    assert(postLoadSupport.embeddingRuntimeDevice === 'cpu', `runtime device should report cpu, got ${postLoadSupport.embeddingRuntimeDevice}`);
+
+    fs.unlinkSync(path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2', 'onnx', 'model_quantized.onnx'));
+    const missing = getWikiVectorSupportStatus(config);
+    assert(!missing.embeddingEnabled && missing.reason === 'local_transformers_model_missing',
+      `legacy FP32 files must not satisfy model availability: ${JSON.stringify(missing)}`);
 
     console.log(JSON.stringify({ ok: true, attempts: pipelineLoadAttempts.length, runtime: postLoadSupport.embeddingRuntimeDevice }));
   } finally {

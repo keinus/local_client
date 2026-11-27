@@ -119,8 +119,8 @@ function main() {
   });
   assert(!vectorText.includes('`${filePath}_data`'), 'wiki vector store should not require legacy external ONNX data for E5');
   assert(afterPackText.includes('verifyE5EmbeddingModel'), 'afterPack should verify bundled E5 model files');
-  assert(afterPackText.includes('model.onnx'), 'afterPack should verify E5 fp32 model for WebGPU');
-  assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify E5 quantized model for CPU fallback');
+  assert(!afterPackText.includes('model.onnx'), 'afterPack should only require the Q8 E5 weights');
+  assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify the E5 CPU Q8 model');
   assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
   const tabDefsStart = knowledgeIndexText.indexOf('const KNOWLEDGE_TAB_DEFS');

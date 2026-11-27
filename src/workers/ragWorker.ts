@@ -319,9 +319,10 @@ async function buildRagResult(inputPayload, options: any = {}) {
     ...(payload.maxOutputTokens != null && payload.requestBody?.max_tokens == null && payload.requestBody?.max_completion_tokens == null
       ? { max_tokens: payload.maxOutputTokens } : {})
   };
-  const reserveMessages = payload.reserveContinuationProtocol === true
-    ? continuationReserveMessages(payload.requestBody || baseBody)
-    : [];
+  const reserveMessages = [
+    ...(payload.reserveMessages ?? []),
+    ...(payload.reserveContinuationProtocol === true ? continuationReserveMessages(payload.requestBody || baseBody) : [])
+  ];
   const timings: any = {};
 
   const initStartedAt = Date.now();

@@ -366,6 +366,7 @@ function createAdminConfigForm({
     setValue('adminAgenticApiMode', cfg.agentic?.apiMode || 'responses');
     setValue('adminUpstreamTimeoutMs', cfg.upstream?.timeoutMs || 900000);
 
+    setValue('adminPersonalSystemPrompt', cfg.chat?.personalSystemPrompt ?? '');
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
     setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
     setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 25);
@@ -460,6 +461,7 @@ function createAdminConfigForm({
 
   function readConfigForm() {
     const cfg = currentConfig();
+    cfg.chat = { ...cfg.chat, personalSystemPrompt: document.getElementById('adminPersonalSystemPrompt').value };
     cfg.rag = cfg.rag || {};
     cfg.upstream = cfg.upstream || {};
     cfg.apiPaths = cfg.apiPaths || {};
@@ -543,7 +545,7 @@ function createAdminConfigForm({
     cfg.wiki.embeddingProvider = 'local_transformers';
     cfg.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
     cfg.wiki.embeddingDimensions = 384;
-    cfg.wiki.embeddingDevice = 'auto';
+    cfg.wiki.embeddingDevice = 'cpu';
     cfg.wiki.embeddingDtype = 'q8';
     cfg.wiki.embeddingBaseUrl = '';
     cfg.wiki.embeddingTokenEnv = 'UPSTREAM_BEARER_TOKEN';

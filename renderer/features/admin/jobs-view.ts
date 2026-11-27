@@ -213,7 +213,7 @@ function createAdminJobsView({
     const provider = String(support.embeddingProvider || wiki.embeddingProvider || 'local_transformers');
     const model = String(support.embeddingModel || wiki.embeddingModel || 'dragonkue/multilingual-e5-small-ko-v2');
     const dimensions = Number(support.embeddingDimensions || wiki.embeddingDimensions || 384);
-    const device = String(support.embeddingDevice || wiki.embeddingDevice || 'auto');
+    const device = String(support.embeddingDevice || wiki.embeddingDevice || 'cpu');
     const dtype = String(support.embeddingDtype || wiki.embeddingDtype || 'q8');
     const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
     const lanceOk = Boolean(searchStatus.ok ?? stats.searchSupport?.ok ?? state.status?.lanceEnabled);
@@ -300,7 +300,6 @@ function createAdminJobsView({
         `${formatNumber(lastEmbedding.textCount || 0)} texts · queue ${formatCompactJobDuration(Number(lastEmbedding.queueWaitMs || 0))}${lastEmbeddingThermalState}`,
         lastEmbedding.outcome === 'completed' ? 'good' : 'warning'
       ) : ''}
-      ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
     `;
     setNotice(
       'adminVectorNotice',

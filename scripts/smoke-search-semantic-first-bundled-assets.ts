@@ -10,10 +10,11 @@ const mainText = fs.readFileSync(path.join(repoRoot, 'main.ts'), 'utf8');
 const providerText = fs.readFileSync(path.join(repoRoot, 'src', 'chatService.ts'), 'utf8');
 const afterPackText = fs.readFileSync(path.join(repoRoot, 'scripts', 'electron-after-pack.ts'), 'utf8');
 
-for (const file of ['model.onnx', 'model_quantized.onnx']) {
-  const weightsPath = path.join(e5Dir, 'onnx', file);
-  assert(fs.existsSync(weightsPath) && fs.statSync(weightsPath).size > 1024, `bundled Korean E5 weights missing: ${file}`);
-}
+const onnxDir = path.join(e5Dir, 'onnx');
+const bundledWeights = fs.readdirSync(onnxDir).filter((file) => file.endsWith('.onnx'));
+assert(bundledWeights.length === 1 && bundledWeights[0] === 'model_quantized.onnx',
+  `SMOKE FAIL: bundled Korean E5 should include only Q8 weights: ${bundledWeights.join(', ')}`);
+assert(fs.statSync(path.join(onnxDir, 'model_quantized.onnx')).size > 1024, 'SMOKE FAIL: bundled Korean E5 Q8 weights are incomplete');
 assert(!fs.existsSync(path.join(repoRoot, 'src', 'wikiReranker.ts')), 'reranker runtime remains');
 assert(!fs.existsSync(gteDir), 'bundled GTE model remains');
 assert(!mainText.includes('scheduleWikiRerankerPrewarm'), 'GTE prewarm remains');

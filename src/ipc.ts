@@ -1,4 +1,4 @@
-const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
+const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -23,7 +23,6 @@ const { registerKnowledgeRagIpc } = require('./ipc/registerKnowledgeRagIpc');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { getWikiSearchDiagnostics, optimizeWikiSearchIndex } = require('./wikiSearchStore');
-const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
 const {
   installEmbeddingHost,
   embedTextsWithHost,
@@ -1073,7 +1072,7 @@ function registerIpc({
     return JSON.stringify({
       provider,
       model: String(wiki.embeddingModel || wiki.model || '').trim(),
-      device: String(wiki.embeddingDevice || wiki.device || 'auto').trim().toLowerCase(),
+      device: String(wiki.embeddingDevice || wiki.device || 'cpu').trim().toLowerCase(),
       dtype: String(wiki.embeddingDtype || wiki.dtype || 'q8').trim().toLowerCase()
     });
   }
@@ -2341,30 +2340,18 @@ function registerIpc({
     if (shouldResetEmbeddingHostForConfigSave(getAppliedConfig(), candidateConfig)) {
       resetEmbeddingHost('embedding_config_saved');
     }
-    const deviceProbe = await settleSavedEmbeddingDevice(candidateConfig);
     let token = '';
     if (address && address !== upstreamAddressKey(getAppliedConfig().upstream?.baseUrl)) {
-      deviceProbe.config.upstream.profileId = upstreamAddressProfileId(address);
+      candidateConfig.upstream.profileId = upstreamAddressProfileId(address);
       token = asString(asObject(p.upstreamConnection), 'token', '', 32768).trim();
     }
-    const persistConfig = () => saveRuntimeConfig(dataRoot, deviceProbe.config);
+    const persistConfig = () => saveRuntimeConfig(dataRoot, candidateConfig);
     const savedConfig = token
-      ? saveOpenWebUiTokenWithConfig(dataRoot, deviceProbe.config.upstream.profileId, token, persistConfig)
+      ? saveOpenWebUiTokenWithConfig(dataRoot, candidateConfig.upstream.profileId, token, persistConfig)
       : persistConfig();
-    if (deviceProbe.probed && deviceProbe.runtimeDevice === 'cpu') {
-      resetEmbeddingHost('embedding_device_fallback_cpu');
-    }
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
     void configureMcpAfterSave(savedConfig, configureMcpHost);
-    const snapshot: any = buildConfigSnapshot(dataRoot, getAppliedConfig());
-    if (deviceProbe.probed) {
-      snapshot.embeddingDeviceProbe = {
-        probed: true,
-        runtimeDevice: deviceProbe.runtimeDevice,
-        fallbackReason: deviceProbe.fallbackReason
-      };
-    }
-    return snapshot;
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
   });
 
   ipcMain.handle('upstream:token-meta', async (_event, payload) => {
@@ -2413,6 +2400,7 @@ function registerIpc({
     const lastUserMessage = [...messages].reverse().find((m) => m?.role === 'user');
     const queryForRetrieval = extractTextContent(lastUserMessage?.content).trim();
     const appliedConfig = getAppliedConfig();
+    const personalPrompt = personalSystemMessage(appliedConfig?.chat?.personalSystemPrompt);
     const upstreamConfig = buildRagWorkerUpstreamConfig();
     const controller = new AbortController();
     const requestState = { controller, reader: null };
@@ -2436,6 +2424,8 @@ function registerIpc({
           ),
           requestBody: body,
           reserveContinuationProtocol: true,
+          // The chat service inserts the current prompt when sending the request.
+          reserveMessages: personalPrompt ? [personalPrompt] : [],
           model: body.model || upstreamConfig.model,
           stream: body.stream,
           messages,

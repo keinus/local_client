@@ -762,8 +762,8 @@ function checkShutdownBehavior() {
     ['canceling_jobs', 18],
     ['stopping_chat', 32],
     ['canceling_queue', 44],
-    ['waiting_for_gpu', 58],
-    ['stopping_gpu', 72],
+    ['waiting_for_embedding', 58],
+    ['stopping_embedding', 72],
     ['closing_storage', 86],
     ['closing_database', 94]
   ];

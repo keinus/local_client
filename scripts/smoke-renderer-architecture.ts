@@ -385,7 +385,7 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/settings-markup.ts', ['../../shared/format']],
   ['renderer/features/admin/pages/ai-connection.ts', ['../settings-markup', '../../../shared/dom', '../../../shared/format']],
   ['renderer/features/admin/pages/retrieval.ts', [
-    '../settings-markup', '../../../shared/attachments'
+    '../settings-markup', '../../../shared/attachments', '../../../../src/chatRequestPolicy'
   ]],
   ['renderer/features/admin/pages/operations.ts', ['../interaction', '../settings-markup']],
   ['renderer/features/admin/agentic-admin.ts', [
@@ -1197,6 +1197,7 @@ function checkDependencyRules() {
   withFixture({
     'renderer/features/chat/controller.ts': "require('../../../src/chatRequestPolicy');\n",
     'renderer/features/chat/view.ts': "require('../../../src/chatRequestPolicy');\n",
+    'renderer/features/admin/pages/retrieval.ts': "require('../../../../src/chatRequestPolicy');\n",
     'src/chatRequestPolicy.ts': 'module.exports = {};\n'
   }, (fixtureRoot) => {
     const violations = rendererDependencyViolations(fixtureRoot);

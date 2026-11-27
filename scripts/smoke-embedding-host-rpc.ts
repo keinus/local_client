@@ -485,9 +485,9 @@ async function smokeEmbeddingHostTelemetry() {
   await queuedCloseSettled;
   const closeResult = await closing;
   assert(closingVectors[0][0] === 'active-index'.length, 'shutdown must allow the active GPU request to complete');
-  assert(queuedCloseError.includes('embedding_queue_canceled_for_shutdown'), `shutdown must cancel queued GPU requests: ${queuedCloseError}`);
+  assert(queuedCloseError.includes('embedding_queue_canceled_for_shutdown'), `shutdown must cancel queued embedding requests: ${queuedCloseError}`);
   assert(closeResult.canceledQueued === 1, `shutdown should report one canceled queue item: ${JSON.stringify(closeResult)}`);
-  assert(shutdownProgress.some((row) => row.phase === 'waiting_for_gpu'), `shutdown should report active GPU wait: ${JSON.stringify(shutdownProgress)}`);
+  assert(shutdownProgress.some((row) => row.phase === 'waiting_for_embedding'), `shutdown should report active embedding wait: ${JSON.stringify(shutdownProgress)}`);
   const completedDuringClose = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
   assert(completedDuringClose?.outcome === 'completed', `active shutdown request should complete normally: ${JSON.stringify(completedDuringClose)}`);
   assert(embeddingHost.getEmbeddingHostLifecycleState().state === 'stopped', 'embedding host should end in stopped state');
@@ -507,7 +507,7 @@ async function runSearchTaskWithEmbeddingRpc(workerData): Promise<any> {
         type: 'embedding_response',
         requestId: message.requestId,
         vectors: texts.map((text) => smokeEmbeddingVector(text, 384)),
-        runtimeStatus: { runtimeDevice: 'webgpu', fallbackReason: '' }
+        runtimeStatus: { runtimeDevice: 'cpu', fallbackReason: '' }
       };
       setImmediate(() => listeners.forEach((listener) => listener(response)));
     },

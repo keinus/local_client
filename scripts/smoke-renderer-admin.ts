@@ -83,6 +83,7 @@ function checkConfigFormConstruction() {
   const elements: Record<string, any> = {};
   for (const id of [
     'adminBaseUrl',
+    'adminPersonalSystemPrompt',
     'adminFileWriteChunkingEnabled',
     'adminFileWriteChunkMaxChars',
     'upstreamToken',
@@ -210,6 +211,7 @@ function checkConfigFormConstruction() {
   ], 'Admin config module exports changed');
 
   const savedConfig = {
+    chat: { personalSystemPrompt: '한국어로 답해 주세요.\n핵심 내용을 먼저 적어 주세요.' },
     rag: {
       enabledDefault: false,
       mcpSearchEnabled: true,
@@ -259,7 +261,7 @@ function checkConfigFormConstruction() {
       embeddingProvider: 'local_transformers',
       embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
-      embeddingDevice: 'auto',
+      embeddingDevice: 'cpu',
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
@@ -368,6 +370,13 @@ function checkConfigFormConstruction() {
   elements.adminUpstreamModelCatalogPath.value = savedConfig.apiPaths.upstreamModelCatalogPath;
   const roundTrip = form.readConfigForm();
   assert(JSON.stringify(roundTrip) === JSON.stringify(savedConfig), `Admin config round trip changed: ${JSON.stringify(roundTrip)}`);
+  assert(elements.adminPersonalSystemPrompt.value === savedConfig.chat.personalSystemPrompt, 'saved personal instructions must be shown');
+  elements.adminPersonalSystemPrompt.value = '';
+  form.trackConfigField(elements.adminPersonalSystemPrompt);
+  assert(draftState.isDirty('adminPersonalSystemPrompt'), 'clearing the personal prompt must be tracked');
+  assert(form.readConfigForm().chat.personalSystemPrompt === '', 'clearing the personal prompt must save');
+  form.resetConfigDraft();
+  assert(elements.adminPersonalSystemPrompt.value === savedConfig.chat.personalSystemPrompt, 'reset must restore the saved personal prompt');
   assert(elements.adminAgenticApiMode.value === 'responses', 'Agentic API selection must survive form synchronization');
   assert(elements.adminAgenticExecutionApproval.value === 'manual', 'Saved execution approval must be shown');
   elements.adminAgenticExecutionApproval.value = 'always';
@@ -775,7 +784,7 @@ function checkAdminJobsViewConstruction() {
         embeddingProvider: 'local_transformers',
         embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
         embeddingDimensions: 384,
-        embeddingDevice: 'auto',
+        embeddingDevice: 'cpu',
         embeddingDtype: 'q8'
       },
       wikiSearchStatus: {
@@ -804,7 +813,7 @@ function checkAdminJobsViewConstruction() {
         embeddingProvider: 'local_transformers',
         embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
         embeddingDimensions: 384,
-        embeddingDevice: 'auto',
+        embeddingDevice: 'cpu',
         embeddingDtype: 'q8'
       }
     })),
@@ -1191,9 +1200,10 @@ function checkAdminSettingsSearchAndDraft() {
     'ADMIN_SETTING_FIELDS', 'adminSettingById', 'finderResults', 'groupAdminSearchResults',
     'searchAdminSettings'
   ], 'Admin search exports changed');
-  assert(searchModule.ADMIN_SETTING_FIELDS.length === 52 && new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === 52, 'Admin search must cover 52 distinct config fields');
+  assert(searchModule.ADMIN_SETTING_FIELDS.length === 53 && new Set(searchModule.ADMIN_SETTING_FIELDS.map(field => field.id)).size === 53, 'Admin search must cover 53 distinct config fields');
   assert(!searchModule.ADMIN_SETTING_FIELDS.some(field => field.id === 'adminAgenticAlwaysAllow'), 'removed engine settings must not appear in search');
   assert(searchModule.searchAdminSettings('Responses').some(row => row.id === 'adminAgenticApiMode'), 'Responses API setting must be searchable');
+  assert(searchModule.searchAdminSettings('시스템 프롬프트').some(row => row.id === 'adminPersonalSystemPrompt'), 'personal prompt setting must be searchable');
   assert(searchModule.searchAdminSettings('사용자 승인').some(row => row.id === 'adminAgenticExecutionApproval'), 'Execution approval must be searchable');
   assert(searchModule.ADMIN_SETTING_FIELDS.every(field => !field.id.startsWith('adminProvider')), 'external API settings must not be searchable');
   for (const query of ['temperature', '온도', '샘플링']) {
@@ -1638,8 +1648,7 @@ async function checkAdminControllerConstruction() {
     return {
       saved: { upstream: { model: 'saved-model' } },
       applied: { upstream: { model: 'saved-model' } },
-      restartRequired: false,
-      embeddingDeviceProbe: {}
+      restartRequired: false
     };
   };
   api.upstreamTokenMeta = async ({ profileId }) => ({ profileId, exists: true });

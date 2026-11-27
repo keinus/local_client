@@ -191,14 +191,13 @@ function main() {
   assert(rendererContains(rendererSources, 'adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
   assert(rendererContains(rendererSources, 'adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
   assert(renderAdminVectorStatusSource.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
-  assert(renderAdminVectorStatusSource.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
   assert(renderAdminVectorStatusSource.includes('searchStatus.ready === true'), 'Admin should render active search generation readiness');
   assert(renderAdminVectorStatusSource.includes('requiredIndices'), 'Admin should render required LanceDB index readiness');
   assert(renderAdminVectorStatusSource.includes('stats.searchPending'), 'Admin should read the current search projection queue count');
   assert(renderAdminVectorStatusSource.includes('stats.searchFailed'), 'Admin should read current search projection failures');
   assert(renderAdminVectorStatusSource.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render projection progress');
   assert(renderAdminVectorStatusSource.includes("'Projection state'"), 'Admin should render the current search projection state');
-  assert(ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should settle the local embedding device before saving');
+  assert(!ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should not probe WebGPU for CPU Q8');
   assert(renderAdminVectorStatusSource.includes('wikiVectorSupport'), 'Admin should render vector support status');
   assert(!rendererContains(rendererSources, 'admin-hero-panel'), 'Admin should not use the old hero layout');
   assert(!rendererContains(rendererSources, '운영 제어 센터'), 'Admin should not show verbose hero copy');

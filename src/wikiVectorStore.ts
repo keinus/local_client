@@ -7,7 +7,7 @@ const { resolveTransformersModelRoot } = require('./paths');
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
-const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
+const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'cpu';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const E5_MAX_TOKENS = 512;
 const E5_BODY_TARGET_TOKENS = 448;
@@ -15,10 +15,9 @@ const E5_BODY_OVERLAP_TOKENS = 32;
 const E5_METADATA_TARGET_TOKENS = E5_MAX_TOKENS - E5_BODY_TARGET_TOKENS;
 const OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX = 128;
 const LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX = 8;
-const LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX = 32;
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
-const SUPPORTED_LOCAL_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
-const SUPPORTED_LOCAL_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
+const LEGACY_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
+const LEGACY_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
 const WIKI_VECTOR_CHUNK_TARGET_CHARS = 2400;
 const WIKI_VECTOR_CHUNK_OVERLAP_CHARS = 120;
 const localEmbeddingPipelineCache = new Map();
@@ -69,80 +68,32 @@ function defaultDimensionsForLocalModel(_model) {
   return DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
 }
 
-function defaultDeviceForLocalModel(_model) {
-  return DEFAULT_LOCAL_EMBEDDING_DEVICE;
+function normalizeLegacyEmbeddingDevice(value) {
+  const clean = String(value || 'auto').trim().toLowerCase();
+  return LEGACY_EMBEDDING_DEVICES.has(clean) ? clean : 'auto';
 }
 
-function normalizeLocalEmbeddingDevice(value) {
-  const clean = String(value || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
-  return SUPPORTED_LOCAL_EMBEDDING_DEVICES.has(clean) ? clean : DEFAULT_LOCAL_EMBEDDING_DEVICE;
-}
-
-function normalizeLocalEmbeddingDtype(value) {
+function normalizeLegacyEmbeddingDtype(value) {
   const clean = String(value || DEFAULT_LOCAL_EMBEDDING_DTYPE).trim().toLowerCase();
-  return SUPPORTED_LOCAL_EMBEDDING_DTYPES.has(clean) ? clean : DEFAULT_LOCAL_EMBEDDING_DTYPE;
+  return LEGACY_EMBEDDING_DTYPES.has(clean) ? clean : DEFAULT_LOCAL_EMBEDDING_DTYPE;
 }
 
-function hasOnnxFilePair(dir, names, model) {
-  return names.some((name) => {
-    const filePath = path.join(dir, 'onnx', name);
-    try {
-      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-function requiredLocalEmbeddingOnnxFiles(model, dtype) {
-  if (isDefaultE5Model(model)) {
-    const normalizedDtype = normalizeLocalEmbeddingDtype(dtype);
-    if (normalizedDtype === 'fp32') return ['model.onnx'];
-    if (normalizedDtype === 'q4') return ['model_q4.onnx', 'model_q4f16.onnx'];
-    return ['model_quantized.onnx'];
-  }
-  return ['model_quantized.onnx'];
-}
-
-function hasRequiredLocalEmbeddingModelFiles(model, dtype = DEFAULT_LOCAL_EMBEDDING_DTYPE) {
+function hasRequiredLocalEmbeddingModelFiles(model) {
   const dir = localTransformersModelDir(model);
   if (!dir) return false;
   const required = [
     path.join(dir, 'config.json'),
     path.join(dir, 'tokenizer.json'),
-    path.join(dir, 'tokenizer_config.json')
+    path.join(dir, 'tokenizer_config.json'),
+    path.join(dir, 'onnx', 'model_quantized.onnx')
   ];
-  const baseOk = required.every((filePath) => {
+  return required.every((filePath) => {
     try {
       return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
     } catch {
       return false;
     }
   });
-  if (!baseOk) return false;
-  return hasOnnxFilePair(dir, requiredLocalEmbeddingOnnxFiles(model, dtype), model);
-}
-
-function localEmbeddingRuntimeCandidates(config) {
-  const device = normalizeLocalEmbeddingDevice(config.device);
-  if (device === 'cpu') {
-    return [
-      { device: 'cpu', dtype: 'q8' },
-      { device: 'cpu', dtype: 'fp32' }
-    ];
-  }
-  return [
-    { device: 'webgpu', dtype: 'fp32' },
-    { device: 'cpu', dtype: 'q8' },
-    { device: 'cpu', dtype: 'fp32' }
-  ];
-}
-
-function hasAnyRequiredLocalEmbeddingModelFiles(model, config: any = {}) {
-  return localEmbeddingRuntimeCandidates(config).some((candidate) =>
-    hasRequiredLocalEmbeddingModelFiles(model, candidate.dtype)
-  );
 }
 
 function normalizeEmbeddingProvider(value) {
@@ -167,8 +118,12 @@ function normalizeWikiEmbeddingConfig(config: any = {}) {
   const model = provider === 'local_transformers'
     ? DEFAULT_LOCAL_EMBEDDING_MODEL
     : requestedModel;
-  const device = normalizeLocalEmbeddingDevice(wiki.embeddingDevice ?? wiki.device ?? nested.device ?? defaultDeviceForLocalModel(model));
-  const dtype = normalizeLocalEmbeddingDtype(wiki.embeddingDtype ?? wiki.dtype ?? nested.dtype ?? DEFAULT_LOCAL_EMBEDDING_DTYPE);
+  const device = provider === 'local_transformers'
+    ? DEFAULT_LOCAL_EMBEDDING_DEVICE
+    : normalizeLegacyEmbeddingDevice(wiki.embeddingDevice ?? wiki.device ?? nested.device);
+  const dtype = provider === 'local_transformers'
+    ? DEFAULT_LOCAL_EMBEDDING_DTYPE
+    : normalizeLegacyEmbeddingDtype(wiki.embeddingDtype ?? wiki.dtype ?? nested.dtype);
   const batchMode = String(wiki.embeddingBatchMode ?? nested.batchMode ?? 'auto').trim().toLowerCase() === 'fixed'
     ? 'fixed'
     : 'auto';
@@ -221,19 +176,13 @@ function getWikiEmbeddingRuntimeStatus(config: any = {}) {
   if (!cfg.model) errors.push('wiki.embeddingModel is required');
   if (!Number.isInteger(cfg.dimensions) || cfg.dimensions <= 0) errors.push('wiki.embeddingDimensions must be a positive integer');
   if (cfg.provider === 'openai_compatible' && !cfg.baseUrl) errors.push('wiki.embeddingBaseUrl is required');
-  if (cfg.provider === 'local_transformers' && !SUPPORTED_LOCAL_EMBEDDING_DEVICES.has(cfg.device)) {
-    errors.push('wiki.embeddingDevice must be auto|cpu|webgpu');
-  }
-  if (cfg.provider === 'local_transformers' && !SUPPORTED_LOCAL_EMBEDDING_DTYPES.has(cfg.dtype)) {
-    errors.push('wiki.embeddingDtype must be fp32|q8|q4');
-  }
   if (cfg.provider === 'local_transformers' && !isDefaultE5Model(cfg.model)) {
     errors.push(`wiki.embeddingModel is fixed to ${DEFAULT_LOCAL_EMBEDDING_MODEL}`);
   }
   if (cfg.provider === 'local_transformers' && cfg.dimensions !== DEFAULT_LOCAL_EMBEDDING_DIMENSIONS) {
     errors.push(`wiki.embeddingDimensions is fixed to ${DEFAULT_LOCAL_EMBEDDING_DIMENSIONS}`);
   }
-  if (cfg.provider === 'local_transformers' && !hasAnyRequiredLocalEmbeddingModelFiles(cfg.model, cfg)) {
+  if (cfg.provider === 'local_transformers' && !hasRequiredLocalEmbeddingModelFiles(cfg.model)) {
     errors.push(`local transformers model files not found: ${cfg.model}`);
   }
   if (errors.length && cfg.provider === 'local_transformers' && errors.some((error) => error.includes('local transformers model files not found'))) {
@@ -589,7 +538,7 @@ async function loadLocalEmbeddingTokenizer(config) {
   if (cfg.provider !== 'local_transformers') return null;
   const model = String(cfg.model || DEFAULT_LOCAL_EMBEDDING_MODEL).trim() || DEFAULT_LOCAL_EMBEDDING_MODEL;
   const modelRoot = localTransformersModelRoot();
-  if (!modelRoot || !hasAnyRequiredLocalEmbeddingModelFiles(model, cfg)) return null;
+  if (!modelRoot || !hasRequiredLocalEmbeddingModelFiles(model)) return null;
   const key = [
     modelRoot,
     localTransformersRuntimeModel(model),
@@ -798,7 +747,7 @@ function localEmbeddingCacheKey(config) {
     root,
     localTransformersRuntimeModel(cfg.model || DEFAULT_LOCAL_EMBEDDING_MODEL),
     cfg.device,
-    'webgpu-fp32-cpu-q8'
+    cfg.dtype
   ].join('|');
 }
 
@@ -844,13 +793,6 @@ function configureTransformersEnv(transformers, modelRoot) {
   }
 }
 
-function localEmbeddingModelOptions(config, device, dtype = null) {
-  return {
-    device,
-    dtype: normalizeLocalEmbeddingDtype(dtype || config.dtype)
-  };
-}
-
 function recordLocalEmbeddingRuntimeStatus(key, status: any = {}) {
   localEmbeddingRuntimeStatusByKey.set(key, {
     runtimeDevice: String(status.runtimeDevice || ''),
@@ -858,19 +800,12 @@ function recordLocalEmbeddingRuntimeStatus(key, status: any = {}) {
   });
 }
 
-async function loadPipelineEmbeddingRuntime(transformers, runtimeModel, cfg, device, dtype = null) {
-  const pipeline = transformers?.pipeline;
-  if (typeof pipeline !== 'function') throw new Error('local_transformers_pipeline_unavailable');
-  const extractor = await pipeline('feature-extraction', runtimeModel, localEmbeddingModelOptions(cfg, device, dtype));
-  return { kind: 'pipeline', extractor, runtimeDevice: device };
-}
-
 async function loadLocalEmbeddingRuntime(config) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   const model = String(cfg.model || DEFAULT_LOCAL_EMBEDDING_MODEL).trim() || DEFAULT_LOCAL_EMBEDDING_MODEL;
   const runtimeModel = localTransformersRuntimeModel(model);
   const modelRoot = localTransformersModelRoot();
-  if (!modelRoot || !hasAnyRequiredLocalEmbeddingModelFiles(model, cfg)) {
+  if (!modelRoot || !hasRequiredLocalEmbeddingModelFiles(model)) {
     throw new Error(`local_transformers_model_missing:${model}`);
   }
   const key = localEmbeddingCacheKey({ ...cfg, model });
@@ -879,22 +814,15 @@ async function loadLocalEmbeddingRuntime(config) {
       // eslint-disable-next-line global-require, import/no-dynamic-require
       const transformers = require('@huggingface/transformers');
       configureTransformersEnv(transformers, modelRoot);
-      let firstError: any = null;
-      const candidates = localEmbeddingRuntimeCandidates(cfg)
-        .filter((candidate) => hasRequiredLocalEmbeddingModelFiles(model, candidate.dtype));
-      for (const candidate of candidates) {
-        try {
-          const runtime = await loadPipelineEmbeddingRuntime(transformers, runtimeModel, cfg, candidate.device, candidate.dtype);
-          recordLocalEmbeddingRuntimeStatus(key, {
-            runtimeDevice: runtime.runtimeDevice,
-            fallbackReason: firstError ? (firstError.message || String(firstError)) : ''
-          });
-          return runtime;
-        } catch (err) {
-          firstError = firstError || err;
-        }
-      }
-      throw firstError || new Error('local_transformers_runtime_unavailable');
+      const pipeline = transformers?.pipeline;
+      if (typeof pipeline !== 'function') throw new Error('local_transformers_pipeline_unavailable');
+      const extractor = await pipeline('feature-extraction', runtimeModel, {
+        device: DEFAULT_LOCAL_EMBEDDING_DEVICE,
+        dtype: DEFAULT_LOCAL_EMBEDDING_DTYPE
+      });
+      const runtime = { kind: 'pipeline', extractor, runtimeDevice: DEFAULT_LOCAL_EMBEDDING_DEVICE };
+      recordLocalEmbeddingRuntimeStatus(key, runtime);
+      return runtime;
     })());
   }
   try {
@@ -988,10 +916,8 @@ async function embedTexts(texts, config: any = {}, options: any = {}) {
 function embeddingTextBatchSizeFor(config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   if (cfg.provider === 'local_transformers') {
-    const deviceLimit = cfg.device === 'cpu'
-      ? LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX
-      : LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX;
-    return Math.max(1, Math.min(deviceLimit, cfg.maxBatchSize, Math.floor(cfg.maxBatchTokens / E5_MAX_TOKENS)));
+    return Math.max(1, Math.min(LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX, cfg.maxBatchSize,
+      Math.floor(cfg.maxBatchTokens / E5_MAX_TOKENS)));
   }
   if (cfg.provider === 'openai_compatible') {
     return Math.max(1, Math.min(OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX, cfg.maxBatchSize));

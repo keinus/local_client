@@ -1,4 +1,4 @@
-const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
+const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const { createChatResponse } = require('./chatResponse');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -2402,6 +2402,7 @@ function createChatService(options) {
       upstreamTimeoutMs,
       upstreamBaseUrl: String(config?.upstream?.baseUrl || '').trim(),
       upstreamToken: String(runtimeState?.upstreamToken || '').trim(),
+      personalSystemPrompt: config?.chat?.personalSystemPrompt,
       ragEnabledDefault: Object.prototype.hasOwnProperty.call(config?.rag || {}, 'enabledDefault')
         ? Boolean(config.rag.enabledDefault)
         : true,
@@ -2461,6 +2462,10 @@ function createChatService(options) {
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
     const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
+    const personalPrompt = agenticEnabled ? null : personalSystemMessage(live.personalSystemPrompt);
+    if (personalPrompt) {
+      body = { ...body, messages: injectAfterFirstSystem(body.messages, personalPrompt) };
+    }
     const persistChatHistory = !agenticEnabled;
     let executeOptions: any;
     if (agenticEnabled) {
