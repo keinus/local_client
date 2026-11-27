@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,8 +7,54 @@ import path from 'node:path';
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
 const { completionForRun, completionPresentation } = require('../src/agentic/completionStatus');
-const { codexSessionPaths, readCodexSession, saveCodexSession } = require('../src/agentic/codexSessionStore');
-const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
+const { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession } = require('../src/agentic/codexSessionStore');
+const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun, openAgenticWorkspaceHistory } = require('../src/agentic/workspaceHistory');
+
+async function checkWorkspaceSessionPaths(dataRoot: string) {
+  const root = path.join(dataRoot, 'rollout-workspace');
+  fs.mkdirSync(root);
+  const { files } = await openAgenticWorkspaceHistory({ id: 'rollout-workspace', kind: 'local', root });
+  const paths = codexSessionPaths({ dataRoot, workspaceFiles: files, threadId: 'rollout-paths' });
+  const previousTemp = process.env.TEMP;
+  let staged;
+  try {
+    if (process.platform === 'win32') {
+      const stagingRoot = path.join(root, 'session staging directory');
+      fs.mkdirSync(stagingRoot);
+      // %~sD returns the 8.3 name on volumes that provide one.
+      process.env.TEMP = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/u', '/c', 'for %D in (.) do @echo %~sD'], {
+        cwd: stagingRoot, encoding: 'utf16le', windowsHide: true
+      }).trim();
+    }
+    staged = await stageWorkspaceCodexSession(files, paths);
+  } finally {
+    if (previousTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = previousTemp;
+  }
+  const session = { threadId: 'fixture-thread', turnId: 'fixture-turn' };
+  const rollout = '{"type":"session_meta"}\n';
+  try {
+    const file = path.join(fs.realpathSync.native(staged.home), 'sessions', '2026', '11', '27', 'rollout-fixture.jsonl');
+    const nativePath = path.toNamespacedPath(file);
+    assert.throws(() => staged.setRolloutPath(path.join(staged.home, 'rollout-unrelated.jsonl')), /codex_session_path_escape/);
+    staged.setRolloutPath(nativePath);
+    assert.equal(staged.rolloutPath, file);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rollout);
+    staged.setRolloutPath(nativePath);
+    await staged.save(session);
+  } finally {
+    await staged.clean();
+  }
+
+  const restored = await stageWorkspaceCodexSession(files, paths);
+  try {
+    assert.deepEqual(restored.stored, session);
+    assert.equal(fs.readFileSync(restored.rolloutPath, 'utf8'), rollout);
+  } finally {
+    await restored.clean();
+  }
+}
 
 async function checkApprovalOwnership() {
   const dataRoot = 'approval-owner-fixture';
@@ -37,6 +84,7 @@ async function checkApprovalOwnership() {
 async function main() {
   await checkApprovalOwnership();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-codex-'));
+  await checkWorkspaceSessionPaths(dataRoot);
   const requests: any[] = [];
   const starts: any[] = [];
   const events: any[] = [];

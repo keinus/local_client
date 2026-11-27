@@ -80,14 +80,22 @@ async function stageWorkspaceCodexSession(files, paths) {
   const name = `codex/${paths.key}.json.gz`;
   const archive = await files.read(name);
   const stored = archive && JSON.parse((await gunzip(archive, { maxOutputLength: MAX_SESSION_BYTES })).toString('utf8'));
-  const base = fs.realpathSync(os.tmpdir());
+  // Codex can return the long Windows path even when TEMP uses an 8.3 name.
+  const base = fs.realpathSync.native(os.tmpdir());
   const home = fs.mkdtempSync(path.join(base, 'pa-agentic-codex-'));
+  const sessions = path.join(home, 'sessions');
   const sandboxLinks = [];
   let rolloutPath = '';
 
+  function relativeRolloutPath(file) {
+    const relative = path.relative(path.toNamespacedPath(sessions), path.toNamespacedPath(file));
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
+    return relative;
+  }
+
   async function clean() {
     for (const link of sandboxLinks) await fs.promises.unlink(link);
-    if (path.dirname(fs.realpathSync(home)) !== base) throw new Error('codex_session_path_escape');
+    if (path.dirname(fs.realpathSync.native(home)) !== base) throw new Error('codex_session_path_escape');
     await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 
@@ -104,7 +112,7 @@ async function stageWorkspaceCodexSession(files, paths) {
     if (stored) {
       if (typeof stored.session?.threadId !== 'string' || !/^(?:\d{4}\/\d{2}\/\d{2}\/)?rollout-[0-9a-z-]+\.jsonl$/i.test(stored.rollout?.name)
         || typeof stored.rollout?.data !== 'string') throw new Error('codex_session_unreadable');
-      rolloutPath = path.join(home, 'sessions', stored.rollout.name);
+      rolloutPath = path.join(sessions, stored.rollout.name);
       fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
       fs.writeFileSync(rolloutPath, Buffer.from(stored.rollout.data, 'base64'), { mode: 0o600 });
       for (const filename of GOAL_FILES) {
@@ -123,23 +131,18 @@ async function stageWorkspaceCodexSession(files, paths) {
     get rolloutPath() { return rolloutPath; },
     setRolloutPath(value) {
       if (!value) return;
-      const file = fs.existsSync(value) ? fs.realpathSync(value) : path.resolve(value);
-      const sessions = path.join(home, 'sessions');
-      const relative = path.relative(path.toNamespacedPath(sessions), path.toNamespacedPath(file));
-      if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
-      rolloutPath = path.join(sessions, relative);
+      const file = fs.existsSync(value) ? fs.realpathSync.native(value) : path.resolve(value);
+      rolloutPath = path.join(sessions, relativeRolloutPath(file));
     },
     async save(session) {
       if (!session || !rolloutPath || !fs.existsSync(rolloutPath)) return;
-      const real = fs.realpathSync(rolloutPath);
-      const relative = path.relative(home, real);
-      if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
+      const real = fs.realpathSync.native(rolloutPath);
+      const nameInSessions = relativeRolloutPath(real).split(path.sep).join('/');
       const goals = {};
       for (const filename of GOAL_FILES) {
         const file = path.join(home, filename);
         if (fs.existsSync(file)) goals[filename] = fs.readFileSync(file).toString('base64');
       }
-      const nameInSessions = path.relative(path.join(home, 'sessions'), real).split(path.sep).join('/');
       const snapshot = { session, goals, rollout: { name: nameInSessions, data: fs.readFileSync(real).toString('base64') } };
       const data = Buffer.from(JSON.stringify(snapshot));
       if (data.length > MAX_SESSION_BYTES) throw new Error('codex_workspace_session_too_large');
