@@ -20,6 +20,28 @@ function createAgenticHistoryView(dependencies: any = {}) {
     });
   }
 
+  const runThreadId = run => String(run.threadId || run.thread_id || '').trim();
+  const runTimestamp = run => run.updatedAt || run.updated_at || run.completedAt || run.completed_at
+    || run.startedAt || run.started_at || run.createdAt || run.created_at || '';
+  const runStart = run => run.startedAt || run.started_at || run.createdAt || run.created_at || runTimestamp(run);
+
+  function groupHistoryConversations(runs) {
+    const conversations = new Map();
+    for (const run of runs) {
+      const threadId = runThreadId(run);
+      const key = threadId ? `thread:${threadId}` : `run:${runIdValue(run)}`;
+      const conversation = conversations.get(key);
+      if (!conversation) {
+        conversations.set(key, { threadId, first: run, latest: run, runs: [run] });
+        continue;
+      }
+      conversation.runs.push(run);
+      if (runStart(run) <= runStart(conversation.first)) conversation.first = run;
+      if (runTimestamp(run) > runTimestamp(conversation.latest)) conversation.latest = run;
+    }
+    return [...conversations.values()].sort((a, b) => String(runTimestamp(b.latest)).localeCompare(String(runTimestamp(a.latest))));
+  }
+
   function renderAgenticWorkspaceActions(hasWorkspace, anchor = 'canvas') {
     const normalizedAnchor = anchor === 'history' ? 'history' : 'canvas';
     const disabled = hasWorkspace ? '' : ' disabled';
@@ -87,11 +109,13 @@ function createAgenticHistoryView(dependencies: any = {}) {
       allRuns = [...recent.filter(run => !indexedIds.has(runIdValue(run))), ...index.map(row => byId.get(runIdValue(row)) || row)];
     }
     const query = String(state.agenticTaskSearchQuery || '').trim().toLocaleLowerCase('ko-KR');
-    const matches = filterAgenticHistoryRuns(allRuns, query);
-    const matchingThreads = new Set(matches.map(run => String(run.threadId || run.thread_id || '')));
+    const matchingRunIds = query ? new Set(filterAgenticHistoryRuns(allRuns, query).map(run => runIdValue(run))) : null;
+    const matches = groupHistoryConversations(allRuns)
+      .filter(conversation => !matchingRunIds || conversation.runs.some(run => matchingRunIds.has(runIdValue(run))));
+    const matchingThreads = new Set(matches.map(conversation => conversation.threadId));
     const draftOnly = drafts.filter(draft => !matchingThreads.has(draft.threadId) && (!query || draft.text.toLocaleLowerCase('ko-KR').includes(query)));
     const limit = state.agenticHistoryLimit || 100;
-    const runs = matches.slice(0, limit);
+    const conversations = matches.slice(0, limit);
     const needsIndex = query || limit > 100;
     const pending = state.agenticHistoryPending === 'index' && !needsIndex ? '' : state.agenticHistoryPending;
     const error = state.agenticHistoryError?.kind === 'index' && !needsIndex ? null : state.agenticHistoryError;
@@ -106,7 +130,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
     } else if (more) {
       footer = '<button type="button" class="secondary slim-btn" data-agentic-history-more>작업 더 보기</button>';
     }
-    if (!runs.length && !draftOnly.length && !footer) {
+    if (!conversations.length && !draftOnly.length && !footer) {
       return query
         ? '<p class="empty-note agentic-history-empty">일치하는 작업이 없습니다.</p>'
         : '<p class="empty-note agentic-history-empty">아직 작업 히스토리가 없습니다.</p>';
@@ -136,16 +160,16 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="agentic-run-item-meta"><span class="pill">초안</span>${draft.attachments.length ? `<span>첨부 ${draft.attachments.length}개</span>` : ''}</span>
         </button>`);
     }
-    for (const run of runs) {
+    const selectedRunId = String(state.agenticSelectedRunId || '');
+    for (const { threadId, first, latest: run, runs } of conversations) {
       const runId = runIdValue(run);
-      const selected = Boolean(runId) && String(state.agenticSelectedRunId || '') === runId;
+      const selected = Boolean(selectedRunId) && runs.some(row => runIdValue(row) === selectedRunId);
       const presentation = runPresentation(run, undefined, allRuns);
-      const timestamp = run.updatedAt || run.updated_at || run.completedAt || run.completed_at
-        || run.startedAt || run.started_at || run.createdAt || run.created_at || undefined;
+      const timestamp = runTimestamp(run) || undefined;
       const date = new Date(timestamp);
       const day = new Date(date).setHours(0, 0, 0, 0);
       const group = historyGroup(day);
-      const title = runTitle(run);
+      const title = runTitle(first);
       const shortTime = group === '오늘' || group === '어제'
         ? date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
         : runTimeLabel(timestamp);
@@ -158,7 +182,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
             ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(shortTime)}</time>` : ''}
             <span class="pill ${escAttr(presentation.tone)}">${esc(presentation.statusLabel)}</span>
             <span class="pill danger" data-agentic-history-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel || '')}</span>
-            ${drafts.some((draft) => draft.threadId === String(run.threadId || run.thread_id || '')) ? '<span class="pill">초안 있음</span>' : ''}
+            ${drafts.some((draft) => draft.threadId === threadId) ? '<span class="pill">초안 있음</span>' : ''}
           </span>
         </button>
       `);

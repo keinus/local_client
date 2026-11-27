@@ -2,7 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createCodexClient } = require('./codexClient');
 const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
-const { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession, readCodexFirstTurn, saveCodexFirstTurn } = require('./codexSessionStore');
+const { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession,
+  readCodexFirstTurn, saveCodexFirstTurn, openWorkspaceCodexFirstTurn } = require('./codexSessionStore');
 const { createCodexEventProjection } = require('./codexEvents');
 const { createCodexRunLifecycle } = require('./codexRunLifecycle');
 const { createCodexUserInput } = require('./codexUserInput');
@@ -128,6 +129,7 @@ function createCodexRunService(dependencies: any = {}) {
       let threadId = '';
       let workspaceSession;
       let sessionState;
+      let firstTurnWrite = Promise.resolve();
       let turnId = '';
       let turnRevision = 0;
       let steerTurnId = '';
@@ -217,21 +219,46 @@ function createCodexRunService(dependencies: any = {}) {
           releaseMemory();
           if (memory && memoryStatus !== 'failed') notifyMemory('failed', 'unavailable');
         };
-        try { logicalFirstTurn = readCodexFirstTurn(paths.firstTurnFile); } catch { disableMemoryForRun(); }
+        let workspaceFirstTurn;
+        try {
+          if (workspaceSession) {
+            workspaceFirstTurn = await openWorkspaceCodexFirstTurn(options.workspaceFiles, options.threadId);
+            logicalFirstTurn = workspaceFirstTurn.state;
+          } else {
+            logicalFirstTurn = readCodexFirstTurn(paths.firstTurnFile);
+          }
+        } catch { disableMemoryForRun(); }
+        const hasPriorAnswer = () => messages.slice(0, latestIndex).some(row => row.role === 'assistant'
+          && userInput(row.content).some(part => part.type === 'text' && part.text.trim()));
         let firstTurnState = logicalFirstTurn?.state || previous?.firstTurnState;
         let firstTurnThreadId = logicalFirstTurn?.threadId || previous?.threadId;
-        if (previous?.turnId || previous?.pendingUserInput || previous?.firstTurnState === 'accepted') firstTurnState = 'accepted';
-        else if (!firstTurnState) firstTurnState = latestIndex > 0 ? 'accepted' : previous?.threadId ? 'uncertain' : 'pending';
+        if (previous?.turnId || previous?.pendingUserInput || previous?.firstTurnState === 'accepted' || (workspaceSession && hasPriorAnswer())) {
+          firstTurnState = 'accepted';
+        } else if (!firstTurnState) {
+          // A saved workspace prompt can come from an attempt that stopped before a native turn was sent.
+          firstTurnState = !workspaceSession && latestIndex > 0 ? 'accepted' : previous?.threadId ? 'uncertain' : 'pending';
+        }
         const persistFirstTurn = () => {
           if (logicalStateUnavailable) return;
           const source = firstTurnState === 'uncertain' ? firstTurnThreadId : undefined;
           if (logicalFirstTurn?.state === firstTurnState && logicalFirstTurn.threadId === source) return;
           const next = { state: firstTurnState, ...(source ? { threadId: source } : {}) };
-          try { saveCodexFirstTurn(paths.firstTurnFile, next); logicalFirstTurn = next; }
-          catch { disableMemoryForRun(); }
+          if (workspaceFirstTurn) {
+            logicalFirstTurn = next;
+            firstTurnWrite = firstTurnWrite.then(async () => {
+              if (!logicalStateUnavailable) await workspaceFirstTurn.save(next);
+            }).catch(disableMemoryForRun);
+          } else {
+            try { saveCodexFirstTurn(paths.firstTurnFile, next); logicalFirstTurn = next; }
+            catch { disableMemoryForRun(); }
+          }
         };
         // Failed setup can still create app chat history. Remember a fresh conversation before any async work.
-        if (!clearGoal) persistFirstTurn();
+        if (!clearGoal) {
+          persistFirstTurn();
+          await firstTurnWrite;
+          checkAbort();
+        }
         if (clearGoal || reviewTarget || firstTurnState === 'accepted') releaseMemory();
         if (memory && !clearGoal && !reviewTarget && !logicalStateUnavailable && firstTurnState !== 'accepted') {
           const timeout = Number(options.runtime?.timeoutMs || 0);
@@ -556,9 +583,7 @@ function createCodexRunService(dependencies: any = {}) {
                 if (error.code !== -32600 || error.message !== `no rollout found for thread id ${resumeId}`) throw error;
                 // A crash before a rollout exists leaves no native history to resume on this user retry.
                 if (firstTurnState === 'uncertain' && oldThreadMissing && resumeId === firstTurnThreadId) {
-                  const answered = messages.slice(0, latestIndex).some(row => row.role === 'assistant'
-                    && userInput(row.content).some(part => part.type === 'text' && part.text.trim()));
-                  firstTurnState = answered ? 'accepted' : 'pending';
+                  firstTurnState = hasPriorAnswer() ? 'accepted' : 'pending';
                 } else if (firstTurnState !== 'pending') throw error;
               }
             }
@@ -596,6 +621,12 @@ function createCodexRunService(dependencies: any = {}) {
               firstTurnState = 'uncertain';
               firstTurnThreadId = threadId;
               persistSession();
+              await firstTurnWrite;
+              if (signal.aborted) {
+                firstTurnState = 'pending';
+                persistSession();
+                checkAbort();
+              }
               if (logicalStateUnavailable && workspaceMemoryReference && input.at(-1)?.text === workspaceMemoryReference.text) {
                 input.pop();
                 workspaceMemoryReference = undefined;
@@ -737,7 +768,10 @@ function createCodexRunService(dependencies: any = {}) {
               if (clearGoal || workspaceSession || !threadReady || turnRunning) await lease.close();
               await lease.release();
             }
-            if (workspaceSession) await workspaceSession.save(sessionState);
+            if (workspaceSession) {
+              await firstTurnWrite;
+              await workspaceSession.save(sessionState);
+            }
           }
           finally {
             try {

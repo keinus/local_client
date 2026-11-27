@@ -61,7 +61,7 @@ Admin에서 설치·관리하는 MCP 서버는 로컬 Codex의 MCP 설정으로 
 
 ## 데이터와 과거 실행
 
-Agentic은 선택한 workspace의 `.agentic/history/`에 실행 기록, Codex 세션, 첨부, 초안을 저장한다. 후속 실행은 OS 임시 폴더에서 세션을 열고, 변경된 세션을 workspace에 저장한 뒤 임시 폴더를 정리한다. 이전 버전의 세션은 저장된 사용자 메시지와 답변으로 이어 간다. `data/agentic/codex/`에는 Windows 실행 환경 설정과 첫 요청의 수락 상태를 기록한다. Chat 생성과 Wiki 작성은 각각 `data/codex/generation/`, `data/agentic/wiki-author-codex/`를 사용한다.
+Agentic은 선택한 workspace의 `.agentic/history/`에 실행 기록, Codex 세션, 첫 요청의 수락 상태, 첨부, 초안을 저장한다. 후속 실행은 OS 임시 폴더에서 세션을 열고, 변경된 세션을 workspace에 저장한 뒤 임시 폴더를 정리한다. 이전 버전의 세션은 저장된 사용자 메시지와 답변으로 이어 간다. `data/agentic/codex/`에는 Windows 실행 환경 설정을 기록한다. Chat 생성과 Wiki 작성은 각각 `data/codex/generation/`, `data/agentic/wiki-author-codex/`를 사용한다.
 
 기존 앱 실행 기록은 계속 읽을 수 있다. 새 실행의 활동·도구 결과와 생성 이미지도 기존 UI에서 확인한다. 실행 상태의 `완료`는 Codex 턴 종료를 표시한다. 검증 탭은 실제 명령과 종료 코드를 표시한다. 이전 엔진의 완료 심사·문서 의미 검토·자동 재작업은 제거했다. 과거에 저장된 평가 기록은 그대로 표시한다. Codex의 원시 모델 HTTP 요청 전체는 앱 실행 로그에 기록하지 않는다.
 

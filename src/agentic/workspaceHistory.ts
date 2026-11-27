@@ -508,11 +508,9 @@ function readWorkspaceRunEntries(entries) {
 
 function getWorkspaceAgenticRunContext(workspaceRoot, run) {
   if (!run?.threadId) return [];
-  const entries = workspaceRunEntries(workspaceRoot).filter(entry => entry.summary.threadId === run.threadId);
-  const position = entries.findIndex(entry => entry.summary.runId === run.runId);
-  if (position < 0) return [];
-  const neighbors = entries.slice(Math.max(0, position - 10), position + 11).filter(entry => entry.summary.runId !== run.runId);
-  return readWorkspaceRunEntries(neighbors);
+  const entries = workspaceRunEntries(workspaceRoot).filter(({ summary }) => summary.threadId === run.threadId
+    && summary.runId !== run.runId && matchesWorkspace(summary, run.workspaceId));
+  return readWorkspaceRunEntries(entries);
 }
 
 function listWorkspaceAgenticRuns(workspaceRoot, options: any = {}) {
@@ -640,8 +638,12 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
   }
 
   async function readRemoteRows(entries) {
-    const runs = await Promise.all(entries.map(entry => entry.row || files.readJson(entry.name)));
-    return runs.filter(Boolean).map(row => attachWorkspace(normalizeRunRecord(row)));
+    const runs = [];
+    for (let index = 0; index < entries.length; index += 8) {
+      const rows = await Promise.all(entries.slice(index, index + 8).map(entry => entry.row || files.readJson(entry.name)));
+      runs.push(...rows.filter(Boolean).map(row => attachWorkspace(normalizeRunRecord(row))));
+    }
+    return runs;
   }
 
   if (legacyRoot && fs.existsSync(workspaceRunDir(legacyRoot))) {
@@ -690,9 +692,7 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
     async context(run) {
       if (!run?.threadId) return [];
       const rows = await remoteRuns(run.threadId);
-      const position = rows.findIndex(entry => entry.summary.runId === run.runId);
-      return position < 0 ? [] : await readRemoteRows(rows.slice(Math.max(0, position - 10), position + 11)
-        .filter(entry => entry.summary.runId !== run.runId));
+      return await readRemoteRows(rows.filter(entry => entry.summary.runId !== run.runId));
     }
   };
 }

@@ -1691,18 +1691,18 @@ function createAgenticTranscript(dependencies: any = {}) {
 
   function agenticConversationRuns() {
     const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const selectedId = String(state.agenticSelectedRunId || '').trim();
+    if (selectedId) {
+      const selected = runs.find((run) => agenticRunIdValue(run) === selectedId);
+      const selectedThreadId = agenticRunThreadId(selected);
+      return selectedThreadId
+        ? runs.filter(run => agenticRunThreadId(run) === selectedThreadId).reverse()
+        : selected ? [selected] : [];
+    }
     const currentThreadId = String(state.agenticThreadId || '').trim();
     const currentThreadRuns = currentThreadId
       ? runs.filter((run) => agenticRunThreadId(run) === currentThreadId).reverse()
       : [];
-    const selectedId = String(state.agenticSelectedRunId || '').trim();
-    if (selectedId) {
-      const selected = runs.find((run) => agenticRunIdValue(run) === selectedId);
-      if (selected && currentThreadId && agenticRunThreadId(selected) === currentThreadId) {
-        return currentThreadRuns.length ? currentThreadRuns : [selected];
-      }
-      return selected ? [selected] : [];
-    }
     const activeRunId = String(state.agenticRunId || '').trim();
     if (state.agenticRunning && activeRunId) {
       const active = runs.find((run) => agenticRunIdValue(run) === activeRunId);

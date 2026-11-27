@@ -942,7 +942,7 @@ function registerIpc({
       const model = resolveAgenticThreadModel({ workspaceModel, requestedModel, fallbackModel });
       const modelProfile = resolveOpenAiModelProfile(model, runtime.modelMeta, runtime.modelOverrides);
       let priorRuns = recentRuns;
-      if (!priorRuns.length) {
+      if (!history.files.remote && !priorRuns.length) {
         try {
           const legacyStore = createAgenticSessionStore(dataRoot);
           if (fs.existsSync(legacyStore.getStorePath())) {
@@ -953,7 +953,7 @@ function registerIpc({
             });
           }
         } catch {
-          // Conversations can continue if the legacy history cache is unavailable.
+          // Older local projects may still have conversations in the app database.
         }
       }
       Object.assign(executeOptions, {

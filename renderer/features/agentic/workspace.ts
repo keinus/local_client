@@ -293,15 +293,28 @@ function createAgenticWorkspace(dependencies: any = {}) {
     }
     const threadToRestore = autoSelect && restoredThreadId === state.agenticThreadId ? restoredThreadId : '';
     let restoredRun;
+    let restoredContext = [];
     let out;
     try {
       out = await appApi.listAgenticRuns({ workspaceId, limit: 100 });
       if (out?.ok === false || !Array.isArray(out?.runs)) throw new Error('history_unavailable');
-      if (threadToRestore && (out.hasMore ?? out.runs.length >= 100) && !out.runs.some(run => agenticRunThreadId(run) === threadToRestore)
+      if (threadToRestore && (out.hasMore ?? out.runs.length >= 100)
         && refreshGeneration === state.agenticRunsRefreshGeneration && workspaceId === state.agenticWorkspaceId) {
-        const older = await appApi.listAgenticRuns({ workspaceId, threadId: threadToRestore, threadScoped: true, limit: 1 });
-        if (older?.ok === false || !Array.isArray(older?.runs)) throw new Error('history_unavailable');
-        restoredRun = older.runs.find(run => agenticRunThreadId(run) === threadToRestore);
+        let anchor = out.runs.find(run => agenticRunThreadId(run) === threadToRestore);
+        if (!anchor) {
+          const older = await appApi.listAgenticRuns({ workspaceId, threadId: threadToRestore, threadScoped: true, limit: 1 });
+          if (older?.ok === false || !Array.isArray(older?.runs)) throw new Error('history_unavailable');
+          restoredRun = anchor = older.runs.find(run => agenticRunThreadId(run) === threadToRestore);
+        }
+        if (anchor && typeof appApi.getAgenticRun === 'function') {
+          try {
+            const detail = await appApi.getAgenticRun({ workspaceId, threadId: threadToRestore,
+              runId: agenticRunIdValue(anchor), includeThreadContext: true });
+            if (Array.isArray(detail?.threadRuns)) restoredContext = detail.threadRuns;
+          } catch {
+            // Recent turns remain available when older turns cannot be loaded on startup.
+          }
+        }
       }
     } catch (error) {
       if (refreshGeneration !== state.agenticRunsRefreshGeneration || workspaceId !== state.agenticWorkspaceId) return;
@@ -334,13 +347,19 @@ function createAgenticWorkspace(dependencies: any = {}) {
       }
     }
     state.agenticRuns = runs.slice(0, 100);
-    if (restoredRun && state.agenticThreadId === threadToRestore) state.agenticRuns.push(restoredRun);
+    if (threadToRestore && state.agenticThreadId === threadToRestore) {
+      const recentIds = new Set(state.agenticRuns.map(run => agenticRunIdValue(run)));
+      state.agenticRuns.push(...[restoredRun, ...restoredContext].filter(run => agenticRunThreadId(run) === threadToRestore
+        && !recentIds.has(agenticRunIdValue(run))));
+    }
     const previousSelection = localRunById.get(selectedId);
     if (state.agenticHistoryHasMore && previousSelection) {
       const selectedThread = agenticRunThreadId(previousSelection);
+      const runningThread = state.agenticRunning ? state.agenticThreadId : '';
       const recentIds = new Set(state.agenticRuns.map(run => agenticRunIdValue(run)));
       state.agenticRuns.push(...localRuns.filter(run => !recentIds.has(agenticRunIdValue(run))
-        && (agenticRunIdValue(run) === selectedId || (selectedThread && agenticRunThreadId(run) === selectedThread))));
+        && (agenticRunIdValue(run) === selectedId || (selectedThread && agenticRunThreadId(run) === selectedThread)
+          || (runningThread && agenticRunThreadId(run) === runningThread))));
     }
     rebuildAgenticRunSequenceWatermarks(state.agenticRuns);
     const lockedModel = agenticThreadModel();
@@ -374,7 +393,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
         activateAgenticThread(threadId, state.agenticSelectedRunId);
       }
     }
-    if (state.agenticTaskSearchQuery?.trim() || state.agenticHistoryLimit > 100) void loadHistoryIndex();
+    if (state.agenticHistoryHasMore) void loadHistoryIndex();
     if (options.render !== false) render();
   }
 
@@ -425,12 +444,18 @@ function createAgenticWorkspace(dependencies: any = {}) {
   function selectRun(runId) {
     if (Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
     const run = state.agenticRuns?.find(row => agenticRunIdValue(row) === runId);
-    if (run) return selectLoadedRun(run);
-    const summary = state.agenticHistoryIndex?.find(row => agenticRunIdValue(row) === runId);
-    return summary ? loadArchivedRun(summary) : false;
+    const summary = run || state.agenticHistoryIndex?.find(row => agenticRunIdValue(row) === runId);
+    if (!summary) return false;
+    const threadId = agenticRunThreadId(summary);
+    const index = state.agenticHistoryIndex;
+    const loadedIds = new Set((state.agenticRuns || []).map(row => agenticRunIdValue(row)));
+    const includeThreadContext = Boolean(threadId && (index
+      ? index.some(row => agenticRunThreadId(row) === threadId && agenticRunIdValue(row) !== runId && !loadedIds.has(agenticRunIdValue(row)))
+      : state.agenticHistoryHasMore));
+    return run && !includeThreadContext ? selectLoadedRun(run) : loadHistoryRun(summary, includeThreadContext);
   }
 
-  async function loadArchivedRun(summary) {
+  async function loadHistoryRun(summary, includeThreadContext) {
     const workspaceId = state.agenticWorkspaceId;
     const runId = agenticRunIdValue(summary);
     const threadId = agenticRunThreadId(summary);
@@ -439,21 +464,26 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticHistoryError = null;
     renderHistory?.();
     try {
-      const loadedIds = new Set((state.agenticRuns || []).map(row => agenticRunIdValue(row)));
-      const includeThreadContext = Boolean(threadId && state.agenticHistoryIndex?.some(row => agenticRunThreadId(row) === threadId
-        && agenticRunIdValue(row) !== runId && !loadedIds.has(agenticRunIdValue(row))));
       const out = await getAppApi().getAgenticRun({ workspaceId, threadId, runId, includeThreadContext });
       if (selectionGeneration !== generation || state.agenticWorkspaceId !== workspaceId) return false;
       const run = out?.run;
       if (agenticRunIdValue(run) !== runId || (threadId && agenticRunThreadId(run) !== threadId)) throw new Error('history_run_missing');
       if (Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
       const loaded = state.agenticRuns || [];
-      const recent = loaded.slice(0, 100);
       const context = new Map((out.threadRuns || []).filter(row => agenticRunThreadId(row) === threadId)
         .map(row => [agenticRunIdValue(row), row]));
       context.set(runId, run);
+      const preferHistory = row => {
+        const saved = context.get(agenticRunIdValue(row));
+        return saved?.status === 'running' ? mergeAgenticRunPreservingLocal(saved, row) : saved || row;
+      };
+      const recent = loaded.slice(0, 100).map(preferHistory);
+      const runningThread = state.agenticRunning ? state.agenticThreadId : '';
       for (const row of loaded.slice(100)) {
-        if (agenticRunThreadId(row) === threadId || agenticRunIdValue(row) === state.agenticRunId) context.set(agenticRunIdValue(row), row);
+        const rowThread = agenticRunThreadId(row);
+        if (rowThread === threadId || (runningThread && rowThread === runningThread) || agenticRunIdValue(row) === state.agenticRunId) {
+          context.set(agenticRunIdValue(row), preferHistory(row));
+        }
       }
       for (const row of recent) context.delete(agenticRunIdValue(row));
       const older = [...context.values()].sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
@@ -473,11 +503,11 @@ function createAgenticWorkspace(dependencies: any = {}) {
   function selectDraft(threadId) {
     if (state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
     if (!composerState?.listDrafts().some((draft) => draft.threadId === threadId)) return false;
-    const run = (state.agenticRuns || []).find((row) => agenticRunThreadId(row) === threadId);
-    const archived = !run && state.agenticHistoryIndex?.find(row => agenticRunThreadId(row) === threadId);
-    if (archived) return loadArchivedRun(archived);
+    const run = state.agenticRuns?.find(row => agenticRunThreadId(row) === threadId)
+      || state.agenticHistoryIndex?.find(row => agenticRunThreadId(row) === threadId);
+    if (run) return selectRun(agenticRunIdValue(run));
     capturePrompt?.();
-    activateAgenticThread(threadId, agenticRunIdValue(run));
+    activateAgenticThread(threadId, '');
     state.agenticSelectedRunId = state.agenticRunId;
     state.agenticTaskInboxOpen = false;
     resetHistorySearch();
