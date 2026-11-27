@@ -1420,7 +1420,7 @@ function buildRenderExpression() {
       }));
       const layoutRuns = Array.from({ length: 16 }, (_, index) => ({
         runId: 'agentic_layout_run_' + index,
-        threadId: 'agentic-layout-thread',
+        threadId: index === 0 ? 'agentic-layout-thread' : 'agentic-layout-thread-' + index,
         status: index === 0 ? 'running' : 'completed',
         prompt: 'layout history item ' + String(index + 1).padStart(2, '0') + ' with a long title that should stay in one compact row',
         finalText: 'layout answer ' + (index + 1),
@@ -2368,21 +2368,25 @@ function buildFocusedWorkspaceExpression(width) {
           ]
         }, {
           runId: 'admin-run',
+          threadId: 'admin-thread',
           status: 'completed',
           prompt: '관리자 설정 화면 개선',
           updatedAt: '2026-08-08T00:10:00.000Z'
         }, {
           runId: 'chat-run',
+          threadId: 'chat-thread',
           status: 'completed',
           prompt: 'Chat UI 전면 재검토',
           updatedAt: '2026-08-07T00:10:00.000Z'
         }, {
           runId: 'network-run',
+          threadId: 'network-thread',
           status: 'failed',
           prompt: '인터넷 실패 원인 분석',
           updatedAt: '2026-08-06T00:10:00.000Z'
         }, {
           runId: 'release-run',
+          threadId: 'release-thread',
           status: 'completed',
           prompt: '릴리즈 스모크 테스트',
           updatedAt: '2026-08-05T00:10:00.000Z'

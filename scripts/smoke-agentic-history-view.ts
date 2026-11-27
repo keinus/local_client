@@ -40,6 +40,8 @@ async function checkArchivedHistory() {
     const { createAgenticWorkspace } = loadRendererModule(repoRoot, 'renderer/features/agentic/workspace.ts');
     const { createAgenticComposerState } = loadRendererModule(repoRoot, 'renderer/features/agentic/composer-state.ts');
     const { createAgenticHistoryView } = loadRendererModule(repoRoot, 'renderer/features/agentic/history-view.ts');
+    const { createAgenticTranscript } = loadRendererModule(repoRoot, 'renderer/features/agentic/transcript.ts');
+    const transcript = createAgenticTranscript({ state });
     const composer = createAgenticComposerState({ state });
     let releaseIndex, releaseDetail;
     let indexGate = new Promise<void>(resolve => { releaseIndex = resolve; });
@@ -95,6 +97,12 @@ async function checkArchivedHistory() {
       prompt: '같은 대화의 이전 요청', finalText: '앞선 대화의 맥락', completedAt: '2024-12-31T23:59:00.000Z' });
     await workspace.refreshAgenticRuns({ autoSelect: false });
     await new Promise(resolve => setImmediate(resolve));
+    workspace.searchHistory('같은 대화의 이전 요청');
+    await new Promise(resolve => setImmediate(resolve));
+    const matchedConversation = view.renderAgenticHistoryList();
+    assert.match(matchedConversation, /data-agentic-run-id="saved-0"/,
+      'a match on an older prompt must open the most recent turn of that conversation');
+    assert.doesNotMatch(matchedConversation, /data-agentic-run-id="older-turn"/);
     composer.activate('thread-0');
     composer.setText('이전 스레드에 남겨 둔 초안');
     composer.activate('draft');
@@ -125,21 +133,45 @@ async function checkArchivedHistory() {
     assert.equal(state.agenticThreadId, 'thread-100');
     assert.equal(state.agenticRunId, 'saved-100');
     assert.equal(state.agenticTaskDraft, '실행 중인 작업의 초안');
+    assert.deepEqual(Array.from(transcript.agenticConversationRuns(), (run: any) => run.runId), ['older-turn', 'saved-0'],
+      'a history preview must show the whole selected conversation while the composer stays on the running task');
     state.agenticRunning = false;
     workspace.selectRun('saved-0');
     assert.equal(state.agenticThreadId, 'thread-0');
     await workspace.refreshAgenticRuns();
     assert.equal(workspace.selectedAgenticRun().runId, 'saved-0', 'a recent-list refresh must preserve the open archived detail');
-    workspace.selectRun('saved-100');
+    await workspace.selectRun('saved-100');
     assert.equal(state.agenticTaskDraft, '실행 중인 작업의 초안');
 
+    for (let i = 1; i <= 12; i += 1) {
+      const at = new Date(Date.UTC(2024, 11, 30, 0, 0, i)).toISOString();
+      saveWorkspaceAgenticRun(archiveRoot, { workspaceId: archive.id, threadId: 'thread-100', runId: 'prior-turn-' + i,
+        prompt: '오래된 요청 ' + i, finalText: '이어지는 대화', startedAt: at, completedAt: at });
+    }
+    await workspace.refreshAgenticRuns({ autoSelect: false });
+    saveWorkspaceAgenticRun(archiveRoot, { workspaceId: archive.id, threadId: 'thread-100', runId: 'saved-100',
+      status: 'completed', finalText: '기록을 새로 읽은 결과', completedAt: '2025-01-01T00:01:41.000Z' });
+    assert.equal(await workspace.selectRun('saved-100'), true);
+    assert.equal(workspace.selectedAgenticRun().finalText, '기록을 새로 읽은 결과',
+      'recent rows must use the newly read result when opening a conversation');
+    assert.equal(state.agenticRuns.filter(run => run.threadId === 'thread-100').length, 13,
+      'opening the task from the recent list must restore every turn in that conversation');
+
     indexGate = new Promise<void>(resolve => { releaseIndex = resolve; });
+    await workspace.refreshAgenticRuns({ autoSelect: false });
     workspace.searchHistory('고유 제목');
     await workspace.applyAgenticWorkspaceSelection(other);
     releaseIndex();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(state.agenticHistoryIndex, null, 'a late index must not appear in another project');
     assert.doesNotMatch(view.renderAgenticHistoryList(), /saved-0/);
+
+    composer.activate('thread-100', archive.id);
+    await workspace.applyAgenticWorkspaceSelection(archive, { event: false });
+    await workspace.refreshAgenticRuns();
+    assert.equal(state.agenticSelectedRunId, 'saved-100');
+    assert.equal(state.agenticRuns.filter(run => run.threadId === 'thread-100').length, 13,
+      'reopening the workspace must restore all turns of its open conversation');
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');
     electron.restore();
@@ -245,6 +277,24 @@ async function main() {
   projectState.agenticHistoryPending = '';
   projectState.agenticHistoryError = { kind: 'index' };
   assert.match(historyView.renderAgenticHistoryList(), /data-agentic-history-retry/, 'failed history requests must offer a retry');
+
+  projectState.agenticHistoryIndex = null;
+  projectState.agenticHistoryError = null;
+  projectState.agenticTaskSearchQuery = '';
+  projectState.agenticRuns[1].threadId = 'admin-thread';
+  projectState.agenticRuns.unshift({
+    runId: 'admin-follow-up', threadId: 'admin-thread', prompt: '후속 검증 요청', status: 'running',
+    updatedAt: '2026-08-09T02:30:00.000Z'
+  });
+  const grouped = historyView.renderAgenticHistoryList();
+  assert.equal((grouped.match(/data-agentic-run-id=/g) || []).length, 2,
+    'a follow-up in the same thread must keep a single task entry alongside the separate conversation');
+  assert.match(grouped, /data-agentic-run-id="admin-follow-up" data-agentic-history-status="running" aria-current="true"/);
+  assert.match(grouped, /관리자 설정 화면 개선/, 'the task keeps the first request title');
+  assert.doesNotMatch(grouped, /후속 검증 요청/);
+  projectState.agenticTaskSearchQuery = '후속 검증';
+  assert.match(historyView.renderAgenticHistoryList(), /data-agentic-run-id="admin-follow-up"/,
+    'follow-up prompts must remain searchable under the original task');
 
   const unavailableActions = historyView.renderAgenticWorkspaceActions(false, 'canvas');
   assert.match(unavailableActions, /disabled/, 'workspace open actions should be disabled without a workspace');

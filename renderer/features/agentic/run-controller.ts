@@ -81,6 +81,14 @@ function createAgenticRunController(dependencies: any = {}) {
   let liveGitRefreshTimer: ReturnType<typeof setTimeout>;
   let startingRun: { id: string; request: Promise<any> };
 
+  function retainOpenConversationRuns(runs) {
+    if (runs.length <= 100) return runs;
+    const selectedId = state.agenticSelectedRunId;
+    const selectedRun = runs.find(run => agenticRunIdValue(run) === selectedId);
+    const threads = new Set([state.agenticThreadId, agenticRunThreadId(selectedRun)].filter(Boolean));
+    return runs.filter((run, index) => index < 100 || agenticRunIdValue(run) === selectedId || threads.has(agenticRunThreadId(run)));
+  }
+
   function agenticFollowUpScope() {
     if (typeof getAppApi()?.updateAgenticFollowUps !== 'function') return null;
     return activeAgenticFollowUpScope(state, activeAgenticRun(), selectedAgenticRun());
@@ -723,7 +731,7 @@ function createAgenticRunController(dependencies: any = {}) {
     state.agenticRunId = pendingRunId;
     state.agenticSelectedRunId = pendingRunId;
     resetAgenticOutputScrollState();
-    state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
+    state.agenticRuns = retainOpenConversationRuns([pendingRun, ...existingRuns]);
     state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
     if (continuation || retryInput) {
       state.agenticCenterView = 'conversation';
@@ -802,7 +810,7 @@ function createAgenticRunController(dependencies: any = {}) {
         if (sameWorkspace() && state.agenticThreadId === threadId) state.agenticModel = agenticThreadModel(threadId) || defaultAgenticModelId();
       } else {
         if (activeRequest) state.agenticRunEvents = [...state.agenticRunEvents, runErrorEvent];
-        state.agenticRuns = [
+        state.agenticRuns = retainOpenConversationRuns([
           {
             ...pendingRun,
             ...(existingRun || {}),
@@ -816,7 +824,7 @@ function createAgenticRunController(dependencies: any = {}) {
             completedAt: new Date().toISOString()
           },
           ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
-        ].slice(0, 100);
+        ]);
       }
       if (submission && composerState.restoreSubmitted(submission) && submission.key === composerState.keyFor()) {
         state.agenticComposerNotice = '실행을 시작하지 못해 지시와 첨부를 복원했습니다.';
@@ -887,7 +895,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const knownRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
       .some((run) => agenticRunIdValue(run) === runId);
     if (!knownRun) {
-      state.agenticRuns = [{
+      state.agenticRuns = retainOpenConversationRuns([{
         runId,
         threadId,
         thread_id: threadId,
@@ -900,7 +908,7 @@ function createAgenticRunController(dependencies: any = {}) {
         liveThinking: '',
         agenticEvents: [],
         startedAt: new Date().toISOString()
-      }, ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])].slice(0, 100);
+      }, ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])]);
       if (!queuedStart && !state.agenticRunId && (!state.agenticThreadId || String(state.agenticThreadId) === threadId)) {
         state.agenticRunId = runId;
         state.agenticSelectedRunId = runId;

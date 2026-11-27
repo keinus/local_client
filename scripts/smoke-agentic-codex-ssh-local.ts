@@ -40,10 +40,12 @@ async function main() {
       return { ok: true, exitCode: 0, stdout: 'note.txt\nresult.txt\n', stderr: '' };
     }
   };
-  let resume = false;
+  let followUp: 'native' | 'new-policy';
   const provider = await startCodexResponseServer(({ body, res }) => {
-    if (resume) {
-      assert(JSON.stringify(body.input).includes('Remote work completed.'), 'the new profile must load the remote native conversation');
+    if (followUp) {
+      if (followUp === 'native') {
+        assert(JSON.stringify(body.input).includes('Remote work completed.'), 'the new profile must load the remote native conversation');
+      }
       return replyCodexText(res, 'Remote conversation continued.');
     }
     const outputs = body.input.filter(item => item.type === 'function_call_output');
@@ -107,7 +109,7 @@ async function main() {
         [[listFiles, 'passed', 0]], 'the SSH verification list must retain exactly the executed command');
     }
     await shutdownCodexRuns();
-    resume = true;
+    followUp = 'native';
     const reopenedWorkspace = { ...sshWorkspace, id: 'ssh-project-other-profile' };
     const reopened = await openAgenticWorkspaceHistory(reopenedWorkspace, backend);
     const result = await createCodexRunService().execute({
@@ -121,6 +123,47 @@ async function main() {
     assert.equal(result.codexThreadId, savedNativeId);
     assert.equal(result.finalText, 'Remote conversation continued.');
     assert(!fs.existsSync(path.join(dataRoot, 'agentic', 'codex', 'sessions')));
+    for (const profile of [dataRoot, path.join(dataRoot, 'fresh-profile')]) {
+      assert(!fs.existsSync(path.join(profile, 'agentic', 'codex', 'first-turns')),
+        'SSH first-turn state must not be retained in the desktop data directory');
+    }
+    followUp = 'new-policy';
+    const changedPolicy = await createCodexRunService().execute({
+      dataRoot: path.join(dataRoot, 'changed-policy-profile'), workspaceFiles: reopened.files,
+      threadId: 'ssh-undefined', runId: 'ssh-new-policy', runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
+      workspaceContext: { kind: 'ssh', workspaceId: reopenedWorkspace.id, workspaceRoot: sshWorkspace.root, backend,
+        policy: { writeMode: 'deny', executeMode: 'deny' } },
+      workspaceMemory: { prepare: async () => '- FIRST_TURN_REPLAY' },
+      messages: [{ role: 'user', content: 'Continue with the read-only policy.' }],
+      signal: AbortSignal.timeout(30000)
+    });
+    assert.notEqual(changedPolicy.codexThreadId, savedNativeId, 'a changed tool policy must use its own native thread');
+    assert(!JSON.stringify(provider.requests.at(-1).body.input).includes('FIRST_TURN_REPLAY'),
+      'the workspace remembers first-turn acceptance across desktop profiles and tool policies');
+
+    const retryOptions = {
+      dataRoot, workspaceFiles: reopened.files, threadId: 'first-turn-retry',
+      runtime: { model: 'oss-test', baseUrl: provider.baseUrl },
+      workspaceContext: { kind: 'ssh', workspaceId: reopenedWorkspace.id, workspaceRoot: sshWorkspace.root, backend },
+      workspaceMemory: { prepare: async () => '- FIRST_TURN_RECOVERY' }
+    };
+    const cancelled = new AbortController();
+    const interruptedFiles = { ...reopened.files, async write(name, data, options) {
+      await reopened.files.write(name, data, options);
+      if (name.startsWith('codex/first-turns/') && JSON.parse(data).state === 'uncertain') cancelled.abort();
+    } };
+    const beforeCancellation = provider.requests.length;
+    await assert.rejects(createCodexRunService().execute({ ...retryOptions, workspaceFiles: interruptedFiles,
+      messages: [{ role: 'user', content: 'Cancels before the first turn is sent.' }], signal: cancelled.signal }), { name: 'AbortError' });
+    assert.equal(provider.requests.length, beforeCancellation);
+    for (const threadId of [retryOptions.threadId, 'prior-failed-start']) {
+      await createCodexRunService().execute({ ...retryOptions, threadId, messages: [
+        { role: 'user', content: 'The previous request could not start.' },
+        { role: 'user', content: 'Retry the first request.' }
+      ], signal: AbortSignal.timeout(30000) });
+      assert(JSON.stringify(provider.requests.at(-1).body.input).includes('FIRST_TURN_RECOVERY'),
+        'a saved user prompt from a failed start must not suppress first-turn project memory');
+    }
     console.log('PASS: SSH tools, approvals, and workspace-only history resume on a fresh profile');
   } finally {
     await shutdownCodexRuns();

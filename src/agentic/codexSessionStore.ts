@@ -17,7 +17,7 @@ function codexSessionPaths(options: any = {}) {
   const logicalKey = crypto.createHash('sha256').update(JSON.stringify([
     context.kind || 'local', context.workspaceId || context.workspaceRoot || '', options.threadId || 'default'
   ])).digest('hex');
-  const firstTurnFile = path.join(home, options.workspaceFiles ? 'first-turns' : 'app-threads', `${logicalKey}.first-turn.json`);
+  const firstTurnFile = path.join(home, 'app-threads', `${logicalKey}.first-turn.json`);
   const pathsForRoot = (root) => {
     const key = crypto.createHash('sha256').update(JSON.stringify([
       ...(options.workspaceFiles ? [] : [context.workspaceId || '', root]), options.threadId || 'default', options.runtime?.baseUrl || '',
@@ -67,11 +67,32 @@ function saveCodexSession(file, row) {
     ...(row.kbRegistrationTool ? { kbRegistrationTool: true } : {}), updatedAt: new Date().toISOString() });
 }
 
-function readCodexFirstTurn(file) {
-  const row = readSessionJson(file);
+function validateCodexFirstTurn(row) {
   if (row !== undefined && (!['accepted', 'pending', 'uncertain'].includes(row?.state)
       || (row.state === 'uncertain' && (typeof row.threadId !== 'string' || !row.threadId)))) throw new Error('codex_first_turn_unreadable');
   return row;
+}
+
+function readCodexFirstTurn(file) {
+  return validateCodexFirstTurn(readSessionJson(file));
+}
+
+async function openWorkspaceCodexFirstTurn(files, threadId) {
+  const key = crypto.createHash('sha256').update(String(threadId || 'default')).digest('hex');
+  const name = `codex/first-turns/${key}.json`;
+  let previous = await files.read(name);
+  return {
+    state: validateCodexFirstTurn(previous ? JSON.parse(previous.toString('utf8')) : undefined),
+    async save(row) {
+      const data = Buffer.from(JSON.stringify(row));
+      const expected = previous
+        ? { expectedHash: crypto.createHash('sha256').update(previous).digest('hex') }
+        : { expectedExists: false };
+      await files.ensureGitignore();
+      await files.write(name, data, expected);
+      previous = data;
+    }
+  };
 }
 
 async function stageWorkspaceCodexSession(files, paths) {
@@ -123,7 +144,7 @@ async function stageWorkspaceCodexSession(files, paths) {
     get rolloutPath() { return rolloutPath; },
     setRolloutPath(value) {
       if (!value) return;
-      const file = fs.existsSync(value) ? fs.realpathSync(value) : path.resolve(value);
+      const file = fs.existsSync(value) ? fs.realpathSync.native(value) : path.resolve(value);
       const sessions = path.join(home, 'sessions');
       const relative = path.relative(path.toNamespacedPath(sessions), path.toNamespacedPath(file));
       if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('codex_session_path_escape');
@@ -151,4 +172,5 @@ async function stageWorkspaceCodexSession(files, paths) {
   };
 }
 
-module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession, readCodexFirstTurn, saveCodexFirstTurn: writeSessionJson };
+module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession,
+  readCodexFirstTurn, saveCodexFirstTurn: writeSessionJson, openWorkspaceCodexFirstTurn };

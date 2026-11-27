@@ -58,10 +58,17 @@ async function main() {
   const view = createAgenticView({ state, transcript, workspace, runWorkspaceView, modelService, transcriptView, git: {}, ...format });
   const controller = createAgenticRunController({ state, composerState: composer, transcript, transcriptView, workspace, modelService,
     git: { refreshAgenticGit: noOp }, view: { render: noOp, capturePrompt: noOp }, attachments, events, storage, getAppApi: () => api });
+  state.agenticRuns = Array.from({ length: 100 }, (_, index) => ({
+    runId: 'recent-' + index, threadId: 'other-' + index, workspaceId: 'project', status: 'completed'
+  }));
+  state.agenticRuns.push({ runId: 'first-turn', threadId: 'thread', workspaceId: 'project', model: 'original',
+    status: 'completed', prompt: '대화의 첫 요청' });
   composer.setText('/plan 원래 지시');
   const file = { kind: 'text', clientId: 'source', name: 'source.txt', text: '원문 전체', textLength: 5, size: 13 };
   composer.addAttachment(composer.beginAttachment(), file);
   await controller.startRun();
+  assert(transcript.agenticConversationRuns().some(run => run.runId === 'first-turn'),
+    'starting a follow-up must keep the older turns of the open conversation');
   const id = requests[0].runId;
   assert.equal(state.agenticTaskDraft, '', 'accepted submission must have left the editor');
   controller.handleRunEvent({ workspaceId: 'project', threadId: 'thread', runId: id, sequence: 1, event: { type: 'run_terminal',

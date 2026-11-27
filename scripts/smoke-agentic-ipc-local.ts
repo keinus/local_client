@@ -90,10 +90,11 @@ async function main() {
         { type: 'tool_result', step: 1, callId: 'validation', tool: 'terminal', output: { stdout: 'workspace' } }
       ],
       startedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
-    const register = (root) => registerIpc({ dataRoot: root, logFile: path.join(root, 'test.log'),
+    const register = (root, sshConnectionController = undefined) => registerIpc({ dataRoot: root, logFile: path.join(root, 'test.log'),
       runtimeState: { appliedConfig: { upstream: { baseUrl: upstream.baseUrl, model: 'oss-test' }, apiPaths: {},
         rag: { enabledDefault: false }, wiki: {}, agentic: { rag: { enabled: false } } }, upstreamToken: '' },
-      historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} } });
+      historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} },
+      sshConnectionController });
     lifecycle = register(dataRoot);
     const invoke = (name, payload) => electronMock.handlers.get('agentic:' + name)({}, payload);
     const draftContext = { workspaceId: workspace.id, threadId: 'ipc-thread' };
@@ -282,6 +283,27 @@ async function main() {
       completed.events.find((event) => event.type === 'codex_thread')?.output.threadId, 'the native thread must resume from the workspace');
     await invoke('start-run', { workspaceId: reopened.id, threadId: 'goal-thread', runId: 'ipc-goal-cleared', prompt: '/goal clear', model: 'oss-test' });
     assert.match((await waitForRun('ipc-goal-cleared')).finalText, /삭제할 목표가 없습니다/, 'the deleted goal must stay deleted after reopening the workspace');
+
+    await lifecycle.beginShutdown('ssh_history_scope');
+    const { ensureSshWorkspace } = require('../src/agentic/ssh/sshWorkspaceRegistry');
+    const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+    const { fakeRemote } = require('./smoke-agentic-ssh-workspace-backend');
+    const ssh = ensureSshWorkspace(freshDataRoot, { targetId: 'ssh-fixture', hostFingerprint: 'SHA256:fixture', canonicalRoot: '/srv/project' });
+    const sshScope = { workspaceId: ssh.id, threadId: 'ssh-conversation' };
+    createAgenticSessionStore(freshDataRoot).appendRun({ ...sshScope, runId: 'stale-local-run', status: 'completed',
+      model: 'oss-test', finalText: 'LOCAL_ONLY_REPLY', messages: [{ role: 'user', content: 'LOCAL_ONLY_REQUEST' }] });
+    const remote = fakeRemote();
+    const backend = { root: ssh.canonicalRoot, session: remote.session, ensureReady: async () => {}, readFile: async () => null };
+    lifecycle = register(freshDataRoot, { on() {}, async shutdown() {}, async createWorkspaceBackend() { return backend; } } as any);
+    await invoke('start-run', { ...sshScope, runId: 'ssh-current', prompt: 'Current SSH request' });
+    await waitFor(() => electronMock.sentRunEvents.some(row => row.payload.runId === 'ssh-current'
+      && row.payload.event?.type === 'run_terminal'), 20000);
+    const sshRequest = JSON.stringify(upstream.requests.at(-1).body.input);
+    assert.match(sshRequest, /Current SSH request/);
+    assert(!sshRequest.includes('LOCAL_ONLY_'), 'SSH follow-ups must use remote conversation context even when a stale local session exists');
+    const sshHistory = await invoke('list-runs', { workspaceId: ssh.id });
+    assert.deepEqual(sshHistory.runs.map(row => [row.runId, row.status]), [['ssh-current', 'completed']]);
+
     console.log('PASS: Electron IPC resumes native Codex, runs review and plan, replies in the same turn, and clears a persisted goal');
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');
