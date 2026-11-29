@@ -3,6 +3,16 @@ const { completionForRun, completionPresentation } = require('../../../src/agent
 const { mergeRunStatus } = require('../../../src/agentic/runStatus');
 const { pendingAgenticUserInput } = require('./user-input');
 
+type TranscriptEvent = {
+  event: any;
+  type: string;
+  index: number;
+  step: number;
+  callId: string;
+  attemptId: string;
+  tool: string;
+};
+
 function createAgenticTranscript(dependencies: any = {}) {
   const {
     state,
@@ -534,21 +544,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     'insufficient_work_coverage'
   ]);
 
-  function agenticSupersededTextSteps(events) {
-    const steps = new Set();
-    for (const event of Array.isArray(events) ? events : []) {
-      const type = String(event?.type || event?.event || '').trim();
-      if (type !== 'recovery' && type !== 'recovery_limit') continue;
-      const output = event?.output && typeof event.output === 'object' ? event.output : {};
-      const reason = String(output.reason || event?.reason || '').trim();
-      const step = Number(event?.step || 0) || 0;
-      if (step > 0 && AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS.has(reason)) {
-        steps.add(step);
-      }
-    }
-    return steps;
-  }
-
   function agenticErrorDetailText(row: any = {}) {
     const rawOutput = row?.output && typeof row.output === 'object' ? row.output : {};
     const retained = row.errorDetails || row.error_details || rawOutput.errorDetails || rawOutput.error_details || (rawOutput.schemaVersion ? rawOutput : {});
@@ -693,284 +688,100 @@ function createAgenticTranscript(dependencies: any = {}) {
   function agenticAssistantMessageKey(event) {
     const callId = String(event?.callId || event?.call_id || '').trim();
     const step = Number(event?.step || 0) || 0;
+    return transcriptMessageKey(event, callId, step);
+  }
+
+  function transcriptMessageKey(event, callId, step) {
     if (callId) return `item-${callId}`;
     const section = String(event?.section || event?.heading || event?.message || '').trim();
     return section ? `section-${step}-${section}` : step ? `step-${step}` : '';
   }
 
-  function buildAgenticRunTranscriptSegments(run, options: any = {}) {
-    const runId = agenticRunIdValue(run, 'pending');
-    const events = agenticRunEventList(run);
-    const supersededAttemptIds = new Set(events
-      .filter((event) => String(event?.type || event?.event || '').trim() === 'model_attempt_superseded')
-      .map((event) => String(event?.attemptId || event?.attempt_id || '').trim())
-      .filter(Boolean));
-    const supersededTextSteps = agenticSupersededTextSteps(events);
-    const approvalDecisions = new Map();
-    for (const event of events) {
-      if (event?.type !== 'approval_resolved') continue;
-      const id = event.output?.approvalId || event.output?.approval_id;
-      if (id) approvalDecisions.set(id, event.output?.approved === true ? 'running' : 'declined');
-    }
-    const segments = [];
-    const partsByMessage = new Map();
-    const finalAnswerKeys = new Set();
-    const artifactRowsByPath = new Map();
-    let reasoningSegment = null;
-    let reasoningIsLast = false;
-    let imageBoundary = '';
-    let workspaceMemoryNotice = '';
-    const appendArtifact = (artifact, step) => {
-      if (!artifact) return;
-      const existing = artifactRowsByPath.get(artifact.relativePath);
-      if (existing) {
-        existing.artifact = artifact;
-        return;
-      }
-      const id = agenticTranscriptSegmentId(runId, step, 'image_artifact', artifact.relativePath);
-      const segment = { id, kind: 'image_artifact', step, artifact };
-      artifactRowsByPath.set(artifact.relativePath, segment);
-      segments.push(segment);
-      imageBoundary = artifact.relativePath;
-    };
-    for (let index = 0; index < events.length; index += 1) {
-      const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+  function collectTranscriptEvents(run) {
+    const events: TranscriptEvent[] = [];
+    const supersededAttemptIds = new Set<string>();
+    const supersededTextSteps = new Set<number>();
+    const approvalDecisions = new Map<string, 'running' | 'declined'>();
+    for (const raw of agenticRunEventList(run)) {
+      const event = raw && typeof raw === 'object' ? raw : {};
       const type = String(event.type || event.event || '').trim();
       const attemptId = String(event.attemptId || event.attempt_id || '').trim();
       const step = Number(event.step || 0) || 0;
-      if (type === 'user_steer') {
-        reasoningIsLast = false;
-        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_steer', event.ipcSequence || index),
-          kind: 'user_steer', step, text: event.text, output: event.output });
-        continue;
-      }
-      if (type === 'workspace_memory') {
-        if (event.output?.status === 'failed') {
-          workspaceMemoryNotice = event.output.reason === 'timeout'
-            ? '프로젝트 메모리 반영 시간이 초과됐습니다. 대화는 계속됩니다.'
-            : '최신 프로젝트 메모리를 반영하지 못했습니다. 대화는 계속됩니다.';
-        }
-        continue;
-      }
-      if (type === 'artifact_created') {
-        reasoningIsLast = false;
-        const output = event.output || {};
-        for (const value of [...(Array.isArray(output.artifacts) ? output.artifacts : []), output.artifact]) {
-          appendArtifact(normalizeAgenticImageArtifact(value), step);
-        }
-        continue;
-      }
-      if (attemptId && supersededAttemptIds.has(attemptId) && !type.startsWith('model_attempt_')) continue;
-      const tool = String(event.tool || '').trim();
       const callId = String(event.callId || event.call_id || '').trim();
-      if (type === 'reasoning_delta' || event.reasoning) {
-        const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
-        const reasoningKey = agenticAssistantMessageKey(event) || 'run';
-        if (!reasoningSegment) {
-          reasoningSegment = agenticAppendSegmentText(segments, runId, step, 'reasoning', reasoningKey, '');
-        }
-        if (reasoningText && reasoningSegment.text && reasoningSegment.streamKey !== reasoningKey) {
-          reasoningSegment.text += '\n\n';
-        }
-        agenticSegmentAppendText(reasoningSegment, reasoningText);
-        reasoningSegment.streamKey = reasoningKey;
-        reasoningIsLast = true;
-        continue;
+      const tool = String(event.tool || '').trim();
+      events.push({ event, index: events.length, type, attemptId, step, callId, tool });
+
+      if (type === 'model_attempt_superseded' && attemptId) supersededAttemptIds.add(attemptId);
+      if (step > 0 && (type === 'recovery' || type === 'recovery_limit')) {
+        const reason = String(event.output?.reason || event.reason || '').trim();
+        if (AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS.has(reason)) supersededTextSteps.add(step);
       }
-      reasoningIsLast = false;
-      if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-        if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
-          continue;
-        }
-        const messageKey = agenticAssistantMessageKey(event) || `event-${index}`;
-        const parts = partsByMessage.get(messageKey);
-        if (parts?.[0].status === 'completed') continue;
-        const textKey = imageBoundary ? `${messageKey}:after:${imageBoundary}` : messageKey;
-        const part = agenticAppendSegmentText(segments, runId, step, 'assistant_text', textKey,
-          String(event.text || event.delta || ''), {
-            streaming: options.active === true,
-            streamKey: messageKey
-          });
-        if (!parts) partsByMessage.set(messageKey, [part]);
-        else if (!parts.includes(part)) parts.push(part);
-        continue;
-      }
-      if (type === 'final_text') {
-        const finalText = String(event.text ?? event.finalText ?? event.final_text ?? event.output?.text ?? event.output?.message ?? '');
-        if (callId) {
-          const key = agenticAssistantMessageKey(event);
-          let parts = partsByMessage.get(key);
-          if (!parts) {
-            parts = [agenticAppendSegmentText(segments, runId, step, 'assistant_text', key, '', { streamKey: key })];
-            partsByMessage.set(key, parts);
-          }
-          settleAgenticMessage(parts, finalText);
-          if (event.output?.phase === 'final_answer') finalAnswerKeys.add(key);
-        } else if (finalText.trim() && !reconcileLegacyAgenticFinal(segments, partsByMessage, finalText, step || undefined)) {
-          segments.push({
-            id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `final-${index}`),
-            kind: 'assistant_text',
-            step,
-            status: 'completed',
-            text: finalText
-          });
-        }
-        continue;
-      }
-      if (type === 'section_start') {
-        const heading = String(event.message || event.output?.heading || '').trim() || `Section ${step || ''}`;
-        const sectionKey = `section-heading-${step || index}`;
-        const deltaSectionKey = imageBoundary ? `${sectionKey}:after:${imageBoundary}` : sectionKey;
-        agenticAppendSegmentText(segments, runId, step, 'assistant_text', deltaSectionKey, `## ${heading}\n\n`, {
-          streaming: options.active === true,
-          streamKey: agenticAssistantMessageKey(event) || sectionKey
-        });
-        continue;
-      }
-      if (['completion_review', 'completion_review_progress', 'document_review'].includes(type)) {
-        const output = event.output || {};
-        const phase = output.phase || (type === 'document_review' ? 'document_review' : 'completion_review');
-        const label = phase === 'document_review' ? '문서 비교' : phase === 'completion_contract' ? '요청사항 정리' : '종료 검토';
-        agenticUpsertSegment(segments, {
-          id: agenticTranscriptSegmentId(runId, step, 'model_status', phase), kind: 'model_status', step, output,
-          status: ['reviewed', 'pass'].includes(output.status) ? 'completed' : output.status === 'unavailable' ? 'failed' : 'running',
-          text: event.message || `${label} ${output.status === 'unavailable' ? '미확인' : ['reviewed', 'pass'].includes(output.status) ? '완료' : '중'}`
-        });
-        continue;
-      }
-      if (type === 'model_step') {
-        const output = event.output && typeof event.output === 'object' ? event.output : {};
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'model_status', index),
-          kind: 'model_status',
-          step,
-          output,
-          status: 'completed',
-          text: agenticModelStepSummary(output)
-        });
-        continue;
-      }
-      if (type === 'tool_start') {
-        agenticUpsertSegment(segments, {
-          id: agenticTranscriptSegmentId(runId, step, 'command', callId || index),
-          kind: 'command',
-          step,
-          callId,
-          tool,
-          input: event.input,
-          status: 'running',
-          text: tool || 'tool'
-        });
-        continue;
-      }
-      if (type === 'tool_call_delta') {
-        agenticUpsertSegment(segments, {
-          id: agenticTranscriptSegmentId(runId, step, 'command', callId || `prepare-${index}`),
-          kind: 'command',
-          step,
-          callId,
-          tool,
-          input: event.input,
-          status: 'running',
-          text: tool || 'tool'
-        });
-        continue;
-      }
-      if (type === 'tool_delta') {
-        const output = event.output && typeof event.output === 'object' ? event.output : {};
-        const key = `${callId || index}:${output.stream || ''}`;
-        agenticAppendSegmentText(segments, runId, step, 'tool_stream', key,
-          String(output.text || event.text || output.delta || event.delta || ''), { callId, tool, output, status: 'streaming' });
-        continue;
-      }
-      if (type === 'tool_result') {
-        const output = event.output == null ? {} : event.output;
-        const outputObject = output && typeof output === 'object' ? output : {};
-        const approval = agenticEventRequiresApproval(event);
-        const approvalId = outputObject.approvalId || outputObject.approval_id;
-        const kind = approval ? 'approval' : 'tool_result';
-        const status = approval ? (approvalDecisions.get(approvalId) || 'waiting_approval') : agenticToolResultStatus(event);
-        const result = {
-          id: agenticTranscriptSegmentId(runId, step, kind, callId || index),
-          kind,
-          step,
-          callId,
-          tool,
-          output,
-          status,
-          text: tool || 'tool'
-        };
-        segments.push(result);
-        if (status === 'failed') {
-          const commandSegment = callId ? indexedSegment(segments, agenticTranscriptSegmentId(runId, step, 'command', callId)) : null;
-          segments.push({
-            id: agenticTranscriptSegmentId(runId, step, 'error', `tool-${callId || index}`),
-            kind: 'error',
-            step,
-            callId,
-            tool,
-            toolFailure: true,
-            toolCallKey: agenticToolCallKey(result) || result.id,
-            status: 'failed',
-            text: agenticErrorDetailText({ ...event, input: event.input ?? commandSegment?.input })
-          });
-        }
-        continue;
-      }
-      if (type === 'completion_evidence') {
-        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'completion_evidence', index), kind: 'assistant_text', step,
-          text: agenticCompletionEvidenceLabel(event.output) });
-        continue;
-      }
-      if (type === 'recovery' || type === 'recovery_limit') {
-        const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'recovery', index),
-          kind: 'recovery',
-          step,
-          output: event.output,
-          status: type === 'recovery_limit' && !retrying ? 'failed' : 'running',
-          text: event.output?.errorDetails?.toolFailure ? agenticErrorDetailText(event)
-            : agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
-        });
-        continue;
-      }
-      if (agenticEventErrorMessage(event)) {
-        const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'error', index),
-          kind: 'error',
-          step,
-          status: retrying ? 'retrying' : 'failed',
-          text: agenticErrorDetailText({
-            ...event,
-            status: retrying ? 'retrying' : 'failed',
-            message: agenticEventErrorMessage(event)
-          }) || agenticEventErrorMessage(event)
-        });
-        continue;
-      }
-      if (type === 'context_compression') {
-        const phase = String(event?.output?.phase || 'completed').trim();
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'context_compression', index),
-          kind: 'context_compression',
-          step,
-          output: event.output,
-          status: phase === 'failed' ? 'failed' : phase === 'started' ? 'running' : 'completed',
-          text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
-        });
-        continue;
-      }
-      if (type === 'plan_start' || type === 'plan_ready') {
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
-          kind: 'assistant_text',
-          step,
-          text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
-        });
+      // Only explicit resolution records carry a decision for a previous tool result.
+      if (event.type === 'approval_resolved') {
+        const id = event.output?.approvalId || event.output?.approval_id;
+        if (id) approvalDecisions.set(id, event.output?.approved === true ? 'running' : 'declined');
       }
     }
+    return { events, supersededAttemptIds, supersededTextSteps, approvalDecisions };
+  }
+
+  function appendTranscriptToolEvent(segments, runId, row: TranscriptEvent, approvalDecisions) {
+    const { event, index, type, step, callId, tool } = row;
+    if (type === 'tool_start' || type === 'tool_call_delta') {
+      const key = callId || (type === 'tool_start' ? index : `prepare-${index}`);
+      agenticUpsertSegment(segments, {
+        id: agenticTranscriptSegmentId(runId, step, 'command', key),
+        kind: 'command',
+        step,
+        callId,
+        tool,
+        input: event.input,
+        status: 'running',
+        text: tool || 'tool'
+      });
+      return;
+    }
+    if (type === 'tool_delta') {
+      const output = event.output && typeof event.output === 'object' ? event.output : {};
+      const key = `${callId || index}:${output.stream || ''}`;
+      agenticAppendSegmentText(segments, runId, step, 'tool_stream', key,
+        String(output.text || event.text || output.delta || event.delta || ''), { callId, tool, output, status: 'streaming' });
+      return;
+    }
+    const output = event.output == null ? {} : event.output;
+    const outputObject = output && typeof output === 'object' ? output : {};
+    const approval = agenticEventRequiresApproval(event);
+    const approvalId = outputObject.approvalId || outputObject.approval_id;
+    const kind = approval ? 'approval' : 'tool_result';
+    const status = approval ? (approvalDecisions.get(approvalId) || 'waiting_approval') : agenticToolResultStatus(event);
+    const result = {
+      id: agenticTranscriptSegmentId(runId, step, kind, callId || index),
+      kind,
+      step,
+      callId,
+      tool,
+      output,
+      status,
+      text: tool || 'tool'
+    };
+    segments.push(result);
+    if (status === 'failed') {
+      const commandSegment = callId ? indexedSegment(segments, agenticTranscriptSegmentId(runId, step, 'command', callId)) : null;
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'error', `tool-${callId || index}`),
+        kind: 'error',
+        step,
+        callId,
+        tool,
+        toolFailure: true,
+        toolCallKey: agenticToolCallKey(result) || result.id,
+        status: 'failed',
+        text: agenticErrorDetailText({ ...event, input: event.input ?? commandSegment?.input })
+      });
+    }
+  }
+
+  function appendTranscriptOutcome(segments, runId, run, partsByMessage, finalAnswerKeys) {
     const existingErrorText = new Set(segments
       .filter((segment) => String(segment?.kind || '') === 'error')
       .map((segment) => String(segment?.text || '').trim())
@@ -1045,6 +856,222 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
       }
     }
+  }
+
+  function buildAgenticRunTranscriptSegments(run, options: any = {}) {
+    const runId = agenticRunIdValue(run, 'pending');
+    const { events, supersededAttemptIds, supersededTextSteps, approvalDecisions } = collectTranscriptEvents(run);
+    const segments = [];
+    const partsByMessage = new Map();
+    const finalAnswerKeys = new Set();
+    const artifactRowsByPath = new Map();
+    let reasoningSegment = null;
+    let reasoningIsLast = false;
+    let imageBoundary = '';
+    let workspaceMemoryNotice = '';
+
+    function appendArtifact(artifact, step) {
+      if (!artifact) return;
+      const existing = artifactRowsByPath.get(artifact.relativePath);
+      if (existing) {
+        existing.artifact = artifact;
+        return;
+      }
+      const id = agenticTranscriptSegmentId(runId, step, 'image_artifact', artifact.relativePath);
+      const segment = { id, kind: 'image_artifact', step, artifact };
+      artifactRowsByPath.set(artifact.relativePath, segment);
+      segments.push(segment);
+      imageBoundary = artifact.relativePath;
+    }
+
+    function appendReasoning({ event, step, callId }: TranscriptEvent) {
+      const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
+      const reasoningKey = transcriptMessageKey(event, callId, step) || 'run';
+      if (!reasoningSegment) {
+        reasoningSegment = agenticAppendSegmentText(segments, runId, step, 'reasoning', reasoningKey, '');
+      }
+      if (reasoningText && reasoningSegment.text && reasoningSegment.streamKey !== reasoningKey) {
+        reasoningSegment.text += '\n\n';
+      }
+      agenticSegmentAppendText(reasoningSegment, reasoningText);
+      reasoningSegment.streamKey = reasoningKey;
+      reasoningIsLast = true;
+    }
+
+    function appendMessageDelta({ event, type, index, step, callId }: TranscriptEvent) {
+      if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
+        return;
+      }
+      const messageKey = transcriptMessageKey(event, callId, step) || `event-${index}`;
+      const parts = partsByMessage.get(messageKey);
+      if (parts?.[0].status === 'completed') return;
+      const textKey = imageBoundary ? `${messageKey}:after:${imageBoundary}` : messageKey;
+      const part = agenticAppendSegmentText(segments, runId, step, 'assistant_text', textKey,
+        String(event.text || event.delta || ''), {
+          streaming: options.active === true,
+          streamKey: messageKey
+        });
+      if (!parts) partsByMessage.set(messageKey, [part]);
+      else if (!parts.includes(part)) parts.push(part);
+    }
+
+    function finishMessage({ event, index, step, callId }: TranscriptEvent) {
+      const finalText = String(event.text ?? event.finalText ?? event.final_text ?? event.output?.text ?? event.output?.message ?? '');
+      if (callId) {
+        const key = transcriptMessageKey(event, callId, step);
+        let parts = partsByMessage.get(key);
+        if (!parts) {
+          parts = [agenticAppendSegmentText(segments, runId, step, 'assistant_text', key, '', { streamKey: key })];
+          partsByMessage.set(key, parts);
+        }
+        settleAgenticMessage(parts, finalText);
+        if (event.output?.phase === 'final_answer') finalAnswerKeys.add(key);
+      } else if (finalText.trim() && !reconcileLegacyAgenticFinal(segments, partsByMessage, finalText, step || undefined)) {
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `final-${index}`),
+          kind: 'assistant_text',
+          step,
+          status: 'completed',
+          text: finalText
+        });
+      }
+    }
+
+    function appendSectionHeading({ event, index, step, callId }: TranscriptEvent) {
+      const heading = String(event.message || event.output?.heading || '').trim() || `Section ${step || ''}`;
+      const sectionKey = `section-heading-${step || index}`;
+      const deltaSectionKey = imageBoundary ? `${sectionKey}:after:${imageBoundary}` : sectionKey;
+      agenticAppendSegmentText(segments, runId, step, 'assistant_text', deltaSectionKey, `## ${heading}\n\n`, {
+        streaming: options.active === true,
+        streamKey: transcriptMessageKey(event, callId, step) || sectionKey
+      });
+    }
+
+    for (const row of events) {
+      const { event, index, type, attemptId, step } = row;
+      if (type === 'user_steer') {
+        reasoningIsLast = false;
+        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_steer', event.ipcSequence || index),
+          kind: 'user_steer', step, text: event.text, output: event.output });
+        continue;
+      }
+      if (type === 'workspace_memory') {
+        if (event.output?.status === 'failed') {
+          workspaceMemoryNotice = event.output.reason === 'timeout'
+            ? '프로젝트 메모리 반영 시간이 초과됐습니다. 대화는 계속됩니다.'
+            : '최신 프로젝트 메모리를 반영하지 못했습니다. 대화는 계속됩니다.';
+        }
+        continue;
+      }
+      if (type === 'artifact_created') {
+        reasoningIsLast = false;
+        const output = event.output || {};
+        for (const value of [...(Array.isArray(output.artifacts) ? output.artifacts : []), output.artifact]) {
+          appendArtifact(normalizeAgenticImageArtifact(value), step);
+        }
+        continue;
+      }
+      if (attemptId && supersededAttemptIds.has(attemptId) && !type.startsWith('model_attempt_')) continue;
+      if (type === 'reasoning_delta' || event.reasoning) {
+        appendReasoning(row);
+        continue;
+      }
+      reasoningIsLast = false;
+      if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+        appendMessageDelta(row);
+        continue;
+      }
+      if (type === 'final_text') {
+        finishMessage(row);
+        continue;
+      }
+      if (type === 'section_start') {
+        appendSectionHeading(row);
+        continue;
+      }
+      if (['completion_review', 'completion_review_progress', 'document_review'].includes(type)) {
+        const output = event.output || {};
+        const phase = output.phase || (type === 'document_review' ? 'document_review' : 'completion_review');
+        const label = phase === 'document_review' ? '문서 비교' : phase === 'completion_contract' ? '요청사항 정리' : '종료 검토';
+        agenticUpsertSegment(segments, {
+          id: agenticTranscriptSegmentId(runId, step, 'model_status', phase), kind: 'model_status', step, output,
+          status: ['reviewed', 'pass'].includes(output.status) ? 'completed' : output.status === 'unavailable' ? 'failed' : 'running',
+          text: event.message || `${label} ${output.status === 'unavailable' ? '미확인' : ['reviewed', 'pass'].includes(output.status) ? '완료' : '중'}`
+        });
+        continue;
+      }
+      if (type === 'model_step') {
+        const output = event.output && typeof event.output === 'object' ? event.output : {};
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'model_status', index),
+          kind: 'model_status',
+          step,
+          output,
+          status: 'completed',
+          text: agenticModelStepSummary(output)
+        });
+        continue;
+      }
+      if (type === 'tool_start' || type === 'tool_call_delta' || type === 'tool_delta' || type === 'tool_result') {
+        appendTranscriptToolEvent(segments, runId, row, approvalDecisions);
+        continue;
+      }
+      if (type === 'completion_evidence') {
+        segments.push({ id: agenticTranscriptSegmentId(runId, step, 'completion_evidence', index), kind: 'assistant_text', step,
+          text: agenticCompletionEvidenceLabel(event.output) });
+        continue;
+      }
+      if (type === 'recovery' || type === 'recovery_limit') {
+        const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'recovery', index),
+          kind: 'recovery',
+          step,
+          output: event.output,
+          status: type === 'recovery_limit' && !retrying ? 'failed' : 'running',
+          text: event.output?.errorDetails?.toolFailure ? agenticErrorDetailText(event)
+            : agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
+        });
+        continue;
+      }
+      const errorMessage = agenticEventErrorMessage(event);
+      if (errorMessage) {
+        const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'error', index),
+          kind: 'error',
+          step,
+          status: retrying ? 'retrying' : 'failed',
+          text: agenticErrorDetailText({
+            ...event,
+            status: retrying ? 'retrying' : 'failed',
+            message: errorMessage
+          }) || errorMessage
+        });
+        continue;
+      }
+      if (type === 'context_compression') {
+        const phase = String(event?.output?.phase || 'completed').trim();
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'context_compression', index),
+          kind: 'context_compression',
+          step,
+          output: event.output,
+          status: phase === 'failed' ? 'failed' : phase === 'started' ? 'running' : 'completed',
+          text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
+        });
+        continue;
+      }
+      if (type === 'plan_start' || type === 'plan_ready') {
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
+          kind: 'assistant_text',
+          step,
+          text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
+        });
+      }
+    }
+    appendTranscriptOutcome(segments, runId, run, partsByMessage, finalAnswerKeys);
     if (Array.isArray(run?.artifacts)) {
       const eventArtifactPaths = new Set(artifactRowsByPath.keys());
       for (const value of run.artifacts) {

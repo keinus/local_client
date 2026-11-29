@@ -31,7 +31,8 @@ function assertNoRuntimeCall(relativePath, callName, allowed = []) {
 function main() {
   const mainText = read('main.ts');
   const providerText = read('src/chatService.ts');
-  const wikiStoreText = read('src/wikiStore.ts');
+  const wikiSchema = read('src/wiki/schema.ts');
+  const wikiWrites = read('src/wiki/documentWrites.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
   assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
   assert(
@@ -66,10 +67,10 @@ function main() {
   assert(providerText.includes('installWikiSearchProjectionHost()'),
     'standalone provider startup should install the automatic search projection host');
 
-  assert(!wikiStoreText.includes('CREATE VIRTUAL TABLE'), 'SQLite should not create search FTS tables');
-  assert(!wikiStoreText.includes('vector_sync_queue'), 'SQLite should not create the removed vector queue');
-  assert(wikiStoreText.includes('createDocDeleteStatements'), 'bulk wiki deletes should reuse prepared statements');
-  assert(wikiStoreText.includes('deleteStatements'), 'deleteDocRow should accept reusable delete statements');
+  assert(!wikiSchema.includes('CREATE VIRTUAL TABLE'), 'SQLite should not create search FTS tables');
+  assert(!wikiSchema.includes('vector_sync_queue'), 'SQLite should not create the removed vector queue');
+  assert(wikiWrites.includes('createDocDeleteStatements'), 'bulk wiki deletes should reuse prepared statements');
+  assert(wikiWrites.includes('deleteStatements'), 'deleteDocRow should accept reusable delete statements');
 
   for (const file of [
     'src/ipc.ts',

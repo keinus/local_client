@@ -5,12 +5,14 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const electronPath = require('electron');
 const { seedLegacyRawDocs } = require('./knowledge-legacy-fixture');
+const { writeZipArchive } = require('../src/wiki/kbZipCodec');
 const {
   assert,
   sleep,
   findFreePort,
   createIsolatedElectronEnv,
   waitForDebugger,
+  waitForEvaluation,
   pickPageTarget,
   ELECTRON_UI_SMOKE_FLAGS,
   CdpClient
@@ -23,6 +25,7 @@ const fixtureRoot = 'wiki/living-catalog-smoke';
 const fixtureSourcePath = 'raw/living-catalog-smoke-reference.md';
 const fixtureCollections = ['architecture', 'operations', 'research'];
 const selectedPath = `${fixtureRoot}/operations/검색과 근거 설계.md`;
+const kbRestorePath = 'wiki/living-catalog-restored.md';
 const fixtureDocs = Array.from({ length: 15 }, (_unused, index) => {
   const number = index + 1;
   const collection = fixtureCollections[index % fixtureCollections.length];
@@ -508,6 +511,34 @@ async function exerciseChatHandoff(client) {
   `, 'chat_handoff');
 }
 
+async function exerciseKbZipRestore(client, zipPath) {
+  await openKnowledgeCatalog(client);
+  const expectedCount = fixtureDocs.length + 1;
+  await evaluate(client, `(async () => {
+    const zipPath = ${JSON.stringify(zipPath)};
+    const api = window.appApi;
+    const preview = await api.knowledgePreviewArchive({ zipPath });
+    const { job_id: jobId } = await api.startWikiKbImportJob({
+      zipPath, conflictPolicy: 'skip', expectedArchiveHash: preview.archiveHash
+    });
+    if (!jobId) throw new Error('kb_restore_job_missing');
+  })()`, 'start_kb_restore');
+  // The header updates after job synchronization has reloaded the data.
+  await waitForEvaluation(client,
+    `Number(document.querySelector('#knowledgeHeaderMeta strong')?.textContent) === ${expectedCount}`, 16000);
+  const catalog = await evaluate(client, `(() => ({
+    countLabel: document.querySelector('.knowledge-catalog-head p')?.textContent.trim(),
+    allCount: Number(document.querySelector('[data-knowledge-nav="all"] .knowledge-library-nav-count')?.textContent),
+    rows: document.querySelectorAll('.knowledge-catalog-row').length,
+    restored: [...document.querySelectorAll('.knowledge-catalog-row')]
+      .some(row => row.dataset.wikiCatalogOpen === ${JSON.stringify(kbRestorePath)})
+  }))()`, 'kb_restored_catalog');
+  assert(catalog.countLabel === `${expectedCount}개의 Wiki` && catalog.allCount === expectedCount
+    && catalog.rows === expectedCount && catalog.restored,
+    `KB ZIP restore must update the open catalog without navigation:${JSON.stringify(catalog)}`);
+  return catalog;
+}
+
 async function capture(client, fileName) {
   fs.mkdirSync(outputDir, { recursive: true });
   await evaluate(client, `document.activeElement instanceof HTMLElement && document.activeElement.blur(); true;`, 'blur_before_capture');
@@ -542,7 +573,7 @@ async function cleanupPortableDir(portableDir) {
   assert(!fs.existsSync(resolved), `portable directory remained:${resolved}`);
 }
 
-async function run(port) {
+async function run(port, kbRestoreZipPath) {
   await waitForDebugger(port);
   const page = await pickPageTarget(port);
   const client = new CdpClient(page.webSocketDebuggerUrl);
@@ -639,6 +670,8 @@ async function run(port) {
     assert(chatHandoff.prompt.includes('검색 설계의 핵심 원칙은 무엇인가요?'), `Chat handoff lost the question draft:${JSON.stringify(chatHandoff)}`);
     assert(chatHandoff.focused, `Chat handoff did not focus the composer:${JSON.stringify(chatHandoff)}`);
 
+    const kbRestore = await exerciseKbZipRestore(client, kbRestoreZipPath);
+
     fs.writeFileSync(path.join(outputDir, 'evidence.json'), `${JSON.stringify({
       catalogDark,
       scrollRaces,
@@ -652,9 +685,10 @@ async function run(port) {
       library760,
       responsive390,
       chatHandoff,
+      kbRestore,
       captures
     }, null, 2)}\n`);
-    return { ok: true, captures };
+    return { ok: true, captures, kbRestore };
   } finally {
     if (seeded) await cleanupFixture(client).catch(() => null);
     await client.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
@@ -662,16 +696,25 @@ async function run(port) {
   }
 }
 
-async function main() {
-  const port = await findFreePort();
-  const isolated = await createIsolatedElectronEnv(portablePrefix);
-  seedLegacyRawDocs(isolated.dataRoot, [{
+function seedLegacyFixture(dataRoot) {
+  seedLegacyRawDocs(dataRoot, [{
     path: fixtureSourcePath,
     title: 'Private Archive 검색 근거',
     summary: '구버전 원문 링크의 읽기 전용 호환성을 검증합니다.',
     tags: ['living-catalog-smoke', 'source'],
     bodyMarkdown: '# Private Archive 검색 근거\n\nWiki 검색과 근거 연결 원칙을 기록한 원문입니다.'
   }]);
+}
+
+async function main() {
+  const port = await findFreePort();
+  const isolated = await createIsolatedElectronEnv(portablePrefix);
+  const kbRestoreZipPath = path.join(isolated.portableDir, 'catalog-restore.zip');
+  writeZipArchive(kbRestoreZipPath, [
+    { name: 'kb-export.json', data: JSON.stringify({ schemaVersion: 2, docs: [{ layer: 'wiki', path: kbRestorePath, title: '복원한 Wiki' }] }) },
+    { name: kbRestorePath, data: '# 복원한 Wiki\n\nKB ZIP 복원 목록 검증 본문입니다.\n' }
+  ]);
+  seedLegacyFixture(isolated.dataRoot);
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], {
     cwd: repoRoot,
     env: { ...isolated.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
@@ -682,7 +725,7 @@ async function main() {
   child.stderr?.on('data', (chunk) => { stderr = `${stderr}${String(chunk || '')}`.slice(-12000); });
   let result;
   try {
-    result = await run(port);
+    result = await run(port, kbRestoreZipPath);
   } catch (err) {
     if (stderr) console.error(stderr);
     throw err;
@@ -693,7 +736,7 @@ async function main() {
   console.log(JSON.stringify({ ...result, isolatedPortableCleanup: true }));
 }
 
-module.exports = { main, seedFixture, openKnowledgeCatalog, openSelectedReader, waitForReady, setViewport, stopElectron, cleanupPortableDir };
+module.exports = { main, seedLegacyFixture, seedFixture, openKnowledgeCatalog, openSelectedReader, waitForReady, setViewport, stopElectron, cleanupPortableDir };
 
 if (require.main === module) main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message || err}`);

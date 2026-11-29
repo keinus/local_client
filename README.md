@@ -14,8 +14,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.38`
-- 문서 기준일: `2026-11-24`
+- 현재 버전: `0.7.39`
+- 문서 기준일: `2026-11-29`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -213,7 +213,7 @@ ANN + BM25 + n-gram candidates
 -> citation context
 ```
 
-기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 벡터 1위가 BM25에서도 발견되면 원래 순서를 유지합니다. BM25 근거가 없는 1위에 대해서만 `cosine distance - denseLexicalWeight / BM25 순위`로 가까운 후보 하나를 앞에 옮깁니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 기존 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 보정은 최대 해당 거리 차이 안에서만 작동하고 나머지 후보의 상대 순서는 보존합니다. 원시 BM25 점수를 벡터 점수에 더하거나 추가 모델을 호출하지 않습니다.
+기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 일반 질의에서 BM25 1위가 벡터 후보에도 있으면, 코사인 거리 차이가 `denseLexicalWeight` 이내인 후보만 앞지를 수 있습니다. 인용구·식별자가 있는 질의와 BM25 1위가 이동하지 않은 경우에는 기존 방식대로 벡터 선두에 BM25 근거가 없을 때만 `cosine distance - denseLexicalWeight / BM25 순위`를 적용합니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 한 문서만 이동하고 나머지 후보의 상대 순서와 출처별 할당량은 유지합니다.
 
 ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
 

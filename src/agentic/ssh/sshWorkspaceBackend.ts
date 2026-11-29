@@ -1,3 +1,4 @@
+const { sftpCall, isDirectory } = require('./sftp');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -6,17 +7,9 @@ const { searchSingleFile } = require('../workspaceFileSearch');
 
 const posix = path.posix;
 const S_IFMT = 0o170000;
-const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
 const S_IFLNK = 0o120000;
 const writesByWorkspace = new Map<string, Promise<any>>();
-
-function sftpCall(sftp, method, ...args) {
-  return new Promise((resolve, reject) => {
-    if (!sftp || typeof sftp[method] !== 'function') return reject(new Error(`sftp_method_unavailable:${method}`));
-    sftp[method](...args, (err, value) => err ? reject(err) : resolve(value));
-  });
-}
 
 function sftpErrorCode(err) {
   return String(err?.code || err?.message || '').toLowerCase();
@@ -29,10 +22,6 @@ function isMissingError(err) {
 
 function staleFile() {
   return Object.assign(new Error('stale_file'), { code: 'stale_file' });
-}
-
-function isDirectory(attrs: any = {}) {
-  return (Number(attrs.mode || 0) & S_IFMT) === S_IFDIR;
 }
 
 function isFile(attrs: any = {}) {

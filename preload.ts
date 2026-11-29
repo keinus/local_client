@@ -1,5 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, listener) {
+  const wrapped = (_event, payload) => listener(payload);
+  ipcRenderer.on(channel, wrapped);
+  return () => ipcRenderer.removeListener(channel, wrapped);
+}
+
 contextBridge.exposeInMainWorld('appApi', {
   getStatus: () => ipcRenderer.invoke('app:get-status'),
   requestShutdown: () => ipcRenderer.invoke('app:request-shutdown'),
@@ -180,49 +186,13 @@ contextBridge.exposeInMainWorld('appApi', {
   listJobs: (payload) => ipcRenderer.invoke('job:list', payload),
   cancelJob: (payload) => ipcRenderer.invoke('job:cancel', payload),
   abortChat: (payload) => ipcRenderer.invoke('provider:abort-chat', payload),
-  onAgenticRunEvent: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('agentic:run-event', wrapped);
-    return () => ipcRenderer.removeListener('agentic:run-event', wrapped);
-  },
-  onAgenticFollowUpState: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('agentic:follow-up-state', wrapped);
-    return () => ipcRenderer.removeListener('agentic:follow-up-state', wrapped);
-  },
-  onAgenticSshConnectionState: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('agentic:ssh-connection-state', wrapped);
-    return () => ipcRenderer.removeListener('agentic:ssh-connection-state', wrapped);
-  },
-  onAgenticSshAuthPrompt: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('agentic:ssh-auth-prompt', wrapped);
-    return () => ipcRenderer.removeListener('agentic:ssh-auth-prompt', wrapped);
-  },
-  onAgenticSshHostVerificationRequired: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('agentic:ssh-host-verification-required', wrapped);
-    return () => ipcRenderer.removeListener('agentic:ssh-host-verification-required', wrapped);
-  },
-  onChatStream: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('provider:chat-stream', wrapped);
-    return () => ipcRenderer.removeListener('provider:chat-stream', wrapped);
-  },
-  onWikiMaterializeStream: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('wiki:materialize-stream', wrapped);
-    return () => ipcRenderer.removeListener('wiki:materialize-stream', wrapped);
-  },
-  onShutdownProgress: (listener) => {
-    const wrapped = (_event, payload) => listener(payload);
-    ipcRenderer.on('app:shutdown-progress', wrapped);
-    return () => ipcRenderer.removeListener('app:shutdown-progress', wrapped);
-  },
-  onNavigateBack: (listener) => {
-    const wrapped = () => listener();
-    ipcRenderer.on('app:navigate-back', wrapped);
-    return () => ipcRenderer.removeListener('app:navigate-back', wrapped);
-  }
+  onAgenticRunEvent: (listener) => subscribe('agentic:run-event', listener),
+  onAgenticFollowUpState: (listener) => subscribe('agentic:follow-up-state', listener),
+  onAgenticSshConnectionState: (listener) => subscribe('agentic:ssh-connection-state', listener),
+  onAgenticSshAuthPrompt: (listener) => subscribe('agentic:ssh-auth-prompt', listener),
+  onAgenticSshHostVerificationRequired: (listener) => subscribe('agentic:ssh-host-verification-required', listener),
+  onChatStream: (listener) => subscribe('provider:chat-stream', listener),
+  onWikiMaterializeStream: (listener) => subscribe('wiki:materialize-stream', listener),
+  onShutdownProgress: (listener) => subscribe('app:shutdown-progress', listener),
+  onNavigateBack: (listener) => subscribe('app:navigate-back', () => listener())
 });

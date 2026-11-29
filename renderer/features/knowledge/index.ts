@@ -153,6 +153,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
       clearEditorMode: (...args) => editor.clearEditorMode(...args),
       refreshState: (...args) => controller.refresh(...args),
       renderSummary: (...args) => view.renderSummary(...args),
+      renderView: () => view.render(),
       renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args),
       onMarkdownImportCompleted: (...args) => controller.onMarkdownImportCompleted(...args),
       onKbImportCompleted: (...args) => controller.onKbImportCompleted(...args)
@@ -328,7 +329,6 @@ function createKnowledgeFeature(dependencies: any = {}) {
         findChangeSet: review.findChangeSet,
         folderDraftTargetPath: tree.folderDraftTargetPath,
         filteredPages: tree.filteredPages,
-        pages: tree.docs,
         handleTreeScroll: tree.handleTreeScroll,
         importKbZip: controller.importKbZip,
         isSingleMaterializeChangeSet: review.isSingleMaterializeChangeSet,

@@ -390,6 +390,8 @@ function createChatHistory({
   function beginPendingStream(promptText, streamEnabled, clientRequestId = '', attachments = [], threadId = state.threadId) {
     const now = Date.now();
     const attachmentMetadata = chatAttachmentMetadataList(attachments);
+    const pendingAttachmentTexts = (Array.isArray(attachments) ? attachments : [])
+      .filter(row => row?.kind === 'text').map(row => row.text);
     const requestThreadId = String(threadId || '').trim();
     const metadata = {
       ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
@@ -400,7 +402,8 @@ function createChatHistory({
       .filter((msg) => !clientRequestId || messageClientRequestId(msg) !== clientRequestId);
     state.pendingMessages = [
       ...existingPending,
-      { role: 'user', content: promptText, created_at: now, thread_id: requestThreadId, metadata_json: metadata }
+      { role: 'user', content: promptText, created_at: now, thread_id: requestThreadId, metadata_json: metadata,
+        ...(pendingAttachmentTexts.length ? { pendingAttachmentTexts } : {}) }
     ];
     if (streamEnabled) {
       state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, thread_id: requestThreadId, metadata_json: metadata });

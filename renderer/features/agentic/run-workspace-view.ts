@@ -385,7 +385,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const rows = agenticCommandLogRows(run);
     return `
       <div class="agentic-command-log" data-agentic-command-log>
-        <header><div><p class="eyebrow">RUNTIME</p><h3>실행 기록</h3></div><span class="pill">${esc(rows.length ? `${rows.length}개 이벤트` : '이벤트 대기 중')}</span></header>
+        <header><div><p class="eyebrow">RUNTIME</p><h3>실행 기록</h3></div><span class="pill">${esc(!rows.length && ['running', 'waiting_approval'].includes(run?.status) ? '이벤트 대기 중' : `${rows.length}개 이벤트`)}</span></header>
         <div class="agentic-command-log-scroll">
         ${executionLogView?.renderShell(run) || ''}
         <details class="agentic-legacy-log"><summary>런타임 기록 · ${rows.length}개 이벤트</summary>

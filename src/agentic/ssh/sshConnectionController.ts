@@ -1,3 +1,4 @@
+const { sftpCall, isDirectory } = require('./sftp');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,20 +15,6 @@ const { createSshTransportConnector } = require('./sshTransportConnector');
 const { createSshWorkspaceBackend } = require('./sshWorkspaceBackend');
 const { ensureSshWorkspace, getSshWorkspace, deleteSshWorkspace } = require('./sshWorkspaceRegistry');
 const { refreshWorkspaceMemoryContext } = require('../workspaceRegistry');
-
-const S_IFMT = 0o170000;
-const S_IFDIR = 0o040000;
-
-function sftpCall(sftp, method, ...args) {
-  return new Promise((resolve, reject) => {
-    if (!sftp || typeof sftp[method] !== 'function') return reject(new Error(`sftp_method_unavailable:${method}`));
-    sftp[method](...args, (err, value) => err ? reject(err) : resolve(value));
-  });
-}
-
-function isDirectory(attrs: any = {}) {
-  return (Number(attrs.mode || 0) & S_IFMT) === S_IFDIR;
-}
 
 function targetPublicProjection(target: any = {}) {
   return {

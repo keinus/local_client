@@ -386,11 +386,13 @@ async function main() {
     assert.ok(lostStatus.includes('failed'), 'the foreground must report a history file that cannot be materialized');
     fs.writeFileSync(damaged.filePath, backup);
     assert.match(await service.prepare(lost), /recover-damaged-history/, 'repairing the file must allow the outstanding batch to retry');
-    console.log('workspace memory service smoke ok');
   } finally {
     service?.shutdown();
-    fs.rmSync(temp, { recursive: true, force: true });
+    const target = path.resolve(temp);
+    assert.equal(path.dirname(target), path.resolve(os.tmpdir()), 'cleanup must stay inside the temporary directory');
+    await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+  console.log('workspace memory service smoke ok');
 }
 
 main().catch(error => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });

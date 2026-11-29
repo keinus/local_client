@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { MAX_PAGINATED_RAG_DOCS } = require('./ragOptions');
-const { prepareWikiLexicalQuery } = require('./wikiSearchQuery');
+const { hasLiteralWikiSearchTerm, prepareWikiLexicalQuery } = require('./wikiSearchQuery');
 const { createQueryEmbeddingCache } = require('./queryEmbeddingCache');
 const {
   embedTexts,
@@ -16,6 +16,7 @@ const {
   rankWikiCandidatesByWeightedRrf,
   selectWikiCandidatesVectorFirst
 } = require('./wikiSearchFusion');
+const { normalizeStringArray, matchedChunkRows, validateWikiSearchCandidates, buildWikiSearchHits } = require('./wiki/searchResults');
 
 const WIKI_SEARCH_SCHEMA_VERSION = 2;
 const WIKI_SEARCH_META_TABLE = 'wiki_search_meta_v2';
@@ -930,43 +931,44 @@ async function readWikiSearchDocument(dataRoot, idOrPath, options: any = {}) {
   };
 }
 
-function normalizeStringArray(value): string[] {
-  const values: any[] = Array.isArray(value)
-    ? value
-    : value && typeof value.toArray === 'function'
-      ? value.toArray()
-      : value && typeof value !== 'string' && typeof value[Symbol.iterator] === 'function'
-        ? Array.from(value) as any[]
-        : value == null ? [] : [value];
-  return [...new Set(values
-    .map((item) => String(item || '').trim())
-    .filter(Boolean))];
-}
-
-function compileWikiSearchFilter(input: any = {}, config: any = {}) {
+function compileWikiSearchConstraints(input: any = {}, config: any = {}) {
   const cfg = wikiConfig(config);
   const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
   const includeRaw = input.includeRaw === true || rawOnly;
   const includeSystem = input.includeSystem === true;
-  const layers = rawOnly
-    ? ['raw']
-    : normalizeStringArray(input.layers || input.layer).length
-      ? normalizeStringArray(input.layers || input.layer)
-      : ['wiki', ...(includeRaw ? ['raw'] : []), ...(includeSystem ? ['system', 'schema'] : [])];
+  const requestedLayers = rawOnly ? [] : normalizeStringArray(input.layers || input.layer);
+  const layers = rawOnly ? ['raw'] : requestedLayers.length ? requestedLayers
+    : ['wiki', ...(includeRaw ? ['raw'] : []), ...(includeSystem ? ['system', 'schema'] : [])];
   const allowedLayers = new Set(['wiki', 'raw', 'system', 'schema']);
   if (layers.some((value) => !allowedLayers.has(value))) throw new Error('wiki_search_filter_invalid:layer');
   const clauses = ["status = 'active'", `(${layers.map((layer) => `layer = '${layer}'`).join(' OR ')})`];
-  if (!rawOnly) {
-    const includeNeedsRefresh = input.includeNeedsRefreshInRag === true || cfg.includeNeedsRefreshInRag === true;
-    clauses.push(includeNeedsRefresh ? "freshness_status != 'conflict'" : "freshness_status = 'current'");
-  }
+  const includeNeedsRefresh = !rawOnly && (input.includeNeedsRefreshInRag === true || cfg.includeNeedsRefreshInRag === true);
+  if (!rawOnly) clauses.push(includeNeedsRefresh ? "freshness_status != 'conflict'" : "freshness_status = 'current'");
+
   const types = normalizeStringArray(input.types || input.type);
   if (types.length) clauses.push(inPredicate('doc_type', types));
   const tagsAny = normalizeStringArray(input.tagsAny || input.tags_any);
   const tagsAll = normalizeStringArray(input.tagsAll || input.tags_all);
   if (tagsAny.length) clauses.push(`array_has_any(tags, [${tagsAny.map((tag) => `'${escapeLanceStringLiteral(tag)}'`).join(', ')}])`);
   for (const tag of tagsAll) clauses.push(`array_contains(tags, '${escapeLanceStringLiteral(tag)}')`);
-  return { predicate: clauses.join(' AND '), rawOnly, includeRaw, includeSystem, layers };
+
+  function allowHead(head) {
+    if (!head || head.deleted === true || String(head.status || '') !== 'active') return false;
+    if (!layers.includes(String(head.layer || ''))) return false;
+    const freshness = String(head.freshness_status || 'current');
+    if (!rawOnly && (freshness === 'conflict' || (!includeNeedsRefresh && freshness !== 'current'))) return false;
+    if (types.length && !types.includes(String(head.doc_type || ''))) return false;
+    const headTags = new Set(normalizeStringArray(head.tags));
+    return (!tagsAny.length || tagsAny.some((tag) => headTags.has(tag)))
+      && (!tagsAll.length || tagsAll.every((tag) => headTags.has(tag)));
+  }
+
+  const filter = { predicate: clauses.join(' AND '), rawOnly, includeRaw, includeSystem, layers };
+  return { filter, allowHead };
+}
+
+function compileWikiSearchFilter(input: any = {}, config: any = {}) {
+  return compileWikiSearchConstraints(input, config).filter;
 }
 
 function exactSearchTerms(query) {
@@ -1200,65 +1202,43 @@ function candidateConfig(cfg) {
   };
 }
 
-function headAllowed(head, filterState, input: any = {}, config: any = {}) {
-  if (!head || head.deleted === true || String(head.status || '') !== 'active') return false;
-  if (!filterState.layers.includes(String(head.layer || ''))) return false;
-  const cfg = wikiConfig(config);
-  const freshness = String(head.freshness_status || 'current');
-  if (!filterState.rawOnly && freshness === 'conflict') return false;
-  if (
-    !filterState.rawOnly &&
-    input.includeNeedsRefreshInRag !== true &&
-    cfg.includeNeedsRefreshInRag !== true &&
-    freshness !== 'current'
-  ) return false;
-  const types = normalizeStringArray(input.types || input.type);
-  if (types.length && !types.includes(String(head.doc_type || ''))) return false;
-  const headTags = new Set(normalizeStringArray(head.tags));
-  const tagsAny = normalizeStringArray(input.tagsAny || input.tags_any);
-  const tagsAll = normalizeStringArray(input.tagsAll || input.tags_all);
-  if (tagsAny.length && !tagsAny.some((tag) => headTags.has(tag))) return false;
-  if (tagsAll.length && !tagsAll.every((tag) => headTags.has(tag))) return false;
-  return true;
-}
-
-function matchedChunkRows(candidate, fetchedRows, head, maxChunks) {
-  const currentRevision = Number(head.current_revision || 0);
-  const byId = new Map((Array.isArray(fetchedRows) ? fetchedRows : [])
-    .filter((row) => String(row.doc_id || '') === String(head.doc_id || ''))
-    .filter((row) => Number(row.revision || 0) === currentRevision)
-    .map((row) => [String(row.chunk_id || ''), row]));
-  const requested = (Array.isArray(candidate?.matched_chunks) ? candidate.matched_chunks : [])
-    .filter((chunk) => Number(chunk.revision || currentRevision) === currentRevision);
-  const orderedIds = requested.map((chunk) => String(chunk.chunk_id || '')).filter(Boolean);
-  const fallbackRows = Array.from(byId.values()).sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0));
-  const selected = [];
-  for (const chunkId of orderedIds) {
-    const row = byId.get(chunkId);
-    if (row && !selected.includes(row)) selected.push(row);
-  }
-  for (const row of fallbackRows) {
-    if (selected.length >= maxChunks) break;
-    if (!selected.includes(row)) selected.push(row);
-  }
-  const sourceByChunk = new Map(requested.map((chunk) => [String(chunk.chunk_id || ''), chunk]));
-  return selected.slice(0, maxChunks).map((row) => {
-    const evidence: any = sourceByChunk.get(String(row.chunk_id || '')) || {};
-    return {
-      chunk_id: String(row.chunk_id || ''),
-      chunk_index: Number(row.chunk_index || 0),
-      heading: String(row.heading || ''),
-      text: String(row.chunk_text || ''),
-      char_start: Number(row.char_start || 0),
-      char_end: Number(row.char_end || 0),
-      start_line: Number(row.start_line || 1),
-      end_line: Number(row.end_line || 1),
-      score: Number(candidate.search_score || 0),
-      sources: Array.isArray(evidence.sources) && evidence.sources.length
-        ? evidence.sources
-        : Array.isArray(candidate.search_sources) ? candidate.search_sources : []
-    };
-  });
+function startWikiSearchChannels(dataRoot, queryText, {
+  input, cfg, manifest, filterState, limits, deadlineMs, reserveMs, bounded, timings
+}) {
+  const chunkOptions = {
+    filter: filterState.predicate,
+    deadlineMs: deadlineMs - reserveMs,
+    maxChunksPerDoc: cfg.maxChunksPerDoc
+  };
+  const searchChunks = (search, limit) => timedCall(() => bounded((signal) => search(dataRoot, queryText, {
+    ...chunkOptions, tableName: manifest.chunks_table, limit, signal
+  }), reserveMs));
+  const bm25Promise = searchChunks(searchWikiBm25Chunks, limits.bm25);
+  const ngramPromise = searchChunks(searchWikiNgramChunks, limits.ngram);
+  const vectorsTable = wikiSearchEmbeddingMatches(manifest, cfg) ? manifest.vectors_table : '';
+  let queryVector = null;
+  const annPromise = cfg.annEnabled && input.ann !== false && input.semantic !== false && !filterState.rawOnly && vectorsTable && isWikiEmbeddingEnabled(cfg)
+    ? timedCall(() => bounded(async (signal) => {
+        const embeddingStartedAt = performance.now();
+        try {
+          const embedded = await queryEmbeddingCache.get(dataRoot, queryText, cfg, { signal, generation: manifest.generation });
+          queryVector = embedded.vector;
+          timings.embedding_cache_hit = Number(embedded.cacheHit);
+        } finally {
+          timings.embedding_ms = performance.now() - embeddingStartedAt;
+        }
+        if (signal.aborted) throw signal.reason;
+        const annStartedAt = performance.now();
+        const rows = await searchWikiAnnChunks(dataRoot, queryVector, {
+          ...chunkOptions, tableName: vectorsTable, limit: limits.ann, signal,
+          refineFactor: cfg.annRefineFactor,
+          scoreThreshold: Number(input.semanticScoreThreshold ?? cfg.semanticScoreThreshold ?? 0.7)
+        });
+        timings.ann_ms = performance.now() - annStartedAt;
+        return rows;
+      }, reserveMs))
+    : Promise.resolve({ value: [], ms: 0, error: null });
+  return { bm25Promise, ngramPromise, annPromise, vectorsTable, getQueryVector: () => queryVector };
 }
 
 async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}) {
@@ -1271,7 +1251,10 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   const limit = Math.max(1, Math.min(maxDocuments, Number(input.limit || 25)));
   const cfg = normalizeSearchConfig(config);
   const vectorFirst = cfg.searchRankingMode === 'vector_first';
-  const selectionConfig = { ...cfg, limit, includeGraph: cfg.graphEnabled && input.graph !== false };
+  const selectionConfig = {
+    ...cfg, limit, includeGraph: cfg.graphEnabled && input.graph !== false,
+    hasLiteralTerm: hasLiteralWikiSearchTerm(queryText)
+  };
   let selectionTrace: any = null;
   const warnings = [];
   const timings: any = {
@@ -1297,7 +1280,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   }
 
   const prepareStartedAt = performance.now();
-  const filterState = compileWikiSearchFilter(input, config);
+  const { filter: filterState, allowHead } = compileWikiSearchConstraints(input, config);
   const candidateLimit = Math.max(limit, Math.min(1000, Number(input.candidateLimit || input.retrievalLimit || Math.max(60, limit * 5))));
   const bm25Limit = Math.max(limit, Math.min(candidateLimit, Number(input.bm25Limit || cfg.bm25Limit)));
   const ngramLimit = Math.max(limit, Math.min(candidateLimit, Number(input.ngramLimit || cfg.ngramLimit)));
@@ -1327,12 +1310,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
       for (const head of result.value || []) headById.set(String(head.doc_id || ''), head);
       if (result.error) warnings.push({ channel: 'head', code: 'head_validation_unavailable', error: result.error.message });
     }
-    let validated = candidates.filter((candidate) => {
-      const head = headById.get(String(candidate.doc_id || ''));
-      if (!headAllowed(head, filterState, input, config)) return false;
-      const revisions = (candidate.matched_chunks || []).map((chunk) => Number(chunk.revision || 0)).filter((value) => value > 0);
-      return !revisions.length || revisions.some((value) => value === Number(head.current_revision || 0));
-    });
+    let validated = validateWikiSearchCandidates(candidates, headById, allowHead);
     const headValidatedCount = validated.length;
     timings.head_validate_ms += performance.now() - headStartedAt;
     if (applySelection && vectorFirst) {
@@ -1361,42 +1339,10 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
     return validated;
   };
 
-  const bm25Promise = timedCall(() => bounded((signal) => searchWikiBm25Chunks(dataRoot, queryText, {
-    tableName: manifest.chunks_table, filter: filterState.predicate, limit: bm25Limit,
-    signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, maxChunksPerDoc: cfg.maxChunksPerDoc
-  }), ANN_RESERVE_MS));
-  const ngramPromise = timedCall(() => bounded((signal) => searchWikiNgramChunks(dataRoot, queryText, {
-    tableName: manifest.chunks_table, filter: filterState.predicate, limit: ngramLimit,
-    signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, maxChunksPerDoc: cfg.maxChunksPerDoc
-  }), ANN_RESERVE_MS));
-  const vectorsTable = wikiSearchEmbeddingMatches(manifest, cfg) ? manifest.vectors_table : '';
-  let queryVector = null;
-  const annPromise = cfg.annEnabled && input.ann !== false && input.semantic !== false && !filterState.rawOnly && vectorsTable && isWikiEmbeddingEnabled(cfg)
-    ? timedCall(() => bounded(async (signal) => {
-        const embeddingStartedAt = performance.now();
-        let vector;
-        try {
-          const embedded = await queryEmbeddingCache.get(dataRoot, queryText, cfg, { signal, generation: manifest.generation });
-          vector = embedded.vector;
-          timings.embedding_cache_hit = Number(embedded.cacheHit);
-          queryVector = vector;
-        } finally {
-          timings.embedding_ms = performance.now() - embeddingStartedAt;
-        }
-        if (signal.aborted) throw signal.reason;
-        const annStartedAt = performance.now();
-        const rows = await searchWikiAnnChunks(dataRoot, vector, {
-          tableName: vectorsTable,
-          filter: filterState.predicate,
-          limit: annLimit,
-          signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, maxChunksPerDoc: cfg.maxChunksPerDoc,
-          refineFactor: cfg.annRefineFactor,
-          scoreThreshold: Number(input.semanticScoreThreshold ?? cfg.semanticScoreThreshold ?? 0.7)
-        });
-        timings.ann_ms = performance.now() - annStartedAt;
-        return rows;
-      }, ANN_RESERVE_MS))
-    : Promise.resolve({ value: [], ms: 0, error: null });
+  const { bm25Promise, ngramPromise, annPromise, vectorsTable, getQueryVector } = startWikiSearchChannels(dataRoot, queryText, {
+    input, cfg, manifest, filterState, deadlineMs, bounded, timings,
+    reserveMs: ANN_RESERVE_MS, limits: { bm25: bm25Limit, ngram: ngramLimit, ann: annLimit }
+  });
   const [bm25Result, ngramResult] = await Promise.all([bm25Promise, ngramPromise]);
   timings.bm25_ms = bm25Result.ms;
   timings.ngram_ms = ngramResult.ms;
@@ -1412,38 +1358,38 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
     exact: groupWikiChunkCandidatesByDoc(exactRows, 'exact', candidateLimit)
   };
   const fusionConfig = candidateConfig(cfg);
-  const lexicalMerged = mergeWikiDocumentCandidates(groups, fusionConfig);
-  const lexicalRanked = vectorFirst ? selectWikiCandidatesVectorFirst(lexicalMerged, selectionConfig).hits
-    : rankWikiCandidatesByWeightedRrf(lexicalMerged, fusionConfig);
+  const rankSeeds = (merged) => vectorFirst ? selectWikiCandidatesVectorFirst(merged, selectionConfig).hits
+    : rankWikiCandidatesByWeightedRrf(merged, fusionConfig);
+  const lexicalRanked = rankSeeds(mergeWikiDocumentCandidates(groups, fusionConfig));
+  const prefetchLimit = Math.max(50, limit * 3);
   const [annResult] = await Promise.all([
     annPromise,
-    hydrateCandidates(lexicalRanked.slice(0, Math.max(50, limit * 3)))
+    hydrateCandidates(lexicalRanked.slice(0, prefetchLimit))
   ]);
   if (annResult.error) warnings.push({ channel: 'ann', code: 'ann_unavailable', error: annResult.error.message });
   groups.ann = groupWikiChunkCandidatesByDoc(annResult.value || [], 'ann', candidateLimit);
   const seedRrfStartedAt = performance.now();
-  let merged = mergeWikiDocumentCandidates(groups, candidateConfig(cfg));
-  let ranked = vectorFirst ? selectWikiCandidatesVectorFirst(merged, selectionConfig).hits
-    : rankWikiCandidatesByWeightedRrf(merged, fusionConfig);
+  const seedMerged = mergeWikiDocumentCandidates(groups, fusionConfig);
+  const seedRanked = rankSeeds(seedMerged);
   timings.seed_rrf_ms = performance.now() - seedRrfStartedAt;
 
   let graphRows = [];
-  if (selectionConfig.includeGraph && (!vectorFirst || cfg.graphAppendTopN > 0) && !filterState.rawOnly && ranked.length) {
+  if (selectionConfig.includeGraph && (!vectorFirst || cfg.graphAppendTopN > 0) && !filterState.rawOnly && seedRanked.length) {
     // Validate seeds and retain their bodies before optional graph I/O. A graph
     // timeout must never discard already retrieved dense/lexical evidence.
-    const baseHits = vectorFirst ? await hydrateCandidates(merged, true, true) : ranked;
-    const seeds = vectorFirst ? baseHits.filter(row => row.search_tier === 'dense') : ranked;
+    const baseHits = vectorFirst ? await hydrateCandidates(seedMerged, true, true) : seedRanked;
+    const seeds = vectorFirst ? baseHits.filter(row => row.search_tier === 'dense') : seedRanked;
     const graphResult = await timedCall(() => bounded(async (signal) => {
       const neighbors = await searchWikiGraphCandidates(dataRoot, seeds, {
         tableName: manifest.edges_table, headsTable: manifest.heads_table,
         seedLimit: cfg.graphSeedLimit, perSeedLimit: cfg.graphPerSeedLimit, totalLimit: cfg.graphTotalLimit,
         directOnly: vectorFirst, excludeDocIds: baseHits.map(row => row.doc_id),
         signal,
-        allowHead: head => headAllowed(head, filterState, input, config)
+        allowHead
       });
       if (!vectorFirst || !neighbors.length) return neighbors;
       if (signal.aborted) throw signal.reason;
-      return searchWikiGraphEvidence(dataRoot, neighbors, queryText, queryVector, {
+      return searchWikiGraphEvidence(dataRoot, neighbors, queryText, getQueryVector(), {
         filter: filterState.predicate, vectorsTable, chunksTable: manifest.chunks_table,
         signal, deadlineMs: deadlineMs - ANN_RESERVE_MS, refineFactor: cfg.annRefineFactor,
         scoreThreshold: Number(input.semanticScoreThreshold ?? cfg.semanticScoreThreshold ?? 0.7)
@@ -1455,34 +1401,13 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   }
   const finalRrfStartedAt = performance.now();
   groups.graph = groupWikiChunkCandidatesByDoc(graphRows, 'graph', candidateLimit);
-  merged = mergeWikiDocumentCandidates(groups, candidateConfig(cfg));
-  ranked = vectorFirst ? merged : rankWikiCandidatesByWeightedRrf(merged, fusionConfig).slice(0, Math.max(50, limit * 3));
+  const merged = mergeWikiDocumentCandidates(groups, fusionConfig);
+  const ranked = vectorFirst ? merged : rankSeeds(merged).slice(0, prefetchLimit);
   timings.final_rrf_ms = performance.now() - finalRrfStartedAt;
 
   const validated = await hydrateCandidates(ranked, true, true);
   const fetchedRows = Array.from(fetchedById.values());
-  const hits = validated.map((candidate) => {
-    const head = headById.get(String(candidate.doc_id || ''));
-    const graphIds = new Set((candidate.matched_chunks || []).map(chunk => chunk.chunk_id));
-    const matchedChunks = matchedChunkRows(candidate, candidate.search_tier === 'graph_expand'
-      ? fetchedRows.filter(row => graphIds.has(row.chunk_id)) : fetchedRows,
-    head, candidate.search_tier === 'graph_expand' ? 1 : cfg.maxChunksPerDoc);
-    const retrievalText = matchedChunks.map((chunk) => {
-      const heading = String(chunk.heading || '').trim();
-      return heading ? `## ${heading}\n\n${chunk.text}` : chunk.text;
-    }).filter(Boolean).join('\n\n');
-    return {
-      ...candidate,
-      ...head,
-      id: String(head.doc_id || ''),
-      doc_id: String(head.doc_id || ''),
-      revision: Number(head.current_revision || 0),
-      type: String(head.doc_type || ''),
-      tags: normalizeStringArray(head.tags),
-      matched_chunks: matchedChunks,
-      retrieval_text: retrievalText || String(head.summary || '')
-    };
-  }).filter(hit => hit.search_tier !== 'graph_expand' || hit.matched_chunks.length > 0);
+  const hits = buildWikiSearchHits(validated, headById, fetchedRows, cfg.maxChunksPerDoc);
   timings.total_ms = performance.now() - totalStartedAt;
   timings.semantic_ms = timings.embedding_ms + timings.ann_ms;
   timings.trigram_ms = timings.ngram_ms;

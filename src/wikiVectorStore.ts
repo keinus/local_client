@@ -3,12 +3,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { resolveTransformersModelRoot } = require('./paths');
+const {
+  DEFAULT_LOCAL_EMBEDDING_MODEL,
+  DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
+  DEFAULT_LOCAL_EMBEDDING_DEVICE,
+  DEFAULT_LOCAL_EMBEDDING_DTYPE
+} = require('./wikiEmbeddingDefaults');
 
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
-const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
-const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'cpu';
-const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const E5_MAX_TOKENS = 512;
 const E5_BODY_TARGET_TOKENS = 448;
 const E5_BODY_OVERLAP_TOKENS = 32;

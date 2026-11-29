@@ -7,12 +7,19 @@ const QUESTION_ENDING = /(?:하나요|할까요|하는지|하려면|해야|해�
 const QUESTION_FILLER = /^(?:좀|요|대해|대한|관해|관한|대해서|관해서|에|을|를)$/;
 const VERB_ENDING = /(?:해주세요|해줘|하나요|할까요|하는지|하려면|하는|하기|해야|하면|되나요|될까요|되는|인가요|인지)$/;
 const PARTICLE = /(?:으로부터|에서부터|에게서|에서는|으로는|이라고|이라는|으로|에서|에게|까지|부터|처럼|보다|에는|에도|은|는|이|가|을|를|의|에|도|만|과|와)$/;
+const QUOTED_TERM = /[`"'“”‘’]/;
+const STRUCTURED_TERM = /[\p{L}\p{N}][._:/\\-]+[\p{L}\p{N}]|[\p{L}](?:\+\+|#)(?=[\p{N}\s,!?]|$)/u;
+
+function hasLiteralWikiSearchTerm(query: string) {
+  const normalized = query.normalize('NFKC');
+  return QUOTED_TERM.test(normalized) || STRUCTURED_TERM.test(normalized);
+}
 
 function prepareWikiLexicalQuery(value) {
   const original = String(value || '').slice(0, 4000).normalize('NFKC').toLowerCase().trim();
   // Quoted phrases and code remain literal. ANN always receives the original
   // question separately, preserving its meaning and negation.
-  if (!/[가-힣]/.test(original) || /[`"'“”‘’]/.test(original)) {
+  if (!/[가-힣]/.test(original) || QUOTED_TERM.test(original)) {
     return { text: original, expanded: false, termGroups: [] };
   }
   const tokens = original.split(/[\s,!?()[\]{};]+/).filter(Boolean);
@@ -34,4 +41,4 @@ function prepareWikiLexicalQuery(value) {
   return { text, expanded: text !== original, termGroups };
 }
 
-module.exports = { prepareWikiLexicalQuery };
+module.exports = { hasLiteralWikiSearchTerm, prepareWikiLexicalQuery };

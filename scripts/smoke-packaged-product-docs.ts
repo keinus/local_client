@@ -2,14 +2,14 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const asar = require('@electron/asar');
+const { packagedAppArchive, listPackagedAppFiles } = require('./packaged-app-smoke-utils');
 const { productDocs, productDocsArchive } = require('./bundle-product-docs');
 const { readZipArchive } = require('../src/wiki/kbZipCodec');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
 function main() {
-  const archive = process.argv[2] || path.join(rootDir, 'dist', 'win-unpacked', 'resources', 'app.asar');
+  const archive = packagedAppArchive();
   const zipName = path.basename(productDocsArchive);
   const zipPath = path.join(path.dirname(archive), zipName);
   const entries = readZipArchive(zipPath);
@@ -20,7 +20,7 @@ function main() {
   assert.deepEqual(manifest.docs.map((doc) => doc.path).sort(), [...wikiPaths].sort());
   assert.ok(manifest.docs.every((doc) => doc.layer === 'wiki'), 'bundled documents should restore as Wiki pages');
 
-  const asarFiles = new Set(asar.listPackage(archive).map((entry) => path.basename(entry)));
+  const asarFiles = new Set(listPackagedAppFiles(archive).map((entry) => path.basename(entry)));
   assert.ok(!asarFiles.has(zipName) && !asarFiles.has('private-archive-docs.zip'), 'the document ZIP should be a separate resource');
 
   let sourceBytes = 0;

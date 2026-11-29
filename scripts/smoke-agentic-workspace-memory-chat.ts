@@ -8,6 +8,7 @@ const { installCodexGeneration, shutdownCodexGeneration } = require('../src/code
 const { defaultConfig } = require('../src/config');
 const { ensureDataLayout } = require('../src/paths');
 const { closeAllAppDbs } = require('../src/sqliteDb');
+const { createHistoryStore } = require('../src/historyStore');
 const { shutdownCodexRuns } = require('../src/agentic/codexRunService');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { ensureSshWorkspace } = require('../src/agentic/ssh/sshWorkspaceRegistry');
@@ -61,7 +62,8 @@ async function main() {
         if (failure === 'completed') throw new Error(privateError);
       }
     };
-    service = createChatService({ dataRoot, workspaceMemory,
+    const historyStore = createHistoryStore(dataRoot, config);
+    service = createChatService({ dataRoot, workspaceMemory, historyStore,
       resolveAgenticWorkspaceBackend: async () => {
         events.push('ssh-connect');
         if (failure === 'ssh') throw new Error('ssh_connection_failed');
@@ -72,9 +74,9 @@ async function main() {
         if (failure === 'completed' && /workspace_memory_.*_failed/.test(line)) throw new Error(privateError);
       },
       getRuntimeState: () => ({ appliedConfig: config, upstreamToken: token }) });
-    const agenticRequest = async (id, prompt = id, workspaceId = workspace.id) => {
+    const agenticRequest = async (id, prompt = id, workspaceId = workspace.id, metadata = {}) => {
       const response = await service.request({ model: 'selected-agentic-model', messages: [{ role: 'user', content: prompt }],
-        metadata: { thread_id: id, client_request_id: id, agentic: { enabled: true, workspace_id: workspaceId }, rag: { enabled: false } }
+        metadata: { thread_id: id, client_request_id: id, agentic: { enabled: true, workspace_id: workspaceId, ...metadata }, rag: { enabled: false } }
       }, { signal: AbortSignal.timeout(30000) });
       assert.equal(response.status, 200);
       const stream = await response.text();
@@ -83,16 +85,20 @@ async function main() {
     };
 
     const ordinary = await service.request({ model: 'ordinary-model', messages: [{ role: 'user', content: 'Normal chat' }],
-      metadata: { rag: { enabled: false }, agentic: { workspace_id: workspace.id } } }, { signal: AbortSignal.timeout(30000) });
+      metadata: { thread_id: 'successful-run', rag: { enabled: false }, agentic: { workspace_id: workspace.id } } }, { signal: AbortSignal.timeout(30000) });
     const ordinaryBody = await ordinary.json();
     assert.equal(ordinary.status, 200, JSON.stringify(ordinaryBody));
     assert.equal(ordinaryBody.choices[0].message.content, 'User-visible answer.');
     assert.deepEqual(events, ['model'], 'ordinary Chat must never activate or write workspace memory');
     assert(!JSON.stringify(provider.requests[0].body.input).includes(marker));
+    const ordinaryHistory = historyStore.listRecentMessages('successful-run');
+    assert.equal(ordinaryHistory.length, 2, 'ordinary Chat must still persist its turn');
 
     const prompt = 'Confirm the next check.\n\n<attached_file name="test.txt" mime="text/plain">\nATTACHMENT_FIXTURE\n</attached_file>';
     const submitted = Date.now();
-    await agenticRequest('successful-run', prompt);
+    await agenticRequest('successful-run', prompt, workspace.id, { include_chat_history: true });
+    assert.deepEqual(historyStore.listRecentMessages('successful-run'), ordinaryHistory,
+      'a legacy Agentic flag must not add workspace content to an ordinary Chat thread');
     assert.deepEqual(events, ['model', 'activate', 'model', 'completed'], 'activate before the model and register the saved run afterward');
     const { options, saved, persisted } = completions[0];
     const disk = await persisted;
@@ -109,7 +115,9 @@ async function main() {
     assert(!JSON.stringify(disk).includes(token), 'the runtime credential must stay out of workspace history');
 
     const beforeSsh = events.length;
-    await agenticRequest('ssh-run', 'Check the remote project.', ssh.id);
+    await agenticRequest('ssh-run', 'Check the remote project.', ssh.id, { includeChatHistory: true });
+    assert.equal(historyStore.listRecentMessages('ssh-run').length, 0,
+      'a legacy Agentic flag must not copy SSH workspace history into ordinary Chat');
     assert.deepEqual(events.slice(beforeSsh), ['activate', 'ssh-connect', 'model', 'completed'], 'capture the cutoff before the SSH handshake');
     const remote = completions.at(-1);
     assert.equal(remote.options.workspaceContext.workspaceRoot, ssh.canonicalRoot);

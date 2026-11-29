@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const { readWorkspaceJson, writeWorkspaceJson } = require('./workspaceJson');
+
 const POLICY_VERSION = 2;
 const LEGACY_DENY_PATTERNS = ['.env', '.git', 'node_modules', 'dist', 'build'];
 const LEGACY_SECRET_PATTERNS = ['.env', '*.pem', '*.key', '*token*', '*secret*'];
@@ -64,21 +66,6 @@ function normalizeWorkspacePolicy(policy) {
   };
 }
 
-function readJsonFile(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function writeJsonFile(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
 function ensureWorkspaceAgenticGitignore(workspaceRoot) {
   const filePath = path.join(workspaceAgenticDir(workspaceRoot), '.gitignore');
   if (fs.existsSync(filePath)) return;
@@ -90,25 +77,25 @@ function ensureWorkspacePolicy(workspaceRoot) {
   const filePath = workspacePolicyPath(workspaceRoot);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (!fs.existsSync(filePath)) {
-    writeJsonFile(filePath, defaultWorkspacePolicy());
+    writeWorkspaceJson(filePath, defaultWorkspacePolicy());
   }
   ensureWorkspaceAgenticGitignore(workspaceRoot);
-  const policy = normalizeWorkspacePolicy(readJsonFile(filePath));
-  writeJsonFile(filePath, policy);
+  const policy = normalizeWorkspacePolicy(readWorkspaceJson(filePath));
+  writeWorkspaceJson(filePath, policy);
   return policy;
 }
 
 function saveWorkspacePolicy(workspaceRoot, policy) {
   const filePath = workspacePolicyPath(workspaceRoot);
   const normalized = normalizeWorkspacePolicy(policy);
-  writeJsonFile(filePath, normalized);
+  writeWorkspaceJson(filePath, normalized);
   ensureWorkspaceAgenticGitignore(workspaceRoot);
   return normalized;
 }
 
 function loadWorkspacePolicy(workspaceRoot) {
   const filePath = workspacePolicyPath(workspaceRoot);
-  return normalizeWorkspacePolicy(readJsonFile(filePath));
+  return normalizeWorkspacePolicy(readWorkspaceJson(filePath));
 }
 
 function stableStringify(value) {
@@ -202,6 +189,7 @@ function isPathAllowedByPolicy(workspaceRoot, targetPath, policyInput, operation
 }
 
 module.exports = {
+  ensureWorkspaceAgenticGitignore,
   workspaceAgenticDir,
   workspacePolicyPath,
   defaultWorkspacePolicy,

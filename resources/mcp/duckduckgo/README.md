@@ -1,7 +1,7 @@
 # DuckDuckGo Web Search MCP
 
-This package is the Windows x64 standalone MCP asset
-`PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`.
+This package is the Windows x64 standalone MCP asset named
+`PersonalArchive-<release>-duckduckgo-mcp-win-x64.zip` on GitHub Releases.
 
 Install it in PersonalArchive from **Admin > MCP > Import MCP ZIP**. The
 package contains its own CPython runtime and all Python dependencies. It does
@@ -13,6 +13,11 @@ not require an account, login, API key, system Python, pip, uv, or Node.js.
   titles, HTTPS URLs, and snippets.
 - `fetch_content(url, start_index=0, max_length=8000, backend=None)` downloads
   a public HTTP(S) page and returns cleaned text with pagination metadata.
+
+Chat and Knowledge RAG use `search` when **Include in chat search** is
+enabled for this server and the tool is approved as read-only. The search
+query is sent to DuckDuckGo. Each returned link and snippet can be used as
+a source within the existing RAG time and result limits.
 
 Search and fetch default to the `auto` backend. It tries `httpx` first and can
 fall back to the bundled `curl_cffi` browser-compatible TLS implementation
@@ -34,9 +39,9 @@ to a DuckDuckGo region such as `kr-kr`, `us-en`, or `wt-wt`.
   `8992977d65a086995c82826ceead42e890aa17c1`:
   <https://github.com/nickclyde/duckduckgo-mcp-server/tree/v0.5.0>
 
-The embedded upstream search and fetch logic is unchanged. The package adds
-accurate MCP annotations declaring both tools read-only, non-destructive,
-idempotent, and open-world so PersonalArchive can apply its read-only approval
-policy.
+The package sends search POST requests to DuckDuckGo's HTML form action at
+`https://html.duckduckgo.com/html/`. It adds MCP annotations declaring both
+tools read-only, non-destructive, idempotent, and open-world so PersonalArchive
+can apply its read-only approval policy.
 
 CPython, upstream, and dependency license materials are under `licenses/`.

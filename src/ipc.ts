@@ -1,68 +1,44 @@
 const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
-const { BrowserWindow, dialog, ipcMain: electronIpcMain, shell } = require('electron');
+const { BrowserWindow, dialog, ipcMain: electronIpcMain } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
-const { saveOpenWebUiToken, saveOpenWebUiTokenWithConfig, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
+const { hasOpenWebUiToken, tokenFilename } = require('./secretStore');
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, normalizeRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
-const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
 const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
-const { applyHotReloadConfig, refreshRuntimeTokenState, upstreamAddressProfileId } = require('./runtimeState');
-const { upstreamAddressKey } = require('./urlUtils');
+const { applyHotReloadConfig } = require('./runtimeState');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { prepareRag } = require('./ragPreparationService');
 const { resolveRagDocTopK } = require('./ragOptions');
 const { registerKnowledgeRagIpc } = require('./ipc/registerKnowledgeRagIpc');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
-const { getWikiSearchDiagnostics, optimizeWikiSearchIndex } = require('./wikiSearchStore');
+const { getWikiSearchDiagnostics } = require('./wikiSearchStore');
 const {
   installEmbeddingHost,
   embedTextsWithHost,
   getEmbeddingHostRuntimeStatus,
-  getEmbeddingHostTelemetry,
-  prewarmEmbeddingHost,
-  resetEmbeddingHost
+  getEmbeddingHostTelemetry
 } = require('./embeddingHost');
+const { getWikiSearchProjectionHostStatus } = require('./wikiSearchProjectionHost');
+const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const {
-  getWikiSearchProjectionHostStatus,
-  runWikiSearchProjectionProcess
-} = require('./wikiSearchProjectionHost');
-const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
-const {
-  ensureAgenticWorkspace,
   refreshWorkspaceMemoryContext,
-  listAgenticWorkspaces,
   getAgenticWorkspace,
   touchAgenticWorkspace,
   legacySshWorkspaceHistoryRoot,
   publicAgenticWorkspace
 } = require('./agentic/workspaceRegistry');
-const { saveSshWorkspacePolicy, pinSshWorkspace } = require('./agentic/ssh/sshWorkspaceRegistry');
-const { createSshConnectionController, targetPublicProjection: targetPublicSshTarget } = require('./agentic/ssh/sshConnectionController');
-const { vscodeRemoteUri } = require('./agentic/ssh/vscodeRemoteUri');
-const {
-  getSshGitStatus,
-  getSshGitDiff,
-  listSshGitWorktrees,
-  runSshGitAction,
-  initSshGitRepository
-} = require('./agentic/ssh/sshGitService');
-const {
-  inspectAgenticImageArtifact,
-  publicAgenticImageArtifact,
-  agenticImageArtifactDataUrl
-} = require('./agentic/imageArtifacts');
+const { createSshConnectionController } = require('./agentic/ssh/sshConnectionController');
+const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { createWorkspaceAgenticDraftStore, draftAttachments } = require('./agentic/draftStore');
 const { createAgenticRunService } = require('./agentic/agenticRunService');
-const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { registerKbFile } = require('./agentic/codexKbRegistration');
 const { LIMITS: KNOWLEDGE_LIMITS } = require('./knowledge/contracts');
 const { listCodexApprovals, getCodexApproval, decideCodexApproval } = require('./agentic/codexApprovals');
@@ -100,14 +76,6 @@ const {
   stripAgenticSlashCommandFromContent,
   clearsCodexGoal
 } = require('./agentic/slashCommand');
-const { saveWorkspacePolicy } = require('./agentic/workspacePolicy');
-const {
-  getGitStatus,
-  getGitDiff,
-  executeGitAction,
-  listGitWorktrees,
-  initGitRepository
-} = require('./agentic/gitService');
 const {
   listProcesses,
   getProcess,
@@ -128,34 +96,7 @@ const {
 } = require('./agentic/mcpInstallStore');
 const {
   createWikiDoc,
-  updateWikiDoc,
-  moveWikiDoc,
-  moveAndUpdateWikiDoc,
-  moveWikiDocs,
-  reorderWikiDocs,
-  reorderWikiFolders,
-  deleteWikiDoc,
-  deleteWikiDocs,
-  listWikiFolders,
-  listWikiTreeChildren,
-  createWikiFolder,
-  renameWikiFolder,
-  moveWikiFolder,
-  deleteWikiFolder,
-  listWikiDocs,
-  getWikiDoc,
-  draftWikiEditWithLlm,
-  createWikiChangeSet,
-  listWikiChangeSets,
-  getWikiChangeSet,
   applyWikiChangeSet,
-  rejectWikiChangeSet,
-  runWikiLint,
-  searchWikiDocs,
-  queryWiki,
-  relatedWikiDocs,
-  exportMarkdown,
-  exportKbZip,
   importKbZip,
   wikiStats,
   scheduleSearchProjectionDrain,
@@ -168,25 +109,18 @@ const {
   isTrustedRendererUrl,
   trustedRendererUrl
 } = require('./ipc/trustedIpc');
-const {
-  asBoolean,
-  asNonNegativeInt,
-  asObject,
-  asObjectArray,
-  asPositiveInt,
-  asString,
-  asStringArray,
-  hasPayloadKey
-} = require('./ipc/payload');
+const { asBoolean, asNonNegativeInt, asObject, asPositiveInt, asString, hasPayloadKey } = require('./ipc/payload');
 const { registerSystemIpc } = require('./ipc/registerSystemIpc');
 const { registerKnowledgeImportIpc } = require('./ipc/registerKnowledgeImportIpc');
+const { registerHistoryIpc } = require('./ipc/registerHistoryIpc');
+const { registerAttachmentIpc } = require('./ipc/registerAttachmentIpc');
 const { buildKnowledgeRuntime } = require('./knowledge/compositionRuntime');
+const { registerAgenticWorkspaceIpc } = require('./ipc/registerAgenticWorkspaceIpc');
+const { buildConfigSnapshot, configureMcpAfterSave, registerConnectionIpc } = require('./ipc/registerConnectionIpc');
+const { registerWikiDocumentIpc } = require('./ipc/registerWikiDocumentIpc');
+const { registerSearchJobIpc } = require('./ipc/registerSearchJobIpc');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
-const WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-const WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
-
 function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resume }) {
   let active = false;
 
@@ -254,18 +188,6 @@ function fileModeManualSearchConfig(config) {
       searchSyncMode: 'manual'
     }
   };
-}
-
-function vscodeFileUriForPath(targetPath) {
-  const normalized = path.resolve(targetPath).replace(/\\/g, '/');
-  const encodedPath = normalized
-    .split('/')
-    .map((segment, index) => {
-      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment;
-      return encodeURIComponent(segment);
-    })
-    .join('/');
-  return `vscode://file/${encodedPath}`;
 }
 
 function streamDeltaParts(parsed) {
@@ -416,49 +338,6 @@ function decodeRagTraceHeader(value) {
   }
 }
 
-function redactConfigSecrets(config) {
-  const cloned = JSON.parse(JSON.stringify(config || {}));
-  if (cloned.upstream && Object.prototype.hasOwnProperty.call(cloned.upstream, 'token')) {
-    delete cloned.upstream.token;
-  }
-  return cloned;
-}
-
-function buildConfigSnapshot(dataRoot, appliedConfig) {
-  const savedConfig = loadRuntimeConfig(dataRoot);
-  return {
-    defaults: redactConfigSecrets(defaultConfig()),
-    applied: redactConfigSecrets(appliedConfig),
-    saved: redactConfigSecrets(savedConfig),
-    restartRequired: JSON.stringify(savedConfig) !== JSON.stringify(appliedConfig)
-  };
-}
-
-function buildTokenMeta(dataRoot, profileId) {
-  const tokenFile = tokenFilename(profileId);
-  const tokenPath = path.join(dataRoot, 'secrets', tokenFile);
-  const exists = hasOpenWebUiToken(dataRoot, profileId);
-  let sizeBytes = 0;
-  let modifiedAt = 0;
-  if (exists) {
-    try {
-      const stat = fs.statSync(tokenPath);
-      sizeBytes = stat.size;
-      modifiedAt = stat.mtimeMs;
-    } catch {
-      // Best-effort metadata only.
-    }
-  }
-  return {
-    profileId,
-    exists,
-    tokenFile,
-    tokenPath,
-    sizeBytes,
-    modifiedAt
-  };
-}
-
 function createWorkerCancelState() {
   return new Int32Array(new SharedArrayBuffer(4));
 }
@@ -480,60 +359,6 @@ function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
 
 function startWikiKbImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiKbImportWorker.js', jobData, onMessage, onError, onExit);
-}
-
-function startWikiSearchProjectionProcess(jobData, onMessage, onError, onExit) {
-  const emitter: any = new EventEmitter();
-  const controller = new AbortController();
-  let settled = false;
-  let finishCompletion;
-  const completion = new Promise((resolve) => {
-    finishCompletion = resolve;
-  });
-  emitter.on('message', onMessage);
-  emitter.on('error', onError);
-  emitter.on('exit', onExit);
-  emitter.postMessage = (message) => {
-    if (message?.type === 'cancel' && !controller.signal.aborted) {
-      controller.abort('job_canceled');
-    }
-  };
-  emitter.terminate = async () => {
-    if (!controller.signal.aborted) controller.abort('job_canceled');
-    await completion;
-    return 0;
-  };
-  emitter.unref = () => emitter;
-  setImmediate(async () => {
-    try {
-      const payload = jobData && typeof jobData === 'object' ? jobData : {};
-      const result = await runWikiSearchProjectionProcess(
-        String(payload.dataRoot || ''),
-        payload,
-        payload.wikiConfig || {},
-        {
-          signal: controller.signal,
-          keepAlive: true,
-          idleTimeoutMs: WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS,
-          overallTimeoutMs: WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS,
-          onStatus: (status) => emitter.emit('message', status)
-        }
-      );
-      emitter.emit('message', { type: 'result', result });
-    } catch (err) {
-      emitter.emit('message', {
-        type: 'error',
-        error: normalizeError(err, 'wiki_search_projection_process_failed')
-      });
-    } finally {
-      if (!settled) {
-        settled = true;
-        emitter.emit('exit', controller.signal.aborted ? 1 : 0);
-        finishCompletion();
-      }
-    }
-  });
-  return emitter;
 }
 
 function runRagWorkerForPrepare(workerData, signal, options: any = {}) {
@@ -662,23 +487,6 @@ async function reloadManagedMcp(options: any = {}) {
   });
 }
 
-function configureMcpAfterSave(savedConfig, configureMcpHost, onError = (_err: any) => {}) {
-  if (typeof configureMcpHost !== 'function') return Promise.resolve(null);
-  const agenticConfig = savedConfig?.agentic && typeof savedConfig.agentic === 'object'
-    ? savedConfig.agentic
-    : {};
-  return Promise.resolve()
-    .then(() => configureMcpHost(agenticConfig))
-    .catch((err) => {
-      try {
-        onError(err);
-      } catch {
-        // Configuration is already saved; diagnostics must not reject the save response.
-      }
-      return null;
-    });
-}
-
 function registerIpc({
   runtimeState,
   chatService,
@@ -761,41 +569,6 @@ function registerIpc({
     };
   }
 
-  function agenticWorkspaceRootFromPayload(payload) {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace?.root) throw new Error('workspace_unknown');
-    if (workspace.kind === 'ssh') throw new Error('ssh_workspace_local_path_unavailable');
-    const targetPath = path.resolve(workspace.root);
-    let stat;
-    try {
-      stat = fs.statSync(targetPath);
-    } catch {
-      throw new Error(`workspace_not_found:${targetPath}`);
-    }
-    if (!stat.isDirectory()) throw new Error(`workspace_not_directory:${targetPath}`);
-    return targetPath;
-  }
-
-  function agenticImageArtifactFromPayload(payload) {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const artifactPath = asString(p, 'path', '', 4096).trim();
-    if (!workspaceId) throw new Error('workspace_required');
-    if (!artifactPath) throw new Error('image_artifact_path_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace?.root) throw new Error('workspace_unknown');
-    if (workspace.kind === 'ssh') throw new Error('ssh_workspace_artifacts_unsupported');
-    return inspectAgenticImageArtifact({
-      workspaceRoot: workspace.root,
-      workspaceId,
-      policy: workspace.policy || {},
-      path: artifactPath
-    });
-  }
-
   function buildRagWorkerUpstreamConfig() {
     const appliedConfig = getAppliedConfig();
     const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
@@ -830,14 +603,6 @@ function registerIpc({
     };
   }
 
-  const config: any = new Proxy(
-    {},
-    {
-      get(_target, prop) {
-        return getAppliedConfig()?.[prop];
-      }
-    }
-  );
   const jobs = createJobManager();
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
@@ -1047,40 +812,6 @@ function registerIpc({
     return true;
   }
 
-  function wikiSearchProjectionConfig(configValue: any = null) {
-    const cfg = configValue && typeof configValue === 'object' ? configValue : getAppliedConfig()?.wiki || {};
-    return {
-      ...(cfg.wiki && typeof cfg.wiki === 'object' ? cfg.wiki : cfg),
-      databaseMode: 'file'
-    };
-  }
-
-  function wikiSearchProjectionBatchSize(configValue: any = null, input: any = {}) {
-    const cfg = wikiSearchProjectionConfig(configValue);
-    const value = Number(input.batchSize ?? input.batch_size ?? cfg.searchProjectionBatchSize ?? 64);
-    return Math.max(1, Math.min(256, Number.isFinite(value) ? Math.floor(value) : 64));
-  }
-
-  function embeddingRuntimeConfigFingerprint(configValue: any = null) {
-    const cfg = asObject(configValue);
-    const wiki = asObject(cfg.wiki || cfg);
-    const semanticSearchEnabled = wiki.semanticSearchEnabled !== false;
-    const provider = semanticSearchEnabled
-      ? String(wiki.embeddingProvider || wiki.provider || 'disabled').trim().toLowerCase().replace(/-/g, '_')
-      : 'disabled';
-    if (provider !== 'local_transformers') return JSON.stringify({ provider });
-    return JSON.stringify({
-      provider,
-      model: String(wiki.embeddingModel || wiki.model || '').trim(),
-      device: String(wiki.embeddingDevice || wiki.device || 'cpu').trim().toLowerCase(),
-      dtype: String(wiki.embeddingDtype || wiki.dtype || 'q8').trim().toLowerCase()
-    });
-  }
-
-  function shouldResetEmbeddingHostForConfigSave(previousConfig, nextConfig) {
-    return embeddingRuntimeConfigFingerprint(previousConfig) !== embeddingRuntimeConfigFingerprint(nextConfig);
-  }
-
   function saveMcpRuntimeConfig(nextConfig, options: any = {}) {
     const savedConfig = saveRuntimeConfig(dataRoot, normalizeRuntimeConfig(nextConfig));
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
@@ -1105,21 +836,6 @@ function registerIpc({
         stderr: ''
       };
     }
-  }
-
-  function runWikiSearchProjectionOnce(payload: any = {}, options: any = {}) {
-    return runWikiSearchProjectionProcess(
-      String(payload.dataRoot || ''),
-      payload,
-      payload.wikiConfig || {},
-      {
-        signal: options.signal,
-        keepAlive: true,
-        idleTimeoutMs: WIKI_SEARCH_PROJECTION_IDLE_TIMEOUT_MS,
-        overallTimeoutMs: WIKI_SEARCH_PROJECTION_OVERALL_TIMEOUT_MS,
-        onStatus: options.onStatus
-      }
-    );
   }
 
   function applyDetailedWorkerStatus(jobId, msg) {
@@ -1351,299 +1067,15 @@ function registerIpc({
   require('./ipc/registerKnowledgeAgingIpc').registerKnowledgeAgingIpc({
     ipcMain, dataRoot, getConfig: getAppliedConfig, ensureInitialized: ensureWikiInitialized
   });
+  const getKnowledgeRuntime = () => buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken());
   const knowledgeImports = registerKnowledgeImportIpc({
     ipcMain, dataRoot, getConfig: getAppliedConfig,
-    getRuntime: () => buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()),
+    getRuntime: getKnowledgeRuntime,
     onErrorLog,
     dialog, getWindow: (event) => BrowserWindow.fromWebContents(event.sender)
   });
 
-  ipcMain.handle('agentic:open-workspace-in-explorer', async (_event, payload) => {
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    const error = await shell.openPath(targetPath);
-    if (error) throw new Error(`open_path_failed:${targetPath}:${error}`);
-    return { ok: true, path: targetPath };
-  });
-
-  ipcMain.handle('agentic:open-workspace-in-vscode', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace) throw new Error('workspace_unknown');
-    if (workspace.kind === 'ssh') {
-      const target = sshConnections.resolveWorkspaceTarget(workspace);
-      await shell.openExternal(vscodeRemoteUri(workspace, target));
-      return { ok: true, path: workspace.canonicalRoot };
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    const uri = vscodeFileUriForPath(targetPath);
-    await shell.openExternal(uri);
-    return { ok: true, path: targetPath };
-  });
-
-  ipcMain.handle('agentic:resolve-artifact', async (_event, payload) => {
-    const artifact = agenticImageArtifactFromPayload(payload);
-    return {
-      ok: true,
-      artifact: publicAgenticImageArtifact(artifact),
-      dataUrl: agenticImageArtifactDataUrl(artifact)
-    };
-  });
-
-  ipcMain.handle('agentic:open-artifact', async (_event, payload) => {
-    const artifact = agenticImageArtifactFromPayload(payload);
-    const error = await shell.openPath(artifact.absolutePath);
-    if (error) throw new Error(`open_artifact_failed:${error}`);
-    return { ok: true, artifact: publicAgenticImageArtifact(artifact) };
-  });
-
-  ipcMain.handle('agentic:reveal-artifact', async (_event, payload) => {
-    const artifact = agenticImageArtifactFromPayload(payload);
-    shell.showItemInFolder(artifact.absolutePath);
-    return { ok: true, artifact: publicAgenticImageArtifact(artifact) };
-  });
-
-  ipcMain.handle('agentic:select-workspace', async (event, payload) => {
-    const p = asObject(payload);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const options = {
-      title: asString(p, 'title', 'Select Agentic workspace', 128).trim() || 'Select Agentic workspace',
-      buttonLabel: asString(p, 'buttonLabel', 'Select', 64).trim() || 'Select',
-      properties: ['openDirectory']
-    };
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths?.[0]) {
-      return { canceled: true, workspace: null };
-    }
-    const workspace = ensureAgenticWorkspace(dataRoot, result.filePaths[0]);
-    return {
-      canceled: false,
-      workspace: publicAgenticWorkspace(workspace)
-    };
-  });
-
-  ipcMain.handle('agentic:list-workspaces', async () => {
-    return {
-      ok: true,
-      workspaces: listAgenticWorkspaces(dataRoot).map((workspace) => ({
-        ...publicAgenticWorkspace(workspace),
-        ...(workspace.kind === 'ssh' ? { connectionState: sshConnections.status(workspace.id).state } : {})
-      }))
-    };
-  });
-
-  ipcMain.handle('agentic:read-drafts', (_event, payload) => agenticDrafts.read(asString(payload, 'workspaceId', '', 160)));
-  ipcMain.handle('agentic:save-draft', (_event, payload) => agenticDrafts.save(asObject(payload)));
-
-  ipcMain.handle('agentic:list-ssh-targets', async () => ({
-    ok: true,
-    targets: sshConnections.listTargets()
-  }));
-
-  ipcMain.handle('agentic:refresh-ssh-targets', async () => ({
-    ok: true,
-    targets: sshConnections.refreshTargets()
-  }));
-
-  ipcMain.handle('agentic:parse-ssh-quick-connect', async (_event, payload) => {
-    const p = asObject(payload);
-    const target = sshConnections.resolveTarget({
-      quickConnect: asString(p, 'value', '', 1000).trim() || asString(p, 'target', '', 1000).trim()
-    });
-    return { ok: true, target: targetPublicSshTarget(target) };
-  });
-
-  ipcMain.handle('agentic:save-ssh-profile', async (_event, payload) => ({
-    ok: true,
-    profile: sshConnections.saveProfile(asObject(payload))
-  }));
-
-  ipcMain.handle('agentic:delete-ssh-profile', async (_event, payload) => {
-    const p = asObject(payload);
-    return { ok: sshConnections.deleteProfile(asString(p, 'profileId', '', 200).trim()) };
-  });
-
-  ipcMain.handle('agentic:connect-ssh-target', async (_event, payload) => {
-    return await sshConnections.connect(asObject(payload));
-  });
-
-  ipcMain.handle('agentic:cancel-ssh-connection', async (_event, payload) => {
-    const p = asObject(payload);
-    return {
-      ok: await sshConnections.cancel(
-        asString(p, 'connectionAttemptId', '', 200).trim(),
-        asString(p, 'reason', 'user', 200).trim() || 'user'
-      )
-    };
-  });
-
-  ipcMain.handle('agentic:respond-ssh-auth-prompt', async (_event, payload) => ({
-    ok: sshConnections.respondAuth(asObject(payload))
-  }));
-
-  ipcMain.handle('agentic:trust-ssh-host', async (_event, payload) => ({
-    ok: sshConnections.trustHost(asObject(payload))
-  }));
-
-  ipcMain.handle('agentic:list-ssh-remote-directory', async (_event, payload) => {
-    return await sshConnections.listDirectory(asObject(payload));
-  });
-
-  ipcMain.handle('agentic:open-ssh-workspace', async (_event, payload) => {
-    const opened = await sshConnections.openWorkspace(asObject(payload));
-    return {
-      ok: true,
-      workspace: {
-        ...publicAgenticWorkspace(opened.workspace),
-        connectionState: opened.session.state
-      },
-      connection: opened.session
-    };
-  });
-
-  ipcMain.handle('agentic:reconnect-workspace', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    return { ok: true, connection: await sshConnections.reconnect(workspaceId) };
-  });
-
-  ipcMain.handle('agentic:disconnect-workspace', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    return { ok: await sshConnections.disconnect(workspaceId) };
-  });
-
-  ipcMain.handle('agentic:delete-ssh-workspace', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    return { ok: await sshConnections.removeWorkspace(workspaceId) };
-  });
-
-  ipcMain.handle('agentic:pin-ssh-workspace', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = pinSshWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim(), p.pinned === true);
-    return { ok: true, workspace: publicAgenticWorkspace(workspace) };
-  });
-
-  ipcMain.handle('agentic:get-workspace-connection-status', async (_event, payload) => {
-    const p = asObject(payload);
-    return { ok: true, connection: sshConnections.status(asString(p, 'workspaceId', '', 160).trim()) };
-  });
-
-  ipcMain.handle('agentic:get-ssh-connection-log', async (_event, payload) => {
-    const p = asObject(payload);
-    return {
-      ok: true,
-      entries: sshConnections.connectionLog(
-        asString(p, 'workspaceId', '', 200).trim() || asString(p, 'connectionAttemptId', '', 200).trim()
-      )
-    };
-  });
-
-  ipcMain.handle('agentic:save-workspace-policy', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace) throw new Error('workspace_unknown');
-    const policy = workspace.kind === 'ssh'
-      ? saveSshWorkspacePolicy(dataRoot, workspace.id, asObject(p.policy))
-      : saveWorkspacePolicy(workspace.root, asObject(p.policy));
-    touchAgenticWorkspace(dataRoot, workspaceId);
-    return {
-      ok: true,
-      workspace: publicAgenticWorkspace({
-        ...workspace,
-        policy
-      })
-    };
-  });
-
-  ipcMain.handle('agentic:git-status', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await getSshGitStatus({ dataRoot, workspace, backend });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    return await getGitStatus(targetPath);
-  });
-
-  ipcMain.handle('agentic:git-diff', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await getSshGitDiff({ dataRoot, workspace, backend, options: p });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(p);
-    return await getGitDiff(targetPath, p);
-  });
-
-  ipcMain.handle('agentic:git-worktrees', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await listSshGitWorktrees({ dataRoot, workspace, backend });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    return await listGitWorktrees(targetPath);
-  });
-
-  ipcMain.handle('agentic:git-action', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await runSshGitAction({ dataRoot, workspace, backend, options: p });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(p);
-    return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
-  });
-
-  ipcMain.handle('agentic:git-init', async (event, payload) => {
-    const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace) throw new Error('workspace_unknown');
-    const targetPath = workspace.kind === 'ssh' ? workspace.rootLabel : agenticWorkspaceRootFromPayload(p);
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const confirmation = win
-      ? await dialog.showMessageBox(win, {
-          type: 'warning',
-          buttons: ['취소', 'Git 저장소 초기화'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          title: 'Git 저장소 초기화',
-          message: '선택한 workspace에서 git init을 실행할까요?',
-          detail: targetPath
-        })
-      : await dialog.showMessageBox({
-          type: 'warning',
-          buttons: ['취소', 'Git 저장소 초기화'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          title: 'Git 저장소 초기화',
-          message: '선택한 workspace에서 git init을 실행할까요?',
-          detail: targetPath
-        });
-    if (confirmation.response !== 1) return { ok: false, canceled: true, initialized: false };
-    if (workspace.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await initSshGitRepository({ dataRoot, workspace, backend });
-    }
-    return await initGitRepository(targetPath, {
-      explicit: true,
-      confirmation: 'git init'
-    });
-  });
+  registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenticDrafts });
 
   ipcMain.handle('agentic:get-tool-config', async () => {
     const cfg = getAppliedConfig();
@@ -2316,60 +1748,16 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('attachment:save-chat-image', async (_event, payload) => {
-    return saveChatAttachment(dataRoot, asObject(payload));
-  });
+  registerAttachmentIpc({ ipcMain, dataRoot });
 
-  ipcMain.handle('attachment:read-chat-image-data-url', async (_event, payload) => {
-    return readChatAttachmentDataUrl(dataRoot, asObject(payload));
-  });
-
-  ipcMain.handle('config:get', async () => {
-    return buildConfigSnapshot(dataRoot, getAppliedConfig());
-  });
-
-  ipcMain.handle('config:save', async (_event, payload) => {
-    const p = asObject(payload);
-    const candidateConfig = normalizeRuntimeConfig(asObject(p.config));
-    const baseUrl = candidateConfig.upstream.baseUrl;
-    const address = upstreamAddressKey(baseUrl);
-    // Keep legacy invalid URLs loadable and editable until the user replaces or clears them.
-    if (baseUrl !== getAppliedConfig()?.upstream?.baseUrl && baseUrl !== '' && !address) {
-      throw new Error('invalid_config: upstream.baseUrl must be an HTTP(S) URL without credentials, query, or fragment');
-    }
-    if (shouldResetEmbeddingHostForConfigSave(getAppliedConfig(), candidateConfig)) {
-      resetEmbeddingHost('embedding_config_saved');
-    }
-    let token = '';
-    if (address && address !== upstreamAddressKey(getAppliedConfig().upstream?.baseUrl)) {
-      candidateConfig.upstream.profileId = upstreamAddressProfileId(address);
-      token = asString(asObject(p.upstreamConnection), 'token', '', 32768).trim();
-    }
-    const persistConfig = () => saveRuntimeConfig(dataRoot, candidateConfig);
-    const savedConfig = token
-      ? saveOpenWebUiTokenWithConfig(dataRoot, candidateConfig.upstream.profileId, token, persistConfig)
-      : persistConfig();
-    applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
-    void configureMcpAfterSave(savedConfig, configureMcpHost);
-    return buildConfigSnapshot(dataRoot, getAppliedConfig());
-  });
-
-  ipcMain.handle('upstream:token-meta', async (_event, payload) => {
-    const p = asObject(payload);
-    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
-    return buildTokenMeta(dataRoot, profileId);
-  });
-
-  ipcMain.handle('upstream:save-token', async (_event, payload) => {
-    const p = asObject(payload);
-    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
-    const token = asString(p, 'token', '', 32768);
-    if (!token) {
-      throw new Error('token_required');
-    }
-    saveOpenWebUiToken(dataRoot, profileId, token);
-    refreshRuntimeTokenState(runtimeState, dataRoot, profileId);
-    return { ok: true, ...buildTokenMeta(dataRoot, profileId) };
+  registerConnectionIpc({
+    ipcMain,
+    dataRoot,
+    runtimeState,
+    getAppliedConfig,
+    getUpstreamProfileId,
+    getUpstreamToken,
+    configureMcpHost
   });
 
   ipcMain.handle('provider:prepare-rag-chat', async (_event, payload) => {
@@ -2671,852 +2059,34 @@ function registerIpc({
     return { ok: true };
   });
 
-  ipcMain.handle('provider:list-models', async (_event, payload) => {
-    const p = asObject(payload);
-    const draft = p.draft === true;
-    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
-    const appliedBaseUrl = String(config?.upstream?.baseUrl || '').trim();
-    const baseUrl = asString(p, 'baseUrl', appliedBaseUrl, 8192).trim();
-    const explicitToken = asString(p, 'token', '', 32768).trim();
-    const explicitApiPaths = asObject(p.apiPaths);
-    const apiPaths = Object.keys(explicitApiPaths).length ? explicitApiPaths : config?.apiPaths;
-    const fallbackModels = draft ? [] : fallbackModelCatalog(config?.upstream?.model);
-    const address = upstreamAddressKey(baseUrl);
-
-    if (!baseUrl || (draft && !address)) {
-      return {
-        models: fallbackModels,
-        sourceUrl: '',
-        fallbackReason: 'missing',
-        error: ''
-      };
-    }
-
-    const matchesApplied = (address && address === upstreamAddressKey(appliedBaseUrl)) || (!draft && baseUrl === appliedBaseUrl);
-    let token = explicitToken;
-    if (!token && matchesApplied) {
-      token = profileId === getUpstreamProfileId() ? getUpstreamToken() : loadOpenWebUiToken(dataRoot, profileId);
-    } else if (!token && draft) {
-      token = loadOpenWebUiToken(dataRoot, upstreamAddressProfileId(address));
-    }
-    try {
-      const result = await fetchModelCatalog({
-        baseUrl,
-        token,
-        timeoutMs: draft ? 8000 : config.upstream.timeoutMs,
-        signal: draft ? AbortSignal.timeout(8000) : undefined,
-        apiPaths
-      });
-
-      return {
-        models: result.models.length ? result.models : fallbackModels,
-        sourceUrl: result.models.length ? result.sourceUrl : '',
-        fallbackReason: result.models.length ? '' : 'model_catalog_empty',
-        error: ''
-      };
-    } catch (err) {
-      return {
-        models: fallbackModels,
-        sourceUrl: '',
-        fallbackReason: 'model_catalog_fetch_failed',
-        authRequired: err?.status === 401 || err?.status === 403,
-        error: draft ? 'model_catalog_fetch_failed' : String(err?.message || err || 'model_catalog_fetch_failed')
-      };
-    }
-  });
-
-  ipcMain.handle('history:list', async (_event, payload) => {
-    const p = asObject(payload);
-    const threadId = asString(p, 'threadId', '', 256);
-    const limit = asPositiveInt(p, 'limit', 50, 5000);
-    return historyStore.listRecentMessages(threadId, limit);
-  });
-
-  ipcMain.handle('history:list-threads', async () => {
-    return historyStore.listThreads();
-  });
-
-  ipcMain.handle('history:set-active-thread', async (_event, payload) => {
-    const p = asObject(payload);
-    return {
-      threadId: historyStore.setActiveThread({
-        threadId: asString(p, 'threadId', 'default', 256),
-        model: asString(p, 'model', 'local-mvp-model', 256),
-        ragEnabled: hasPayloadKey(p, 'ragEnabled') ? Boolean(p.ragEnabled) : undefined,
-        kbId: asString(p, 'kbId', '', 128)
-      })
-    };
-  });
-
-  ipcMain.handle('history:meta', async () => {
-    return {
-      path: historyStore.getStorePath(),
-      mode: historyStore.getStoreMode(),
-      lastActiveThreadId: historyStore.getLastActiveThreadId()
-    };
-  });
+  registerHistoryIpc({ ipcMain, historyStore });
 
   function ensureWikiInitialized() {
     return { ok: true, initialized: true, lifecycle: 'app_startup' };
   }
 
-  ipcMain.handle('wiki:init', async () => {
-    return ensureWikiInitialized();
-  });
-
-  ipcMain.handle('wiki:stats', async () => {
-    ensureWikiInitialized();
-    const appliedConfig = getAppliedConfig();
-    const wikiSearchStatus = await getWikiSearchDiagnostics(dataRoot, appliedConfig).catch((err) => ({
-      ready: false,
-      reason: 'wiki_search_diagnostics_failed',
-      errors: [err?.message || String(err || '')]
-    }));
-    return {
-      ...wikiStats(dataRoot, appliedConfig),
-      wikiSearchStatus,
-      embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
-        ? getEmbeddingHostTelemetry(appliedConfig)
-        : null,
-      searchProjectionHost: typeof getWikiSearchProjectionHostStatus === 'function'
-        ? getWikiSearchProjectionHostStatus()
-        : null
-    };
-  });
-
-  ipcMain.handle('wiki:list-docs', async (_event, payload) => {
-    const p = asObject(payload);
-    const offsetKey = hasPayloadKey(p, 'offset') ? 'offset' : hasPayloadKey(p, 'pageOffset') ? 'pageOffset' : 'page_offset';
-    ensureWikiInitialized();
-    return listWikiDocs(dataRoot, {
-      layer: asString(p, 'layer', '', 64).trim(),
-      type: asString(p, 'type', '', 64).trim(),
-      status: asString(p, 'status', '', 64).trim(),
-      query: asString(p, 'query', '', 512).trim(),
-      searchScope: asString(p, 'searchScope', 'all', 64).trim() || 'all',
-      category: asString(p, 'category', '', 128).trim(),
-      tag: asString(p, 'tag', '', 128).trim(),
-      sourceFilter: asString(p, 'sourceFilter', '', 64).trim(),
-      sortMode: asString(p, 'sortMode', '', 64).trim(),
-      sortDirection: asString(p, 'sortDirection', '', 16).trim(),
-      parentPath: asString(p, 'parentPath', '', 1024).trim(),
-      paths: hasPayloadKey(p, 'paths') ? asStringArray(p, 'paths', 2000, 1024) : undefined,
-      limit: asPositiveInt(p, 'limit', 500, WIKI_LIST_DOCS_LIMIT_MAX),
-      offset: asNonNegativeInt(p, offsetKey, 0, WIKI_LIST_DOCS_LIMIT_MAX),
-      includeBody: asBoolean(p, 'includeBody', false)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:list-folders', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return listWikiFolders(dataRoot, {
-      layer: asString(p, 'layer', '', 64).trim()
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:list-tree-children', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return listWikiTreeChildren(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      parentPath: asString(p, 'parentPath', '', 1024).trim() || asString(p, 'path', '', 1024).trim(),
-      status: asString(p, 'status', 'active', 64).trim() || 'active',
-      pageLimit: asPositiveInt(p, 'pageLimit', 300, WIKI_LIST_DOCS_LIMIT_MAX),
-      pageOffset: asNonNegativeInt(p, hasPayloadKey(p, 'pageOffset') ? 'pageOffset' : 'page_offset', 0, WIKI_LIST_DOCS_LIMIT_MAX),
-      includeBody: asBoolean(p, 'includeBody', false)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:create-folder', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return createWikiFolder(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      path: asString(p, 'path', '', 1024).trim(),
-      name: asString(p, 'name', '', 256).trim()
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:rename-folder', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return renameWikiFolder(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      path: asString(p, 'path', '', 1024).trim(),
-      oldPath: asString(p, 'oldPath', '', 1024).trim(),
-      newPath: asString(p, 'newPath', '', 1024).trim(),
-      name: asString(p, 'name', '', 256).trim()
-    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:move-folder', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return moveWikiFolder(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      path: asString(p, 'path', '', 1024).trim(),
-      oldPath: asString(p, 'oldPath', '', 1024).trim(),
-      targetParentPath: asString(p, 'targetParentPath', '', 1024).trim() || asString(p, 'targetParent', '', 1024).trim(),
-      targetFolder: asString(p, 'targetFolder', '', 1024).trim(),
-      newPath: asString(p, 'newPath', '', 1024).trim(),
-      name: asString(p, 'name', '', 256).trim()
-    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:reorder-folders', async (_event, payload) => {
-    const p = asObject(payload);
-    if (!Array.isArray(p.paths) || p.paths.length > 2000) throw new Error('wiki_folder_order_invalid');
-    const paths = p.paths.map((value) => asString({ path: value }, 'path', '', 1024).trim());
-    ensureWikiInitialized();
-    return reorderWikiFolders(dataRoot, { paths }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:delete-folder', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return deleteWikiFolder(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      path: asString(p, 'path', '', 1024).trim()
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:get-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    return getWikiDoc(dataRoot, id, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:create-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    const input: any = {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      type: asString(p, 'type', 'concept', 64).trim() || 'concept',
-      path: asString(p, 'path', '', 1024).trim(),
-      category: asString(p, 'category', '', 128).trim(),
-      sortOrder: hasPayloadKey(p, 'sortOrder')
-        ? asNonNegativeInt(p, 'sortOrder', 0, 100000)
-        : asNonNegativeInt(p, 'sort_order', 0, 100000),
-      title: asString(p, 'title', '', 512).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || [],
-      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
-      sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
-      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim(),
-      managementMode: asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim() || 'hybrid',
-      editOrigin: asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim() || 'human',
-      changeSummary: asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim() || 'create'
-    };
-    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
-      input.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
-    }
-    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
-      input.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
-    }
-    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
-      input.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
-    }
-    return createWikiDoc(dataRoot, input, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:update-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    const patch: any = {};
-    if (hasPayloadKey(p, 'title')) patch.title = asString(p, 'title', '', 512).trim();
-    if (hasPayloadKey(p, 'summary')) patch.summary = asString(p, 'summary', '', 4096);
-    if (hasPayloadKey(p, 'bodyMarkdown') || hasPayloadKey(p, 'body_markdown')) {
-      patch.bodyMarkdown = hasPayloadKey(p, 'bodyMarkdown')
-        ? asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024)
-        : asString(p, 'body_markdown', '', 2 * 1024 * 1024);
-    }
-    if (hasPayloadKey(p, 'tags')) patch.tags = asStringArray(p, 'tags', 32, 128) || [];
-    if (hasPayloadKey(p, 'status')) patch.status = asString(p, 'status', '', 64).trim();
-    if (hasPayloadKey(p, 'sourcePath') || hasPayloadKey(p, 'source_path')) {
-      patch.sourcePath = asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'sourceRevision') || hasPayloadKey(p, 'source_revision')) {
-      patch.sourceRevision = asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000);
-    }
-    if (hasPayloadKey(p, 'sourceHash') || hasPayloadKey(p, 'source_hash')) {
-      patch.sourceHash = asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim();
-    }
-    if (hasPayloadKey(p, 'type')) patch.type = asString(p, 'type', '', 64).trim();
-    if (hasPayloadKey(p, 'category')) patch.category = asString(p, 'category', '', 128).trim();
-    if (hasPayloadKey(p, 'sortOrder')) {
-      patch.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
-    } else if (hasPayloadKey(p, 'sort_order')) {
-      patch.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
-    }
-    if (hasPayloadKey(p, 'managementMode') || hasPayloadKey(p, 'management_mode')) {
-      patch.managementMode = asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim();
-    }
-    if (hasPayloadKey(p, 'editOrigin') || hasPayloadKey(p, 'edit_origin')) {
-      patch.editOrigin = asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim();
-    }
-    if (hasPayloadKey(p, 'changeSummary') || hasPayloadKey(p, 'change_summary')) {
-      patch.changeSummary = asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'expectedRevision') || hasPayloadKey(p, 'expected_revision')) {
-      patch.expectedRevision = hasPayloadKey(p, 'expectedRevision')
-        ? asPositiveInt(p, 'expectedRevision', 0, 1000000)
-        : asPositiveInt(p, 'expected_revision', 0, 1000000);
-    }
-    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
-      patch.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
-    }
-    if (hasPayloadKey(p, 'expectedPath') || hasPayloadKey(p, 'expected_path')) {
-      patch.expectedPath = asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
-      patch.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
-    }
-    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
-      patch.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
-    }
-    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
-      patch.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
-    }
-    return updateWikiDoc(dataRoot, id, patch, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:move-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    const input: any = {
-      newPath: asString(p, 'newPath', '', 1024).trim(),
-      title: asString(p, 'title', '', 512).trim(),
-      type: asString(p, 'type', '', 64).trim(),
-      category: asString(p, 'category', '', 128).trim()
-    };
-    if (hasPayloadKey(p, 'sortOrder')) {
-      input.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
-    } else if (hasPayloadKey(p, 'sort_order')) {
-      input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
-    }
-    return moveWikiDoc(dataRoot, id, input, getAppliedConfig(),buildKnowledgeRuntime(getAppliedConfig(),getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:move-and-update-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    const input: any = {};
-    if (hasPayloadKey(p, 'newPath') || hasPayloadKey(p, 'new_path')) {
-      input.newPath = asString(p, 'newPath', '', 1024).trim() || asString(p, 'new_path', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'expectedPath') || hasPayloadKey(p, 'expected_path')) {
-      input.expectedPath = asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'expectedRevision') || hasPayloadKey(p, 'expected_revision')) {
-      input.expectedRevision = hasPayloadKey(p, 'expectedRevision')
-        ? asPositiveInt(p, 'expectedRevision', 0, 1000000)
-        : asPositiveInt(p, 'expected_revision', 0, 1000000);
-    }
-    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
-      input.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
-    }
-    if (hasPayloadKey(p, 'title')) input.title = asString(p, 'title', '', 512).trim();
-    if (hasPayloadKey(p, 'summary')) input.summary = asString(p, 'summary', '', 4096);
-    if (hasPayloadKey(p, 'bodyMarkdown') || hasPayloadKey(p, 'body_markdown')) {
-      input.bodyMarkdown = hasPayloadKey(p, 'bodyMarkdown')
-        ? asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024)
-        : asString(p, 'body_markdown', '', 2 * 1024 * 1024);
-    }
-    if (hasPayloadKey(p, 'tags')) input.tags = asStringArray(p, 'tags', 32, 128) || [];
-    if (hasPayloadKey(p, 'status')) input.status = asString(p, 'status', '', 64).trim();
-    if (hasPayloadKey(p, 'type')) input.type = asString(p, 'type', '', 64).trim();
-    if (hasPayloadKey(p, 'category')) input.category = asString(p, 'category', '', 128).trim();
-    if (hasPayloadKey(p, 'sortOrder')) {
-      input.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
-    } else if (hasPayloadKey(p, 'sort_order')) {
-      input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
-    }
-    if (hasPayloadKey(p, 'managementMode') || hasPayloadKey(p, 'management_mode')) {
-      input.managementMode = asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim();
-    }
-    if (hasPayloadKey(p, 'editOrigin') || hasPayloadKey(p, 'edit_origin')) {
-      input.editOrigin = asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim();
-    }
-    if (hasPayloadKey(p, 'changeSummary') || hasPayloadKey(p, 'change_summary')) {
-      input.changeSummary = asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim();
-    }
-    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
-      input.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
-    }
-    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
-      input.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
-    }
-    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
-      input.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
-    }
-    return moveAndUpdateWikiDoc(dataRoot, id, input, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:bulk-move-docs', async (_event, payload) => {
-    const p = asObject(payload);
-    const paths = asStringArray(p, 'paths', 500, 1024) || [];
-    ensureWikiInitialized();
-    return moveWikiDocs(dataRoot, {
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      paths,
-      targetFolder: asString(p, 'targetFolder', '', 1024).trim() || asString(p, 'target_folder', '', 1024).trim()
-    }, getAppliedConfig(), buildKnowledgeRuntime(getAppliedConfig(), getUpstreamToken()));
-  });
-
-  ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {
-    const p = asObject(payload);
-    if (!Array.isArray(p.items) || p.items.length > 2000) throw new Error('wiki_doc_order_invalid');
-    const rawItems = p.items;
-    ensureWikiInitialized();
-    const items = rawItems
-      .map((item) => {
-        const row = asObject(item);
-        const out: any = {
-          id: asString(row, 'id', '', 1024).trim(),
-          path: asString(row, 'path', '', 1024).trim()
-        };
-        if (hasPayloadKey(row, 'category')) out.category = asString(row, 'category', '', 128).trim();
-        if (hasPayloadKey(row, 'sortOrder')) {
-          out.sortOrder = asNonNegativeInt(row, 'sortOrder', 0, 100000);
-        } else if (hasPayloadKey(row, 'sort_order')) {
-          out.sort_order = asNonNegativeInt(row, 'sort_order', 0, 100000);
-        }
-        return out;
-      })
-      .filter((item) => item.id || item.path);
-    return reorderWikiDocs(dataRoot, { items }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:delete-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
-    if (!id) throw new Error('wiki_doc_id_required');
-    ensureWikiInitialized();
-    return deleteWikiDoc(dataRoot, id, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:bulk-delete-docs', async (_event, payload) => {
-    const p = asObject(payload);
-    const paths = asStringArray(p, 'paths', 500, 1024) || asStringArray(p, 'items', 500, 1024) || [];
-    if (!paths.length) throw new Error('wiki_bulk_delete_paths_required');
-    ensureWikiInitialized();
-    return deleteWikiDocs(dataRoot, { paths }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:draft-edit-with-llm', async (event, payload) => {
-    const p = asObject(payload);
-    const docPath = asString(p, 'path', '', 1024).trim() || asString(p, 'id', '', 1024).trim();
-    const instruction = asString(p, 'instruction', '', 16000).trim();
-    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
-    if (!docPath) throw new Error('wiki_doc_id_required');
-    if (!instruction) throw new Error('wiki_edit_instruction_required');
-    ensureWikiInitialized();
-    const upstreamConfig = {
-      ...buildRagWorkerUpstreamConfig(),
-      onDelta: streamRequestId
-        ? (delta) => {
-            event.sender.send('wiki:materialize-stream', {
-              streamRequestId,
-              path: docPath,
-              operation: 'wiki_edit',
-              ...asObject(delta)
-            });
-          }
-        : undefined
-    };
-    try {
-      const out = await draftWikiEditWithLlm(dataRoot, {
-        ...p,
-        path: docPath,
-        instruction
-      }, getAppliedConfig(), upstreamConfig);
-      if (streamRequestId) {
-        event.sender.send('wiki:materialize-stream', {
-          streamRequestId,
-          path: docPath,
-          operation: 'wiki_edit',
-          done: true
-        });
-      }
-      return out;
-    } catch (err) {
-      if (streamRequestId) {
-        event.sender.send('wiki:materialize-stream', {
-          streamRequestId,
-          path: docPath,
-          operation: 'wiki_edit',
-          error: String(err?.message || err || 'wiki_edit_failed'),
-          done: true
-        });
-      }
-      throw err;
-    }
-  });
-
-  ipcMain.handle('wiki:create-change-set', async (_event, payload) => {
-    const p = asObject(payload);
-    const documents = asObjectArray(p, 'documents', 100, 4 * 1024 * 1024) || [];
-    if (!documents.length) throw new Error('wiki_change_set_documents_required');
-    const coverageJson = JSON.stringify(asObject(p.coverage));
-    if (coverageJson.length > 2 * 1024 * 1024) throw new Error('invalid_payload:coverage_too_large');
-    const coverage = JSON.parse(coverageJson);
-    ensureWikiInitialized();
-    return createWikiChangeSet(dataRoot, {
-      title: asString(p, 'title', '', 512).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      sourceRawDocId: asString(p, 'sourceRawDocId', '', 256).trim() || asString(p, 'source_raw_doc_id', '', 256).trim(),
-      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
-      sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
-      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim(),
-      provider: asString(p, 'provider', 'manual', 64).trim() || 'manual',
-      model: asString(p, 'model', '', 256).trim(),
-      instruction: asString(p, 'instruction', '', 4096),
-      coverage,
-      documents
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:list-change-sets', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return listWikiChangeSets(dataRoot, {
-      status: asString(p, 'status', '', 64).trim(),
-      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
-      targetPath: asString(p, 'targetPath', '', 1024).trim() || asString(p, 'target_path', '', 1024).trim(),
-      limit: asPositiveInt(p, 'limit', 50, 500)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:get-change-set', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'changeSetId', '', 256).trim()
-      || asString(p, 'change_set_id', '', 256).trim()
-      || asString(p, 'id', '', 256).trim();
-    if (!id) throw new Error('wiki_change_set_id_required');
-    ensureWikiInitialized();
-    return getWikiChangeSet(dataRoot, id, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:apply-change-set', async (_event, payload) => {
-    const p = asObject(payload);
-    const changeSetId = asString(p, 'changeSetId', '', 256).trim()
-      || asString(p, 'change_set_id', '', 256).trim()
-      || asString(p, 'id', '', 256).trim();
-    if (!changeSetId) throw new Error('wiki_change_set_id_required');
-    const documentInput = asObject(p.document);
-    const document = Object.keys(documentInput).length ? {
-      itemId: asString(documentInput, 'itemId', '', 256).trim(),
-      title: asString(documentInput, 'title', '', 512).trim(),
-      summary: asString(documentInput, 'summary', '', 4096),
-      tags: asStringArray(documentInput, 'tags', 32, 128) || [],
-      bodyMarkdown: asString(documentInput, 'bodyMarkdown', '', 2 * 1024 * 1024)
-    } : undefined;
-    ensureWikiInitialized();
-    return wikiApplyChangeSet(dataRoot, {
-      changeSetId,
-      includedItemIds: asStringArray(p, 'includedItemIds', 500, 256)
-        || asStringArray(p, 'included_item_ids', 500, 256),
-      document,
-      reviewNote: asString(p, 'reviewNote', '', 4096) || asString(p, 'review_note', '', 4096),
-      editOrigin: 'human_review'
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:reject-change-set', async (_event, payload) => {
-    const p = asObject(payload);
-    const changeSetId = asString(p, 'changeSetId', '', 256).trim()
-      || asString(p, 'change_set_id', '', 256).trim()
-      || asString(p, 'id', '', 256).trim();
-    if (!changeSetId) throw new Error('wiki_change_set_id_required');
-    ensureWikiInitialized();
-    return rejectWikiChangeSet(dataRoot, {
-      changeSetId,
-      reason: asString(p, 'reason', '', 4096)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:run-lint', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return runWikiLint(dataRoot, {
-      persist: asBoolean(p, 'persist', true),
-      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
-      paths: asStringArray(p, 'paths', 1000, 1024)
-    }, getAppliedConfig());
+  registerWikiDocumentIpc({
+    ipcMain,
+    dataRoot,
+    getAppliedConfig,
+    ensureWikiInitialized,
+    buildRagWorkerUpstreamConfig,
+    getKnowledgeRuntime,
+    wikiApplyChangeSet,
+    knowledgeImports
   });
 
   registerKnowledgeRagIpc({ ipcMain, dataRoot, getAppliedConfig, ensureWikiInitialized, createMcpClient });
 
-  ipcMain.handle('wiki:search', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return searchWikiDocs(dataRoot, {
-      query: asString(p, 'query', '', 512).trim(),
-      limit: asPositiveInt(p, 'limit', 20, 100),
-      includeRaw: p.includeRaw === true || p.include_raw === true,
-      rawOnly: p.rawOnly === true || p.raw_only === true,
-      includeSystem: p.includeSystem === true || p.include_system === true,
-      layer: asString(p, 'layer', '', 64).trim(),
-      types: asStringArray(p, 'types', 32, 128),
-      tagsAny: asStringArray(p, 'tagsAny', 32, 128) || asStringArray(p, 'tags_any', 32, 128),
-      tagsAll: asStringArray(p, 'tagsAll', 32, 128) || asStringArray(p, 'tags_all', 32, 128),
-      ann: p.ann !== false && p.semantic !== false,
-      graph: p.graph !== false,
-      debug: p.debug === true
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:related', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return relatedWikiDocs(dataRoot, {
-      id: asString(p, 'id', '', 1024).trim(),
-      path: asString(p, 'path', '', 1024).trim(),
-      query: asString(p, 'query', '', 512).trim(),
-      limit: asPositiveInt(p, 'limit', 20, 100)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:query', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return queryWiki(dataRoot, {
-      question: asString(p, 'question', '', 4096).trim() || asString(p, 'query', '', 4096).trim(),
-      limit: asPositiveInt(p, 'limit', 8, 50),
-      saveMode: asString(p, 'saveMode', '', 64).trim() || asString(p, 'save_mode', '', 64).trim()
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:export-markdown', async (_event, payload) => {
-    const p = asObject(payload);
-    const targetDir = asString(p, 'targetDir', '', 4096).trim() || asString(p, 'target_dir', '', 4096).trim();
-    if (!targetDir) throw new Error('target_dir_required');
-    ensureWikiInitialized();
-    return exportMarkdown(dataRoot, { targetDir }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:export-kb-zip', async (_event, payload) => {
-    const p = asObject(payload);
-    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
-    if (!zipPath) throw new Error('zip_path_required');
-    ensureWikiInitialized();
-    return knowledgeImports.exportKbZip({zipPath});
-  });
-
-  ipcMain.handle('wiki:prewarm-embedding', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    if (typeof prewarmEmbeddingHost !== 'function') {
-      return { ok: false, skipped: true, reason: 'embedding_host_prewarm_unavailable', warmed: false };
-    }
-    return prewarmEmbeddingHost(wikiSearchProjectionConfig(), {
-      force: p.force === true,
-      timeoutMs: asPositiveInt(p, 'timeoutMs', 60000, 10 * 60 * 1000)
-    });
-  });
-
-  const retryWikiSearchSyncHandler = async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
-      ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 1, 256)
-      : 0;
-    return searchProjectionWorkerCoordinator.run((appliedConfig) => runWikiSearchProjectionOnce({
-      mode: 'retry',
-      dataRoot,
-      wikiConfig: wikiSearchProjectionConfig(appliedConfig),
-      limit: asPositiveInt(p, 'limit', 1000, 1000),
-      ...(batchSize ? { batchSize } : {}),
-      preferDocId: asString(p, 'preferDocId', '', 128).trim() || asString(p, 'docId', '', 128).trim(),
-      progressTotal: asPositiveInt(p, 'limit', 1000, 1000)
-    }));
-  };
-  ipcMain.handle('wiki:retry-search-sync', retryWikiSearchSyncHandler);
-
-  const rebuildWikiSearchIndexHandler = async (_event, payload) => {
-    ensureWikiInitialized();
-    const p = asObject(payload);
-    const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
-      ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
-      : 0;
-    return searchProjectionWorkerCoordinator.run((appliedConfig) => runWikiSearchProjectionOnce({
-      mode: 'rebuild',
-      dataRoot,
-      wikiConfig: wikiSearchProjectionConfig(appliedConfig),
-      ...(batchSize ? { batchSize } : {}),
-      executionMode: String(p.executionMode || p.execution_mode || '').toLowerCase() === 'throughput'
-        ? 'throughput'
-        : 'balanced',
-      forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true,
-      progressIntervalMs: 500
-    }));
-  };
-  ipcMain.handle('wiki:rebuild-search-index', rebuildWikiSearchIndexHandler);
-
-  const startWikiSearchDrainHandler = async () => {
-    ensureWikiInitialized();
-    const coordination = await searchProjectionWorkerCoordinator.begin();
-    try {
-      const stats = wikiStats(dataRoot, coordination.appliedConfig);
-      const queueTotal = Math.max(0, Math.floor(Number(stats?.searchPending || 0)));
-      if (queueTotal <= 0) {
-        coordination.finalize();
-        return { ok: true, skipped: true, reason: 'queue_empty', job_id: '' };
-      }
-      const batchSize = wikiSearchProjectionBatchSize(coordination.appliedConfig);
-      return startManagedWorkerJob({
-        kind: 'wiki_search_drain',
-        payload: {
-          kind: 'wiki_search_drain',
-          limit: queueTotal,
-          batchSize
-        },
-        initialStatus: 'running',
-        initialExtras: {
-          phase: 'queued',
-          progress: { current: 0, total: queueTotal, unit: 'docs', batchSize },
-          stats: { processed: 0, failed: 0, skipped: 0, remaining: queueTotal }
-        },
-        startWorker: startWikiSearchProjectionProcess,
-        workerData: (jobId) => ({
-          mode: 'drain',
-          dataRoot,
-          wikiConfig: wikiSearchProjectionConfig(coordination.appliedConfig),
-          jobId,
-          limit: queueTotal,
-          batchSize,
-          progressTotal: queueTotal,
-          progressIntervalMs: 500
-        }),
-        onStatus: applyDetailedWorkerStatus,
-        completedExtras: (result) => ({
-          phase: 'completed',
-          progress: result?.progress || null,
-          stats: {
-            processed: Number(result?.processed || 0),
-            failed: Number(result?.failed || 0),
-            skipped: Number(result?.skipped || 0),
-            remaining: Number(result?.remaining || 0)
-          }
-        }),
-        canceledExtras: () => ({
-          phase: 'canceled'
-        }),
-        failedExtras: (_result, msg) => ({
-          phase: 'failed',
-          meta: {
-            error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
-          }
-        }),
-        onFinalize: coordination.finalize,
-        errorCode: 'wiki_search_drain_failed',
-        workerErrorFallback: 'wiki_search_drain_worker_error',
-        exitFallback: 'wiki_search_drain_worker_exited_without_result'
-      });
-    } catch (err) {
-      coordination.finalize();
-      throw err;
-    }
-  };
-  ipcMain.handle('job:start-wiki-search-drain', startWikiSearchDrainHandler);
-
-  const startWikiSearchRebuildHandler = async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
-      ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
-      : 0;
-    const jobPayload: any = {
-      kind: 'wiki_search_rebuild',
-      batchSize: batchSize || undefined,
-      executionMode: String(p.executionMode || p.execution_mode || '').toLowerCase() === 'throughput'
-        ? 'throughput'
-        : 'balanced',
-      forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true
-    };
-    const coordination = await searchProjectionWorkerCoordinator.begin();
-    try {
-      return startManagedWorkerJob({
-        kind: 'wiki_search_rebuild',
-        payload: jobPayload,
-        initialStatus: 'running',
-        initialExtras: {
-          phase: 'queued',
-          progress: { current: 0, total: 0, unit: 'docs' },
-          stats: { processed: 0, failed: 0, skipped: 0, remaining: 0 }
-        },
-        startWorker: startWikiSearchProjectionProcess,
-        workerData: (jobId) => ({
-          mode: 'rebuild',
-          dataRoot,
-          wikiConfig: wikiSearchProjectionConfig(coordination.appliedConfig),
-          jobId,
-          ...(batchSize ? { batchSize } : {}),
-          executionMode: jobPayload.executionMode,
-          forceFullRebuild: jobPayload.forceFullRebuild,
-          progressIntervalMs: 500
-        }),
-        onStatus: applyDetailedWorkerStatus,
-        completedExtras: (result) => ({
-          phase: 'completed',
-          progress: result?.progress || null,
-          stats: {
-            processed: Number(result?.processed || 0),
-            failed: Number(result?.failed || 0),
-            skipped: Number(result?.skipped || 0),
-            remaining: Number(result?.remaining || 0)
-          }
-        }),
-        canceledExtras: () => ({
-          phase: 'canceled'
-        }),
-        failedExtras: (_result, msg) => ({
-          phase: 'failed',
-          meta: {
-            error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
-          }
-        }),
-        onFinalize: coordination.finalize,
-        errorCode: 'wiki_search_rebuild_failed',
-        workerErrorFallback: 'wiki_search_rebuild_worker_error',
-        exitFallback: 'wiki_search_rebuild_worker_exited_without_result'
-      });
-    } catch (err) {
-      coordination.finalize();
-      throw err;
-    }
-  };
-  ipcMain.handle('job:start-wiki-search-rebuild', startWikiSearchRebuildHandler);
-
-  ipcMain.handle('job:start-wiki-search-optimize', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return startManagedInlineJob({
-      kind: 'wiki_search_optimize',
-      payload: { cleanup: p.cleanup !== false },
-      initialExtras: { phase: 'optimizing' },
-      run: () => optimizeWikiSearchIndex(dataRoot, getAppliedConfig(), { cleanup: p.cleanup !== false }),
-      completedExtras: (result) => ({
-        phase: 'completed',
-        stats: {
-          generation: Number(result?.generation || 0),
-          dropped: Number(result?.cleanup?.dropped?.length || 0)
-        }
-      }),
-      canceledExtras: { phase: 'canceled' },
-      failedExtras: { phase: 'failed' },
-      errorCode: 'wiki_search_optimize_failed'
-    });
+  registerSearchJobIpc({
+    ipcMain,
+    dataRoot,
+    getAppliedConfig,
+    ensureWikiInitialized,
+    searchProjectionWorkerCoordinator,
+    startManagedWorkerJob,
+    startManagedInlineJob,
+    applyDetailedWorkerStatus
   });
 
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {

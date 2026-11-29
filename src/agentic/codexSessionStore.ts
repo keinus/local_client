@@ -175,5 +175,33 @@ async function stageWorkspaceCodexSession(files, paths) {
   };
 }
 
-module.exports = { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession,
+function createCodexRunSession({ file, workspaceSession, run, firstTurn, hasKbTool, previousUserInput, runId, emit }) {
+  let pendingUserInput = previousUserInput;
+  let state;
+  let submittingReply = false;
+  function persist() {
+    firstTurn.persist();
+    state = { threadId: run.threadId, turnId: run.turnId, firstTurnState: firstTurn.state,
+      kbRegistrationTool: hasKbTool, pendingUserInput };
+    if (!workspaceSession) saveCodexSession(file, state);
+  }
+  return {
+    get state() { return state; },
+    persist,
+    submitReply() { submittingReply = Boolean(pendingUserInput); },
+    acceptReply() {
+      if (!submittingReply) return;
+      submittingReply = false;
+      if (pendingUserInput?.runId) emit({ type: 'codex_user_input_answered', output: { runId: pendingUserInput.runId } });
+      pendingUserInput = null;
+    },
+    requestReply(kind) {
+      pendingUserInput = { kind, runId };
+      persist();
+      emit({ type: 'codex_user_input', output: { kind } });
+    }
+  };
+}
+
+module.exports = { createCodexRunSession, codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession,
   readCodexFirstTurn, saveCodexFirstTurn: writeSessionJson, openWorkspaceCodexFirstTurn };

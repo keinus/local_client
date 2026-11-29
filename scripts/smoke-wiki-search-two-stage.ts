@@ -11,6 +11,7 @@ const {
   wikiStats
 } = require('../src/wikiStore');
 const { getAppDb, closeAllAppDbs } = require('../src/sqliteDb');
+const { readSearchIndexQueueBatch } = require('../src/wiki/searchQueue');
 const {
   getWikiSearchDiagnostics,
   readWikiEmbeddingCache,
@@ -170,6 +171,20 @@ async function main() {
     const afterLexical = wikiStats(dataRoot, config);
     assert(Number(afterLexical.searchSearchable || 0) >= docs.length, `searchable count missing: ${JSON.stringify(afterLexical)}`);
     assert(Number(afterLexical.searchVectorPending || 0) >= docs.length, `vector pending count missing: ${JSON.stringify(afterLexical)}`);
+
+    const queueDb = getAppDb(dataRoot, config);
+    const docsByPath = docs.slice().sort((left, right) => left.path < right.path ? -1 : 1);
+    const replaceQueueId = queueDb.prepare('UPDATE search_index_sync_queue SET id = ? WHERE doc_id = ?');
+    queueDb.transaction(() => {
+      docsByPath.forEach((doc, index) => replaceQueueId.run(`fixture-${String(docsByPath.length - index).padStart(3, '0')}`, doc.id));
+    })();
+    const queued = readSearchIndexQueueBatch(queueDb, 100);
+    const batchPaths = queued.map((row) => row.queue.target_path);
+    assert(JSON.stringify(batchPaths) === JSON.stringify(docsByPath.map((doc) => doc.path)),
+      `equal-time vector tasks must follow document paths regardless of the generated queue IDs: ${JSON.stringify(batchPaths)}`);
+    const preferred = docsByPath.at(-1);
+    assert(readSearchIndexQueueBatch(queueDb, 1, preferred.id)[0]?.queue.doc_id === preferred.id,
+      'rebuild batch order must preserve explicit document priority');
 
     const vectorDrainProgress = [];
     const vectorDrain = await retrySearchIndexQueue(dataRoot, {

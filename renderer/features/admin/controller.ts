@@ -277,13 +277,12 @@ function createAdminController({
     }
   }
 
-  async function setAdminAgenticMcpEnabled(enabled) {
-    if (typeof getAppApi()?.setAgenticMcpEnabled !== 'function') return;
+  async function applyAdminMcpToggle(update, fallbackError) {
     state.adminAgenticMcpBusy = true;
     state.adminAgenticMcpError = '';
     renderAdminMcpUi();
     try {
-      const out = await getAppApi().setAgenticMcpEnabled({ enabled: enabled === true });
+      const out = await update();
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
@@ -293,11 +292,19 @@ function createAdminController({
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_toggle_failed');
+      state.adminAgenticMcpError = err?.message || String(err || fallbackError);
     } finally {
       state.adminAgenticMcpBusy = false;
       renderAdminMcpUi();
     }
+  }
+
+  async function setAdminAgenticMcpEnabled(enabled) {
+    if (typeof getAppApi()?.setAgenticMcpEnabled !== 'function') return;
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpEnabled({ enabled: enabled === true }),
+      'agentic_mcp_toggle_failed'
+    );
   }
 
   async function setAdminAgenticMcpServerEnabled(serverId, enabled) {
@@ -305,25 +312,10 @@ function createAdminController({
     const id = String(serverId || '').trim();
     if (!id) return;
     state.adminAgenticMcpSelectedServerId = id;
-    state.adminAgenticMcpBusy = true;
-    state.adminAgenticMcpError = '';
-    renderAdminMcpUi();
-    try {
-      const out = await getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true });
-      if (out?.configSnapshot) {
-        state.configSnapshot = out.configSnapshot;
-        state.adminAgenticMcpJsonDraft = '';
-        state.adminMcpJsonDirty = false;
-        configForm.syncMcpConfig();
-      }
-      state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
-      await refreshAdminAgenticMcp({ force: true });
-    } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_toggle_failed');
-    } finally {
-      state.adminAgenticMcpBusy = false;
-      renderAdminMcpUi();
-    }
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true }),
+      'agentic_mcp_server_toggle_failed'
+    );
   }
 
   async function setAdminAgenticMcpServerRagSearchEnabled(serverId, enabled) {
@@ -331,25 +323,10 @@ function createAdminController({
     const id = String(serverId || '').trim();
     if (!id) return;
     state.adminAgenticMcpSelectedServerId = id;
-    state.adminAgenticMcpBusy = true;
-    state.adminAgenticMcpError = '';
-    renderAdminMcpUi();
-    try {
-      const out = await getAppApi().setAgenticMcpServerRagSearchEnabled({ serverId: id, enabled: enabled === true });
-      if (out?.configSnapshot) {
-        state.configSnapshot = out.configSnapshot;
-        state.adminAgenticMcpJsonDraft = '';
-        state.adminMcpJsonDirty = false;
-        configForm.syncMcpConfig();
-      }
-      state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
-      await refreshAdminAgenticMcp({ force: true });
-    } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_rag_search_toggle_failed');
-    } finally {
-      state.adminAgenticMcpBusy = false;
-      renderAdminMcpUi();
-    }
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpServerRagSearchEnabled({ serverId: id, enabled: enabled === true }),
+      'agentic_mcp_server_rag_search_toggle_failed'
+    );
   }
 
   async function removeAdminAgenticMcpServer(serverId) {

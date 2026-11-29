@@ -3,6 +3,14 @@ function normalizeRagCitationId(value) {
   return match ? `D${Number(match[1])}` : '';
 }
 
+function isRagCitationSeparatorText(value) {
+  const stripped = String(value || '')
+    .replace(/\band\b/gi, '')
+    .replace(/및|그리고|와|과/g, '')
+    .replace(/[\s,;:/\\|&+·ㆍ、，.。-]+/g, '');
+  return stripped.length === 0;
+}
+
 function usedRagCitationIds(markdown) {
   const out = new Set();
   const groups = String(markdown || '').matchAll(/\[([^\[\]\n]{1,160})\]|【([^【】\n]{1,160})】/g);
@@ -10,12 +18,7 @@ function usedRagCitationIds(markdown) {
     const inner = String(group[1] || group[2] || '');
     const tokens = [...inner.matchAll(/\bD\d{1,4}\b/gi)];
     if (!tokens.length) continue;
-    const separatorText = inner
-      .replace(/\bD\d{1,4}\b/gi, '')
-      .replace(/\band\b/gi, '')
-      .replace(/및|그리고|와|과/g, '')
-      .replace(/[\s,;:/\\|&+·ㆍ、，.。-]+/g, '');
-    if (separatorText) continue;
+    if (!isRagCitationSeparatorText(inner.replace(/\bD\d{1,4}\b/gi, ''))) continue;
     tokens.forEach((token) => {
       const citationId = normalizeRagCitationId(token[0]);
       if (citationId) out.add(citationId);
@@ -94,6 +97,7 @@ function buildMarkdownCitationMap(markdown) {
 
 module.exports = {
   normalizeRagCitationId,
+  isRagCitationSeparatorText,
   usedRagCitationIds,
   wikiPathFromCitation,
   buildRagCitationMap,

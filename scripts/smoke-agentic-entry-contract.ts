@@ -30,7 +30,7 @@ function main() {
   ]);
   const agenticView = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const preload = read('preload.ts');
-  const ipc = read('src/ipc.ts');
+  const ipc = [read('src/ipc.ts'), read('src/ipc/registerAgenticWorkspaceIpc.ts')].join('\n');
   const startHandlerStart = ipc.indexOf('async function startAgenticRun(');
   const startHandlerEnd = ipc.indexOf("ipcMain.handle('agentic:follow-ups'", startHandlerStart);
   const startHandlerSource = ipc.slice(startHandlerStart, startHandlerEnd);
@@ -75,7 +75,7 @@ function main() {
     assert(preload.includes(api), `preload should expose ${api}`);
   }
   assert(/onAgenticRunEvent:\s*\(listener\)/.test(preload), 'preload should expose the dedicated Agentic run event subscription');
-  assert(/ipcRenderer\.on\('agentic:run-event'/.test(preload), 'preload should subscribe to the dedicated Agentic run event channel');
+  assert(/subscribe\('agentic:run-event', listener\)/.test(preload), 'preload should subscribe to the dedicated Agentic run event channel');
 
   for (const channel of ['agentic:select-workspace', 'agentic:list-workspaces', 'agentic:start-run', 'agentic:answer-user-input', 'agentic:follow-ups', 'agentic:cancel-run']) {
     assert(ipc.includes(channel), `ipc should handle ${channel}`);

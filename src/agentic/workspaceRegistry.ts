@@ -4,12 +4,14 @@ const crypto = require('node:crypto');
 const { ensureAgenticHome, resolveAgenticHome } = require('./privateHome');
 const {
   workspaceAgenticDir,
+  ensureWorkspaceAgenticGitignore,
   ensureWorkspacePolicy,
   loadWorkspacePolicy,
   normalizeWorkspacePolicy,
   workspacePolicyPath,
   workspacePolicyHash
 } = require('./workspacePolicy');
+const { readWorkspaceJson, writeWorkspaceJson } = require('./workspaceJson');
 const { upsertAgenticWorkspaceInSessionDb } = require('./sessionDb');
 const {
   listSshWorkspaces,
@@ -47,21 +49,6 @@ function isValidWorkspaceId(id) {
   return /^ws_[a-f0-9]{12,64}$/i.test(String(id || '').trim());
 }
 
-function readJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function writeJson(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
 function normalizeRegistryState(raw) {
   const parsed = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -72,30 +59,23 @@ function normalizeRegistryState(raw) {
 
 function readRegistry(dataRoot) {
   ensureAgenticHome(dataRoot);
-  return normalizeRegistryState(readJson(registryPath(dataRoot)));
+  return normalizeRegistryState(readWorkspaceJson(registryPath(dataRoot)));
 }
 
 function writeRegistry(dataRoot, state) {
   ensureAgenticHome(dataRoot);
-  writeJson(registryPath(dataRoot), normalizeRegistryState(state));
+  writeWorkspaceJson(registryPath(dataRoot), normalizeRegistryState(state));
 }
 
 function workspaceIdentityPath(workspaceRoot) {
   return path.join(workspaceAgenticDir(workspaceRoot), 'workspace.json');
 }
 
-function ensureWorkspaceGitignore(workspaceRoot) {
-  const filePath = path.join(workspaceAgenticDir(workspaceRoot), '.gitignore');
-  if (fs.existsSync(filePath)) return;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, ['*', '!workspace.json', '!policy.json', '!.gitignore', ''].join('\n'), 'utf8');
-}
-
 function ensureWorkspaceIdentity(workspaceRoot) {
   const root = normalizeWorkspaceRoot(workspaceRoot);
   const filePath = workspaceIdentityPath(root);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const existing = readJson(filePath);
+  const existing = readWorkspaceJson(filePath);
   const now = new Date().toISOString();
   const id = isValidWorkspaceId(existing?.id) ? String(existing.id).trim() : createWorkspaceId(root);
   const identity = {
@@ -105,8 +85,8 @@ function ensureWorkspaceIdentity(workspaceRoot) {
     createdAt: String(existing?.createdAt || existing?.created_at || now),
     updatedAt: now
   };
-  writeJson(filePath, identity);
-  ensureWorkspaceGitignore(root);
+  writeWorkspaceJson(filePath, identity);
+  ensureWorkspaceAgenticGitignore(root);
   return identity;
 }
 
@@ -162,7 +142,7 @@ function ensureAgenticWorkspace(dataRoot, workspaceRoot) {
       createdAt: now,
       updatedAt: now
     };
-    writeJson(workspaceIdentityPath(root), identity);
+    writeWorkspaceJson(workspaceIdentityPath(root), identity);
   }
   const previous = state.workspaces
     .map(normalizeWorkspaceRecord)
@@ -219,7 +199,7 @@ function refreshWorkspaceMemoryContext(dataRoot, context) {
     || (workspace.kind || 'local') !== (context.kind || 'local')) throw new Error('workspace_changed');
   // Registry lookups fall back to defaults for display. An unattended write needs the actual policy.
   const policyFile = workspace.kind === 'ssh' ? sshWorkspacePolicyPath(dataRoot, workspace.id) : workspacePolicyPath(workspace.root);
-  const raw = readJson(policyFile);
+  const raw = readWorkspaceJson(policyFile);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('workspace_policy_unavailable');
   const policy = normalizeWorkspacePolicy(raw);
   return { ...context, policy, policyHash: workspacePolicyHash(policy), requireWorkspacePolicyFile: true };

@@ -543,7 +543,7 @@ function createKnowledgeImport(dependencies: any = {}) {
       state.wikiSelectedPath = firstImported;
     }
     await refreshKnowledgeAfterImport();
-    renderKnowledgeSummaryAfterImport();
+    callbacks.renderView();
     renderKnowledgeSidebarAfterImport();
   }
 

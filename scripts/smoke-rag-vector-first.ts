@@ -27,8 +27,25 @@ async function main() {
   assert.equal(selectWikiCandidatesVectorFirst(largeGap, { limit: 3 }).hits[0].id, 'semantic', 'lexical support cannot cross the maximum distance allowance');
   const rawScore = near.map(row => ({ ...row, search_raw_scores: { bm25: row.id === 'distant' ? 1e9 : 0 } }));
   assert.deepEqual(selectWikiCandidatesVectorFirst(rawScore, { limit: 3 }).hits.map(row => row.id), tied.hits.map(row => row.id), 'raw lexical scores must not dominate semantic scores');
-  const corroborated = near.map((row, index) => index === 0 ? { ...row, search_rank_details: { ann: 1, bm25: 8 } } : row);
-  assert.deepEqual(selectWikiCandidatesVectorFirst(corroborated, { limit: 3 }).hits.map(row => row.id), near.map(row => row.id), 'corroborated semantic winners retain the entire vector ordering');
+  const corroborated = [
+    { ...near[0], search_rank_details: { ann: 1, bm25: 1 } },
+    { ...near[1], search_rank_details: { ann: 2, bm25: 2 } },
+    { ...near[2], search_rank_details: { ann: 3, bm25: 3 } }
+  ];
+  assert.deepEqual(selectWikiCandidatesVectorFirst(corroborated, { limit: 3 }).hits.map(row => row.id), near.map(row => row.id), 'a winner supported by both channels retains the vector order');
+  const weakSupport = [{ ...near[0], search_rank_details: { ann: 1, bm25: 8 } }, ...near.slice(1)];
+  assert.deepEqual(selectWikiCandidatesVectorFirst(weakSupport, { limit: 3 }).hits.map(row => row.id),
+    ['supported', 'semantic', 'distant'], 'a weak BM25 match must not block the lexical leader within the distance bound');
+  const middle = [
+    { ...candidate('clear-winner', { ann: 1, bm25: 2 }), semantic_distance: 0.12 },
+    { ...candidate('weak-match', { ann: 2, bm25: 5 }), semantic_distance: 0.18 },
+    { ...candidate('lexical-winner', { ann: 3, bm25: 1 }), semantic_distance: 0.186 },
+    { ...candidate('tail', { ann: 4 }), semantic_distance: 0.24 }
+  ];
+  assert.deepEqual(selectWikiCandidatesVectorFirst(middle, { limit: 2 }).hits.map(row => row.id),
+    ['clear-winner', 'lexical-winner'], 'a near-tied lexical leader should advance even when it cannot pass the semantic winner');
+  assert.deepEqual(selectWikiCandidatesVectorFirst(middle, { limit: 2, hasLiteralTerm: true }).hits.map(row => row.id),
+    ['clear-winner', 'weak-match'], 'literal queries should keep the existing distance tie-break');
   const regular = selectWikiCandidatesVectorFirst(rows, { limit: 25, bm25AppendTopN: 5, graphAppendTopN: 0 });
   assert.deepEqual(regular.hits.slice(0, 20).map(row => row.id), dense.slice(0, 20).map(row => row.id));
   assert.deepEqual(regular.hits.slice(20).map(row => row.id), ['v40', 'b1', 'b2', 'b3', 'b4'],

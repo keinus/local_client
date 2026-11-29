@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { assert, sleep, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
+const { assert, sleep, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, waitForEvaluation, CdpClient, ELECTRON_UI_SMOKE_FLAGS } = require('./cdp-smoke-utils');
 const fixture = require('./smoke-knowledge-living-catalog-ui');
 const root = path.resolve(__dirname, '..', '..');
 const outputDir = path.resolve(process.env.KNOWLEDGE_UI_CAPTURE_DIR || path.join(os.tmpdir(), 'personal-archive-knowledge-ui'));
@@ -20,10 +20,10 @@ const inspectExpression = `(() => {
   return {view:document.body.dataset.activeView,theme:document.documentElement.dataset.theme,width:innerWidth,height:innerHeight,title:document.title,bodyLength:root.innerText.length,overflow:document.documentElement.scrollWidth-innerWidth,elements,
     header:info('.knowledge-shell-header'),toolbar:info('.knowledge-shell-toolbar'),stage:info('.knowledge-stage-body'),table:info('.knowledge-catalog-table'),scroll:info('.knowledge-catalog-scroll'),filters:info('.knowledge-catalog-filters'),summary:info('.knowledge-catalog-title-copy > span'),searchIcon:info('.knowledge-global-search-icon'),
     columns:[...document.querySelectorAll('.knowledge-catalog-table th')].map(el=>({rect:rect(el),handle:rect(el.querySelector('[data-knowledge-catalog-resize]')),after:getComputedStyle(el.querySelector('[data-knowledge-catalog-resize]'),'::after').left})),
-    rawSearchCount:document.querySelectorAll('#wikiRawSearch').length,rawEditorCount:document.querySelectorAll('[data-wiki-source-body],#wikiDetailBody').length,rawMarkdownCount:document.querySelectorAll('.wiki-source-body-content [data-wiki-markdown-doc] .markdown-document').length,
+    rawEditorCount:document.querySelectorAll('#chatCitationModal textarea, #chatCitationModal [data-wiki-save-source-body]').length,
     contextLayout:document.querySelector('.knowledge-stage-body')?.dataset.contextLayout,folder:document.querySelector('.knowledge-collection-nav-item .knowledge-icon')?.className,
     actionIcons:[...document.querySelectorAll('.knowledge-shell-action-buttons > button .knowledge-icon')].map(el=>({...rect(el),display:getComputedStyle(el).display})),
-    sourceBody:info('.wiki-source-body-content .wiki-markdown-render-host'),sourceBodyHead:info('.wiki-source-body-content .knowledge-markdown-head'),readerHeading:info('.wiki-page-title-block h2')};
+    sourceDialog:info('#chatCitationModal [role="dialog"]'),readerHeading:info('.wiki-page-title-block h2')};
 })()`;
 
 function contrast(color, background) {
@@ -44,14 +44,6 @@ async function capture(client, key) {
   return data;
 }
 
-async function waitForCondition(client, expression, label) {
-  for (let index = 0; index < 60; index++) {
-    if (await client.evaluate(expression)) return;
-    await sleep(100);
-  }
-  throw new Error(label);
-}
-
 async function checkCatalogInteractions(client) {
   const missingIcons = await client.evaluate(`(async () => {
     const masks=[...new Set([...document.querySelectorAll('#view-knowledge .knowledge-icon')].map(el=>getComputedStyle(el).maskImage))];
@@ -67,10 +59,14 @@ async function checkCatalogInteractions(client) {
     const row=button.closest('.knowledge-collection-row');
     return {path:button.dataset.knowledgeToggleCollection,open:row.querySelector('.knowledge-icon-folder-open')!==null};
   })()`);
-  assert(folder.open, 'expanded folder icon');
-  await client.evaluate(`document.querySelector('[data-knowledge-toggle-collection="'+CSS.escape(${JSON.stringify(folder.path)})+'"]').click();true;`);
-  assert(await client.evaluate(`document.querySelector('[data-knowledge-toggle-collection="'+CSS.escape(${JSON.stringify(folder.path)})+'"]').closest('.knowledge-collection-row').querySelector('.knowledge-icon-folder')!==null`), 'collapsed folder icon');
-  await client.evaluate(`document.querySelector('[data-knowledge-toggle-collection="'+CSS.escape(${JSON.stringify(folder.path)})+'"]').click();true;`);
+  const folderButton = `document.querySelector('[data-knowledge-toggle-collection="'+CSS.escape(${JSON.stringify(folder.path)})+'"]')`;
+  const folderIcon = (className) => `Boolean(${folderButton}.closest('.knowledge-collection-row').querySelector('.${className}'))`;
+  const toggleFolder = () => client.evaluate(`${folderButton}.click();true;`);
+  if (!folder.open) await toggleFolder();
+  await waitForEvaluation(client, folderIcon('knowledge-icon-folder-open'));
+  await toggleFolder();
+  await waitForEvaluation(client, folderIcon('knowledge-icon-folder'));
+  await toggleFolder();
   await client.evaluate(`document.querySelector('[data-knowledge-open-context]').click();true;`);
   await sleep(220);
   assert(await client.evaluate(`!document.getElementById('knowledgeUtilityRail').inert && getComputedStyle(document.getElementById('knowledgeUtilityRail')).visibility==='visible'`), 'context drawer open');
@@ -97,7 +93,8 @@ async function main() {
   fs.mkdirSync(outputDir, { recursive: true });
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv('local-rag-knowledge-living-catalog-layout-');
-  const child = spawn(require('electron'), [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], { cwd: root, env: isolated.env, windowsHide: true, stdio: 'ignore' });
+  fixture.seedLegacyFixture(isolated.dataRoot);
+  const child = spawn(require('electron'), [`--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], { cwd: root, env: isolated.env, windowsHide: true, stdio: 'ignore' });
   let client;
   const errors = [];
   try {
@@ -159,25 +156,19 @@ async function main() {
         assert(reader.readerHeading.x >= 12 && reader.readerHeading.right <= 378, 'narrow reader needs side padding');
         await fixture.setViewport(client, 1586, 992);
       }
-      await client.evaluate(`document.querySelector('[data-knowledge-open-sources]').click();true;`);
-      await sleep(250);
+      await waitForEvaluation(client, "Boolean(document.querySelector('.markdown-citation-btn'))");
+      await client.evaluate(`document.querySelector('.markdown-citation-btn').click();true;`);
+      await waitForEvaluation(client, "document.getElementById('chatCitationModal')?.textContent.includes('Private Archive 검색 근거')");
       const source = await capture(client, `${theme}-source-1586`);
       if (!baseline) {
-        assert(source.rawSearchCount === 1, 'Source search must be unique');
-        assert(source.rawEditorCount === 0 && source.rawMarkdownCount === 1, 'Source must open in reading mode');
-        assert(source.sourceBody.y-source.sourceBodyHead.bottom <= 24 && source.sourceBody.height < 200, 'Source reading body must fit its short content');
+        assert(source.rawEditorCount === 0 && source.sourceDialog?.width > 0, 'Legacy original must open in a read-only citation dialog');
         await fixture.setViewport(client, 390, 844);
         const narrowSource = await capture(client, `${theme}-source-390`);
-        assert(narrowSource.overflow <= 1, 'narrow Source overflow');
+        assert(narrowSource.overflow <= 1 && narrowSource.sourceDialog?.width <= 390, 'narrow citation dialog overflow');
         await fixture.setViewport(client, 1586, 992);
-        await client.evaluate(`document.querySelector('.wiki-source-body-content [data-wiki-edit-doc]').click();true;`);
-        await waitForCondition(client, `Boolean(document.querySelector('#wikiDetailBody'))`, 'Source edit action');
-        await capture(client, `${theme}-source-edit-1586`);
-        if (theme === 'dark') {
-          await client.evaluate(`const input=document.getElementById('wikiDetailBody');input.value+=${JSON.stringify('\n\n원본 편집 저장 검증')};input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));document.querySelector('[data-wiki-save-doc]').click();true;`);
-          await waitForCondition(client, `!document.querySelector('#wikiDetailBody') && document.querySelector('.wiki-source-body-content .markdown-document')?.textContent.includes('원본 편집 저장 검증')`, 'Source save must return to rendered reading mode');
-        } else await client.evaluate(`document.querySelector('[data-wiki-cancel-edit]').click();true;`);
       }
+      await client.evaluate(`document.querySelector('[data-chat-citation-close]').click();true;`);
+      await waitForEvaluation(client, "!document.getElementById('chatCitationModal') && !!document.querySelector('.wiki-page-title-block h2')");
     }
     errors.push(...await client.evaluate('window.__knowledgeUiErrors || []'));
     assert(errors.length === 0, `renderer errors: ${errors.join('; ')}`);

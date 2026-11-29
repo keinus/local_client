@@ -1,3 +1,4 @@
+const { readWorkspaceJson } = require('../workspaceJson');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -12,14 +13,6 @@ function sshWorkspacePolicyPath(dataRoot, workspaceId) {
   const id = String(workspaceId || '').trim();
   if (!/^ws_[a-f0-9]{12,64}$/i.test(id)) throw new Error('invalid_workspace_id');
   return path.join(resolveAgenticHome(dataRoot), 'workspaces', id, 'policy.json');
-}
-
-function readJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
 }
 
 function writeJson(filePath, value) {
@@ -68,7 +61,7 @@ function normalizeRecord(input: any = {}) {
 
 function readState(dataRoot) {
   ensureAgenticHome(dataRoot);
-  const parsed = readJson(sshWorkspaceRegistryPath(dataRoot));
+  const parsed = readWorkspaceJson(sshWorkspaceRegistryPath(dataRoot));
   return {
     version: 1,
     workspaces: Array.isArray(parsed?.workspaces) ? parsed.workspaces.map(normalizeRecord).filter(Boolean) : []
@@ -89,7 +82,7 @@ function createSshWorkspaceId(input: any = {}) {
 }
 
 function loadSshWorkspacePolicy(dataRoot, workspaceId) {
-  return normalizeWorkspacePolicy(readJson(sshWorkspacePolicyPath(dataRoot, workspaceId)) || defaultWorkspacePolicy());
+  return normalizeWorkspacePolicy(readWorkspaceJson(sshWorkspacePolicyPath(dataRoot, workspaceId)) || defaultWorkspacePolicy());
 }
 
 function saveSshWorkspacePolicy(dataRoot, workspaceId, policy) {

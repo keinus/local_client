@@ -1,3 +1,4 @@
+const { writeWorkspaceJson } = require('./workspaceJson');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -389,17 +390,6 @@ function normalizeRunRecord(input: any = {}) {
   return record;
 }
 
-function writeJsonAtomic(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    fs.renameSync(tmp, filePath);
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-}
-
 function readJson(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -415,7 +405,7 @@ function saveWorkspaceAgenticRun(workspaceRoot, input: any = {}) {
   const filePath = runFilePath(workspaceRoot, runId);
   const existing = readJson(filePath);
   const record = normalizeRunRecord(mergeWorkspaceRunInput(existing, input));
-  writeJsonAtomic(filePath, record);
+  writeWorkspaceJson(filePath, record, 0o600);
   return {
     ...record,
     filePath

@@ -2,7 +2,6 @@ const { resolveChatSourcePolicy } = require('../../../src/chatRequestPolicy');
 const {
   esc,
   escAttr,
-  formatTime,
   formatNumber,
   formatCharsCompact,
   formatBytesCompact
@@ -11,13 +10,7 @@ const {
   setValue,
   setChecked,
   setNotice,
-  afterConversationRender,
-  scrollScrollableToBottom,
-  scrollMaxTop,
-  elementHasVerticalScroll,
-  elementAllowsVerticalScroll,
-  shouldKeepScrollAtBottom,
-  restoreScrollablePosition
+  afterConversationRender
 } = require('../../shared/dom');
 const {
   CHAT_ATTACHMENT_ACCEPT,
@@ -29,7 +22,8 @@ const {
   prepareChatTextAttachment
 } = require('../../shared/attachments');
 
-const CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT = 8 * 1024;
+const { createChatComposerView } = require('./composer-view');
+const { createConversationListView } = require('./conversation-list-view');
 const { createChatComposerState } = require('./composer-state');
 
 function createChatView({
@@ -50,7 +44,7 @@ function createChatView({
     availableModelRecords,
     findModelRecord
   } = modelService;
-  const { latestThreadPreview, threadDisplayTitle, threadSearchText } = history;
+  const { threadDisplayTitle } = history;
   const { renderRagSearchDebugDetails } = rag;
   const { renderMessages } = messagesView;
   const {
@@ -67,10 +61,34 @@ function createChatView({
   let workspaceChatTab = 'conversation';
   let workspaceChatTabThreadId = '';
   let workspaceConversationScrollTop = 0;
-  let workspaceThreadScrollRestoreId = '';
-  let composerObserver = null;
-  let composerResizeFrame = 0;
-  let composerLayoutSignature = '';
+  const {
+    workspaceChatScrollElement,
+    markWorkspaceChatProgrammaticScroll,
+    isWorkspaceChatProgrammaticScroll,
+    rememberWorkspaceChatScroll,
+    workspaceChatScrollTopBeforeRender,
+    syncWorkspaceChatScrollAfterRender,
+    restoreWorkspaceChatScrollAfterRender,
+    shouldHonorAsyncWorkspaceForceScroll,
+    filteredThreads,
+    renderThreadList,
+    restoreThreadScroll
+  } = createConversationListView({
+    state, composerState, history, currentThreadTitle,
+    isConversationTab: () => workspaceChatTab === 'conversation',
+    hiddenConversationScrollTop: () => workspaceConversationScrollTop
+  });
+  const {
+    showChatNotice,
+    renderChatNotice,
+    workspacePromptElement,
+    setActiveWorkspacePromptValue,
+    captureWorkspaceDraft,
+    restoreWorkspaceDraft,
+    workspacePromptMaxHeight,
+    resizeWorkspacePrompt,
+    observeComposerLayout
+  } = createChatComposerView({ state, composerState, restoreThreadScroll });
 
   function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
     return {
@@ -101,62 +119,6 @@ function createChatView({
     const nextOptions = workspaceConversationRenderOptions || {};
     workspaceConversationRenderOptions = null;
     renderWorkspaceConversation(nextOptions);
-  }
-
-  function showChatNotice(text, tone = 'neutral', owner: any = {}) {
-    const threadId = owner.threadId || state.threadId;
-    if (owner.requestId && owner.requestId !== state.activeChatRequestId) return;
-    const notices = state.chatNoticesByThreadId || (state.chatNoticesByThreadId = {});
-    Object.defineProperty(notices, threadId, {
-      value: text ? { text: String(text), tone, ...owner, threadId } : null,
-      enumerable: true, configurable: true, writable: true
-    });
-    if (threadId === state.threadId) renderChatNotice();
-  }
-
-  function renderChatNotice() {
-    const host = document.getElementById('chatSystemMessage');
-    if (!host) return;
-    const notice = state.chatNoticesByThreadId?.[state.threadId];
-    const signature = JSON.stringify(notice || null);
-    if (host.dataset.notice === signature) return;
-    host.dataset.notice = signature;
-    host.className = `notice ${notice?.tone || 'neutral'}`;
-    host.hidden = !notice;
-    host.innerHTML = notice ? `<span class="chat-notice-summary">${esc(notice.text)}</span><button type="button" data-chat-notice-details aria-label="안내 전체 보기" aria-controls="chatNoticeDetail" aria-expanded="false">자세히</button><button type="button" data-chat-notice-dismiss aria-label="안내 닫기">×</button><div id="chatNoticeDetail" class="chat-notice-detail" hidden>${esc(notice.text)}</div>` : '';
-    resizeWorkspacePrompt();
-  }
-
-  function workspacePromptElement() {
-    return document.getElementById('chatPrompt');
-  }
-
-  function setActiveWorkspacePromptValue(value, selection = {}) {
-    composerState.updateText(state.threadId, value, selection);
-  }
-
-  function captureWorkspaceDraft() {
-    const prompt = workspacePromptElement();
-    if (!prompt || !prompt.clientHeight || prompt.dataset.threadId !== state.threadId) return;
-    composerState.updateText(state.threadId, prompt.value, prompt);
-    composerState.updateSelection(state.threadId, prompt, prompt.scrollTop);
-  }
-
-  function restoreWorkspaceDraft({ focus = false } = {}) {
-    const prompt = workspacePromptElement();
-    if (!prompt) return;
-    const draft = { ...composerState.getDraft() };
-    const threadView = composerState.getThreadView();
-    if (prompt.dataset.threadId !== state.threadId) workspaceThreadScrollRestoreId = state.threadId;
-    state.workspaceChatScrollTop = threadView.conversationScrollTop;
-    state.workspaceChatPinnedToBottom = threadView.pinnedToBottom;
-    prompt.dataset.threadId = state.threadId;
-    if (prompt.value !== draft.text) prompt.value = draft.text;
-    resizeWorkspacePrompt();
-    prompt.setSelectionRange?.(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
-    prompt.scrollTop = draft.inputScrollTop;
-    if (focus) prompt.focus({ preventScroll: true });
-    renderChatNotice();
   }
 
   function setComposerExpanded(expanded, { focus = true } = {}) {
@@ -324,176 +286,6 @@ function createChatView({
   function setWorkspaceComposerMenuOpen(open) {
     state.workspaceComposerMenuOpen = Boolean(open);
     syncWorkspaceChromeState();
-  }
-
-  function workspacePromptMaxHeight() {
-    const panel = document.querySelector('.workspace-chat-layout');
-    const composer = document.querySelector('.chat-composer-area');
-    const prompt = workspacePromptElement();
-    const height = panel?.clientHeight || Math.max(400, Number(window.innerHeight || 900) - 140);
-    const chrome = composer && prompt ? Math.max(0, composer.offsetHeight - prompt.offsetHeight) : 140;
-    const composerStyle = composer ? getComputedStyle(composer) : null;
-    const outerSpacing = (parseFloat(composerStyle?.marginTop) || 0) + (parseFloat(composerStyle?.marginBottom) || 0)
-      + (panel ? parseFloat(getComputedStyle(panel).rowGap) || 0 : 0);
-    if (state.chatComposerExpanded) {
-      const visibleHeight = (id) => {
-        const node = document.getElementById(id);
-        return node && !node.hidden && !node.classList.contains('hidden') ? node.offsetHeight : 0;
-      };
-      const expandedChrome = visibleHeight('chatAttachmentPreview') + visibleHeight('chatSystemMessage')
-        + (document.querySelector('.composer-footer')?.offsetHeight || 40) + 80;
-      return Math.max(64, height - expandedChrome);
-    }
-    const minimumReading = window.innerHeight >= 700 ? (window.innerWidth < 760 ? 240 : 280) : Math.round(height * .4);
-    return Math.max(64, Math.min(240, height - chrome - outerSpacing - minimumReading - 4));
-  }
-
-  function workspaceComposerLayoutSignature() {
-    const panel = document.querySelector('.workspace-chat-layout');
-    const composer = document.querySelector('.chat-composer-area');
-    const prompt = workspacePromptElement();
-    return [panel?.clientWidth, panel?.clientHeight, (composer?.offsetHeight || 0) - (prompt?.offsetHeight || 0), state.chatComposerExpanded, window.innerHeight].join(':');
-  }
-
-  function resizeWorkspacePrompt() {
-    const prompt = workspacePromptElement();
-    const maxHeight = workspacePromptMaxHeight();
-    if (!prompt) return;
-    if (typeof prompt.resizeTo === 'function') {
-      prompt.resizeTo(maxHeight, 45, state.chatComposerExpanded);
-      composerLayoutSignature = workspaceComposerLayoutSignature();
-      return;
-    }
-    const savedScroll = prompt.scrollTop;
-    prompt.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
-    const promptLength = typeof prompt.textLength === 'number'
-      ? prompt.textLength
-      : String(prompt.value || '').length;
-    if (promptLength >= CHAT_PROMPT_AUTOSIZE_CHAR_LIMIT) {
-      prompt.style.height = `${maxHeight}px`;
-      prompt.style.overflowY = 'auto';
-      prompt.scrollTop = savedScroll;
-      composerLayoutSignature = workspaceComposerLayoutSignature();
-      return;
-    }
-    prompt.style.height = 'auto';
-    const scrollHeight = Number(prompt.scrollHeight || 0);
-    const nextHeight = state.chatComposerExpanded ? maxHeight : Math.max(45, Math.min(scrollHeight, maxHeight));
-    prompt.style.height = `${nextHeight}px`;
-    prompt.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
-    prompt.scrollTop = savedScroll;
-    composerLayoutSignature = workspaceComposerLayoutSignature();
-  }
-
-  function workspaceChatScrollElement(el = null) {
-    const box = el || document.getElementById('chatMessages');
-    if (box && elementHasVerticalScroll(box)) return box;
-
-    const workspaceView = document.getElementById('view-workspace');
-    for (let node = box?.parentElement || null; node; node = node.parentElement) {
-      if (elementHasVerticalScroll(node) && elementAllowsVerticalScroll(node)) return node;
-      if (workspaceView && node === workspaceView) break;
-    }
-    if (workspaceView && elementHasVerticalScroll(workspaceView)) return workspaceView;
-    return box || workspaceView || null;
-  }
-
-  function markWorkspaceChatProgrammaticScroll(el, targetTop) {
-    const token = state.workspaceChatProgrammaticScrollToken + 1;
-    state.workspaceChatProgrammaticScrollToken = token;
-    state.workspaceChatProgrammaticScroll = true;
-    state.workspaceChatProgrammaticScrollUntil = Number(performance?.now?.() || Date.now()) + 600;
-    state.workspaceChatProgrammaticScrollTargetTop = Math.max(0, Number(targetTop || 0));
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        if (state.workspaceChatProgrammaticScrollToken !== token) return;
-        state.workspaceChatProgrammaticScroll = false;
-        state.workspaceChatProgrammaticScrollUntil = 0;
-        state.workspaceChatProgrammaticScrollTargetTop = 0;
-      });
-    });
-  }
-
-  function isWorkspaceChatProgrammaticScroll(el) {
-    if (!state.workspaceChatProgrammaticScroll || !el) return false;
-    const now = Number(performance?.now?.() || Date.now());
-    if (now > Number(state.workspaceChatProgrammaticScrollUntil || 0)) return false;
-    return Math.abs(Number(el.scrollTop || 0) - Number(state.workspaceChatProgrammaticScrollTargetTop || 0)) <= 6;
-  }
-
-  function rememberWorkspaceChatScroll(el) {
-    if (!el || !el.clientHeight || state.view !== 'workspace' || workspaceChatTab !== 'conversation' || state.chatComposerExpanded || workspaceThreadScrollRestoreId === state.threadId) return;
-    if (!isWorkspaceChatProgrammaticScroll(el)) {
-      state.workspaceChatScrollRestoreToken += 1;
-      state.workspaceChatUserScrollToken += 1;
-    }
-    state.workspaceChatScrollTop = Number(el.scrollTop || 0);
-    state.workspaceChatPinnedToBottom = shouldKeepScrollAtBottom(el, 24);
-    Object.assign(composerState.getThreadView(), { conversationScrollTop: state.workspaceChatScrollTop, pinnedToBottom: state.workspaceChatPinnedToBottom });
-  }
-
-  function workspaceChatScrollTopBeforeRender(el) {
-    if (workspaceThreadScrollRestoreId === state.threadId) return composerState.getThreadView().conversationScrollTop;
-    if (workspaceChatTab !== 'conversation') return workspaceConversationScrollTop;
-    if (!el) return 0;
-    if (state.workspaceChatPinnedToBottom) return Number(el.scrollTop || 0);
-    const saved = Number(state.workspaceChatScrollTop);
-    return Number.isFinite(saved) ? saved : Number(el.scrollTop || 0);
-  }
-
-  function syncWorkspaceChatScrollAfterRender(el, pinned) {
-    if (!el) return;
-    state.workspaceChatPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
-    state.workspaceChatScrollTop = Number(el.scrollTop || 0);
-    Object.assign(composerState.getThreadView(), { conversationScrollTop: state.workspaceChatScrollTop, pinnedToBottom: state.workspaceChatPinnedToBottom });
-  }
-
-  function restoreWorkspaceChatScrollAfterRender(el, options = {}) {
-    if (workspaceChatTab !== 'conversation') return;
-    if (!el) return;
-    const forceScrollToBottom = Boolean(options.forceScrollToBottom);
-    const restoringThread = workspaceThreadScrollRestoreId === state.threadId;
-    const shouldStickToBottom = Boolean(options.shouldStickToBottom) || (restoringThread && composerState.getThreadView().pinnedToBottom);
-    const previousScrollTop = Number(options.previousScrollTop || 0);
-    const scheduledScrollTop = Number(el.scrollTop || 0);
-    const scheduledUserScrollToken = state.workspaceChatUserScrollToken;
-    const frameCount = Math.max(restoringThread ? 4 : 1, Math.min(12, Number(options.scrollFrameCount || 2)));
-    let remainingFrames = frameCount;
-    const restoreToken = state.workspaceChatScrollRestoreToken + 1;
-    const threadId = state.threadId;
-    state.workspaceChatScrollRestoreToken = restoreToken;
-    afterConversationRender(() => {
-      remainingFrames -= 1;
-      if (state.threadId !== threadId || state.workspaceChatScrollRestoreToken !== restoreToken) return;
-      const targetEl = workspaceChatScrollElement(document.getElementById('chatMessages')) || el;
-      if (forceScrollToBottom || shouldStickToBottom) {
-        const userMovedAfterSchedule = !restoringThread && (
-          state.workspaceChatUserScrollToken !== scheduledUserScrollToken ||
-          (
-            Math.abs(Number(targetEl.scrollTop || 0) - scheduledScrollTop) > 6 &&
-            !shouldKeepScrollAtBottom(targetEl, 24)
-          ));
-        if (userMovedAfterSchedule) {
-          state.workspaceChatScrollRestoreToken += 1;
-          syncWorkspaceChatScrollAfterRender(targetEl, false);
-          return;
-        }
-        markWorkspaceChatProgrammaticScroll(targetEl, scrollMaxTop(targetEl));
-        scrollScrollableToBottom(targetEl);
-        syncWorkspaceChatScrollAfterRender(targetEl, true);
-      } else {
-        markWorkspaceChatProgrammaticScroll(targetEl, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(targetEl))));
-        restoreScrollablePosition(targetEl, previousScrollTop);
-        syncWorkspaceChatScrollAfterRender(targetEl, false);
-      }
-      if (!remainingFrames && workspaceThreadScrollRestoreId === threadId) workspaceThreadScrollRestoreId = '';
-    }, frameCount);
-  }
-
-  function shouldHonorAsyncWorkspaceForceScroll(requested, userScrollToken) {
-    if (!requested || state.workspaceChatUserScrollToken !== userScrollToken) return false;
-    const scrollEl = workspaceChatScrollElement();
-    return !scrollEl || shouldKeepScrollAtBottom(scrollEl, 24);
   }
 
   function syncWorkspaceRangePair(numberId, rangeId, options = {}) {
@@ -906,19 +698,6 @@ function createChatView({
     })?.[0] || '';
   }
 
-  function filteredThreads() {
-    const rows = composerState.threadRows(state.threads, state.threadId, state.messages);
-    if (!rows.some((row) => row.threadId === state.threadId)) {
-      rows.unshift({ threadId: state.threadId, messages: state.messages || [], updatedAt: Date.now() });
-    }
-
-    const query = state.threadQuery.trim().toLowerCase();
-    if (!query) return rows;
-    return rows.filter((row) => {
-      return (threadSearchText(row) + ' ' + (row.draftTitle || '')).toLowerCase().includes(query);
-    });
-  }
-
   function renderSessionPresetButtons() {
     const activePreset = currentSessionPresetKey();
     document.querySelectorAll('[data-session-preset]').forEach((button) => {
@@ -968,50 +747,6 @@ function createChatView({
     if (adminRecoveryBtn) adminRecoveryBtn.hidden = !hasModelError;
     const modelRecovery = document.getElementById('chatModelRecovery');
     if (modelRecovery) modelRecovery.hidden = !hasModelError;
-  }
-
-  function renderThreadList() {
-    const list = document.getElementById('threadList');
-    const countPill = document.getElementById('threadCountPill');
-    const currentPill = document.getElementById('currentThreadPill');
-    const searchInput = document.getElementById('threadSearch');
-    if (!list || !countPill || !currentPill) return;
-    if (searchInput && searchInput.value !== state.threadQuery) {
-      searchInput.value = state.threadQuery;
-    }
-
-    const allRows = composerState.threadRows(state.threads, state.threadId, state.messages);
-    if (!allRows.some((row) => row.threadId === state.threadId)) {
-      allRows.unshift({ threadId: state.threadId, messages: [], updatedAt: Date.now() });
-    }
-    const rows = filteredThreads();
-
-    countPill.textContent = state.threadQuery.trim() ? `${rows.length}/${allRows.length}` : `${rows.length}개`;
-    currentPill.textContent = currentThreadTitle();
-    currentPill.title = state.threadId;
-
-    if (!rows.length) {
-      list.innerHTML = `<p class="empty-note">${state.threadQuery.trim() ? '검색 결과가 없습니다.' : '대화가 아직 없습니다.'}</p>`;
-      return;
-    }
-
-    list.innerHTML = rows
-      .map((row) => {
-        const active = row.threadId === state.threadId ? 'active' : '';
-        const title = row.messages?.length ? threadDisplayTitle(row) : row.draftTitle || threadDisplayTitle(row);
-        const preview = row.draftTitle ? '작성 중 · ' + row.draftTitle : latestThreadPreview(row.messages);
-        const time = formatTime(row.updatedAt);
-        return `
-          <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}" ${active ? 'aria-current="true"' : ''}>
-            <span class="thread-item-title-row">
-              <span class="thread-item-title">${esc(title)}</span>
-              <span class="thread-item-time">${esc(time || '-')}</span>
-            </span>
-            <span class="thread-item-preview">${esc(preview)}</span>
-          </button>
-        `;
-      })
-      .join('');
   }
 
   function renderWorkspaceSidebar() {
@@ -1228,20 +963,7 @@ function createChatView({
     `;
     syncWorkspaceStatusPanel();
     syncWorkspaceChromeState();
-    if (typeof ResizeObserver === 'function') {
-      composerObserver?.disconnect();
-      composerObserver = new ResizeObserver(() => {
-        if (composerResizeFrame || workspaceComposerLayoutSignature() === composerLayoutSignature) return;
-        composerResizeFrame = window.requestAnimationFrame(() => {
-          composerResizeFrame = 0;
-          if (workspaceComposerLayoutSignature() !== composerLayoutSignature) resizeWorkspacePrompt();
-        });
-      });
-      for (const selector of ['.workspace-chat-layout', '.chat-composer-area']) {
-        const node = document.querySelector(selector);
-        if (node) composerObserver.observe(node);
-      }
-    }
+    observeComposerLayout();
   }
 
   return {

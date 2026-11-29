@@ -3,17 +3,23 @@ const path = require('node:path');
 const { LIMITS, fail, hash, id, now, json, revision, boundedText, checkAbort, managedImages } = require('./contracts');
 const { ensureKnowledgeSchema } = require('./schema');
 const { putBlob, readBlob, objectPath, addRef, readyBlob, previewAsset, listAssets, authorizeAsset } = require('./assetStore');
-const { documentIr, sliceBlocks } = require('./documentIr');
+const { documentIr } = require('./documentIr');
 const { semanticSplitPlan } = require('./semanticSplitPlanner');
 const { composeWikis } = require('./wikiComposer');
 const { createGenerationActivity } = require('./generationActivity');
-const { sourceRanges, sourceText } = require('./sourceRanges');
+const { sourceText } = require('./sourceRanges');
 const { AUTO_WIKI_TARGET_TOKENS, automaticWikiSizing } = require('./autoWikiPolicy');
-const { analyzeImages, withImageDescriptions, planningDescriptions, fitGeneratedSections } = require('./imageAnalysis');
-const { validateDraft, itemReviewHash } = require('./coverageValidator');
+const { analyzeImages, withImageDescriptions, planningDescriptions } = require('./imageAnalysis');
+const { validateDraft } = require('./coverageValidator');
 const { createProcessRpc } = require('./processRpc');
 const wiki = require('../wikiStore');
 const store = wiki.knowledgeStoreInternals;
+const { collectionPath, recoverSourceBody, prepareRecoveredDraft, prepareGeneratedDraft } = require('./importDraftAuthoring');
+const {
+  reviewDetails, validateGeneratedDraft, prepareApplySelection, reviewItemDigest, groupStoredReviewSpans, storedReviewHistory,
+  applyDraftMeasurements, applyDraftOperations
+} = require('./importDraftReview');
+const { changeSetDocuments, persistChangeItemSources, writeAppliedWiki } = require('./importDraftPersistence');
 
 async function createImportService(root, config: any = {}, dependencies: any = {}) {
   const db = store.openWikiDb(root, config);
@@ -53,12 +59,6 @@ async function createImportService(root, config: any = {}, dependencies: any = {
   const importIr = (body) => documentIr(body, {splitLongProse:true,maxBytes:AUTO_WIKI_TARGET_TOKENS * 3,maxChars});
   function sourceContext(doc) {
     return {title:doc.title,tags:json(doc.tags_json,[])};
-  }
-  function collectionPath(value) {
-    const target = boundedText(String(value || '').trim().replaceAll('\\', '/').replace(/\/+$/g, ''), 400, 'collection_path');
-    if (target && ((target !== 'wiki' && !target.startsWith('wiki/')) || target.includes('\0') || target.endsWith('.md')
-      || target.split('/').some((part) => !part || part === '.' || part === '..'))) fail('knowledge_invalid_collection_path');
-    return target;
   }
   function checkSource(session, contextHash = '') {
     const snapshot = db.prepare('SELECT * FROM wiki_source_snapshots WHERE id=?').get(session.snapshot_id);
@@ -222,13 +222,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       imageAnalysis=draft.imageAnalysis || [];
     }
     const original=sourceData({snapshot_id:parentSnapshotId});
-    const spans=item.sourceSpans.filter(span=>span.role==='primary').sort((a,b)=>a.startUtf16-b.startUtf16);
-    const originalBody=spans.map(span=>{
-      const value=original.body.slice(span.startUtf16,span.endUtf16);
-      if (hash(value)!==span.hash) fail('knowledge_snapshot_corrupt');
-      return value;
-    }).join('');
-    if (!originalBody.trim()) fail('knowledge_empty_document');
+    const originalBody = recoverSourceBody(original.body, item);
     let session=createWikiDraft({requestId:input.requestId,title:item.title,bodyMarkdown:originalBody,tags:item.tags,summary:item.summary,
       collectionPath:input.collectionPath || (target ? target.path.split('/').slice(0,-1).join('/') : 'wiki'),assetOwner,
       ...(target ? {docId:target.id,expectedRevision:target.revision} : {})});
@@ -240,15 +234,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       update(session.id,{draft_json:JSON.stringify(pending)});
     });
     session=prepareImportSnapshot({sessionId:session.id,expectedRevision:session.revision,acceptExtraction:true});
-    const source=sourceData(row(session.id)),last=source.ir.blocks.length-1;
-    item={...item,id:id('item'),included:true,first:0,last,sourceRanges:[{first:0,last}],
-      sourceSpans:[{role:'primary',startUtf16:0,endUtf16:source.body.length,hash:hash(source.body)}],
-      path:target?.path || (input.collectionPath || 'wiki')+'/'+wiki.slugify(item.title)+'-'+session.id.slice(-12)+'.md'};
-    const size=require('./wikiSizePolicy');
-    if (size.validateWikiSizeReceipt(item).status!=='verified') item.sizeReceipt=size.measureWikiSizeConservatively(item).sizeReceipt;
-    const draft={wikiOnly:true,compositionVersion:5,sizePolicy:item.sizePolicy,generationComplete:size.validateWikiSizeReceipt(item).status==='verified',parentSnapshotId,
-      snapshotDigest:source.snapshot.digest,planRevision:1,draftRevision:1,model:item.sizePolicy.model,mode:'llm',
-      autoSizing:{maxWikiTokens:20000},extraction:{...json(original.snapshot.extraction_json),parentSnapshotId},excludedSources:[],imageAnalysis,items:[item]};
+    const source = sourceData(row(session.id));
+    const draft = prepareRecoveredDraft({item, source, sessionId: session.id, path: target?.path, collection: input.collectionPath,
+      parentSnapshotId, extraction: json(original.snapshot.extraction_json), imageAnalysis});
     return transaction(()=>{
       const originalRefs=db.prepare("SELECT * FROM wiki_blob_refs WHERE snapshot_id=? AND purpose NOT IN ('canonical_markdown','canonical_ir')").all(parentSnapshotId);
       for (const ref of originalRefs) {
@@ -270,10 +258,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         db.prepare('UPDATE wiki_import_sessions SET input_json=? WHERE id=?').run(JSON.stringify(data),session.id);
       }
       const changeSet=store.createWikiChangeSetInDb(db,{title:item.title,provider:'llm',model:draft.model,
-        documents:[{itemId:item.id,path:item.path,title:item.title,summary:item.summary,tags:item.tags,bodyMarkdown:item.body}]});
+        documents: changeSetDocuments(draft.items)});
       db.prepare('UPDATE wiki_change_sets SET format_version=2,draft_revision=1 WHERE id=?').run(changeSet.id);
-      persistSpans(item,source.snapshot.id,source.body,source.ir,{itemId:item.id});
-      for (const image of managedImages(item.body)) addRef(db,{change_item_id:item.id},image.blobId,'image',image.occurrenceId);
+      persistChangeItemSources(db, draft.items, source.snapshot.id, source.body, source.ir);
       update(session.id,{state:'reviewing',phase:'reviewing',change_set_id:changeSet.id,revision:session.revision+1,draft_json:JSON.stringify(draft)});
       return review({sessionId:session.id});
     });
@@ -571,52 +558,25 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       });
       checkAbort(signal);
       checkSource(session,contextHash);
-      const sections = composition ? composition.items : fitGeneratedSections(result.sections,generated,maxChars).map((section) =>
-        ({...section,body:sliceBlocks(generated.body,generated.ir,section.first,section.last)}));
-      for (const section of sections) if (section.qualityReport) section.qualityReport.reviewedAt=now();
-      const targetCollection = collectionPath(json(session.input_json, {}).collectionPath);
-      const importFolder = 'wiki/imported/' + (composition ? wiki.slugify(source.title).slice(0,60)+'-' : '') + session.id.slice(-12);
-      const draft = {
-        ...(json(row(session.id).draft_json,{}).previousCompletedWikis?.length ? {previousCompletedWikis:json(row(session.id).draft_json).previousCompletedWikis} : {}),
-        ...(json(session.input_json).wikiOnly ? {wikiOnly:true} : {}),
-        autoSizing:[4,5].includes(composition?.compositionVersion) ? {maxWikiTokens:20000} : automaticWikiSizing(generated.body,maxChars),
-        snapshotDigest: snapshot.digest, planRevision: 1, draftRevision: 1, mode: result.mode, model: result.model,
-        calls: budget.used, usage: result.usage || [], planningWarnings: result.warnings || [], extraction: json(snapshot.extraction_json),imageAnalysis,imageMode,generationOptions,generationContextHash:contextHash,
-        ...(composition ? {compositionVersion:composition.compositionVersion,compositionPromptVersion:composition.promptVersion,...(composition.compositionVersion===5 ? {sizePolicy:composition.sizePolicy,generationComplete:composition.finished!==false,generationWarning:composition.pauseReason || ''} : {}),documentContext:composition.documentContext,excludedSources:composition.excludedSources,compositionAudit:composition.audit,
-          ...(composition.qualityReport ? {qualityReport:composition.qualityReport} : {}),
-          ...(composition.documentElements ? {documentElements:composition.documentElements} : {})} : {}),
-        items: sections.map((section, index) => ({
-          id: id('item'), ...section, included: true,
-          path: (targetCollection || importFolder) + '/' + String(index + 1).padStart(3, '0') + '-' + wiki.slugify(section.title).slice(0, 80)
-            + (targetCollection ? '-' + session.id.slice(-12) : '') + '.md'
-        }))
-      };
-      const targetWiki = json(session.input_json).targetWiki;
-      const importedPath = json(session.input_json).importBatch?.targetPath;
-      if (importedPath) draft.items.forEach((item,index) => {item.path = index ? importedPath.replace(/\.md$/, '') + '-part-' + (index + 1) + '.md' : importedPath;});
-      if (targetWiki && draft.items.length) draft.items[0].path = targetWiki.path;
-      if (mode === 'structure' && draft.wikiOnly) {
-        const inputMetadata = json(session.input_json);
-        for (const item of draft.items) {item.tags = inputMetadata.tags || []; item.summary = inputMetadata.summary || '';}
-        if (draft.items.length === 1) draft.items[0].title = source.title;
-      }
-      const coverage = validateDraft(draft, body, ir, maxChars);
-      if (!coverage.valid && coverage.issues.some((issue) => !['image_analysis_confirmation_required','composition_confirmation_required',...(composition?.compositionVersion===5 ? ['wiki_token_limit'] : [])].includes(issue.code))) fail('knowledge_draft_coverage');
-      onActivity({type:'note',phase:'초안 검증 완료',content:sections.length + '개 Wiki 초안의 원문 범위와 저장 조건을 검증했습니다. 원문과 비교한 뒤 저장하세요.'});
+      const sessionInput = json(session.input_json);
+      const previousCompletedWikis = json(row(session.id).draft_json, {}).previousCompletedWikis;
+      const draft = prepareGeneratedDraft(
+        {sessionId: session.id, input: sessionInput, sourceTitle: source.title, snapshot, previousCompletedWikis},
+        {composition, generated, result, maxChars, calls: budget.used, imageAnalysis, imageMode, generationOptions, contextHash}
+      );
+      const coverage = validateGeneratedDraft(draft, body, ir, maxChars);
+      onActivity({type:'note',phase:'초안 검증 완료',content:draft.items.length + '개 Wiki 초안의 원문 범위와 저장 조건을 검증했습니다. 원문과 비교한 뒤 저장하세요.'});
       return transaction(() => {
         const current = row(session.id);
         if (current.cancel_requested) fail('knowledge_canceled');
         const changeSet = store.createWikiChangeSetInDb(db, {
-          title: json(session.input_json).title, sourceRawDocId: snapshot.source_doc_id, sourcePath: snapshot.source_path,
+          title: sessionInput.title, sourceRawDocId: snapshot.source_doc_id, sourcePath: snapshot.source_path,
           sourceRevision: snapshot.source_revision, sourceHash: snapshot.source_content_hash, model: result.model,
           provider: result.mode, coverage,
-          documents: draft.items.map((item) => ({itemId: item.id, title: item.title, summary: item.summary, tags: item.tags, path: item.path, bodyMarkdown: item.body}))
+          documents: changeSetDocuments(draft.items)
         });
         db.prepare('UPDATE wiki_change_sets SET format_version=2,draft_revision=1 WHERE id=?').run(changeSet.id);
-        for (const item of draft.items) {
-          persistSpans(item,snapshot.id,body,ir,{itemId:item.id});
-          for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
-        }
+        persistChangeItemSources(db, draft.items, snapshot.id, body, ir);
         update(session.id, {state: 'reviewing', phase: 'reviewing', change_set_id: changeSet.id, revision: current.revision + 1, draft_json: JSON.stringify(draft)});
         return publicSession(session.id);
       });
@@ -626,7 +586,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const session = row(input.sessionId);
     const {body, ir} = sourceData(session);
     const draft = json(session.draft_json);
-    return {...publicSession(session.id), coverage: validateDraft(draft, body, ir, maxChars), blocks: ir.blocks.map((block) => ({id: block.id, ordinal: block.ordinal, heading: block.heading, preview: body.slice(block.startUtf16, Math.min(block.endUtf16, block.startUtf16 + 100))}))};
+    return {...publicSession(session.id), ...reviewDetails(draft, body, ir, maxChars)};
   }
   async function recheck(input, runtime) {
     const session=row(input.sessionId),draft=json(session.draft_json,{});
@@ -640,7 +600,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       if (reviewControllers.has(session.id)) fail('knowledge_review_busy');
       const controller=new AbortController();
       const settled=trackSettlement();
-      const digest=hash(JSON.stringify([item.body,item.title,item.summary,item.tags,item.sourceSpans]));
+      const digest = reviewItemDigest(item);
       reviewControllers.set(session.id,controller);
       try {
         const recheckFunction=dependencies.recheckWiki || require('./wikiComposerSimple').recheckWikiSimple;
@@ -649,7 +609,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
         return transaction(()=>{
           const current=row(session.id),latest=json(current.draft_json,{}),target=latest.items?.find(value=>value.id===item.id);
           if (current.state!=='reviewing' || !target || target.included===false ||
-              digest!==hash(JSON.stringify([target.body,target.title,target.summary,target.tags,target.sourceSpans]))) {
+              digest !== reviewItemDigest(target)) {
             return {...review({sessionId:session.id}),reviewDiscarded:true};
           }
           target.qualityReport={...qualityReport,reviewedAt:now()};
@@ -682,37 +642,14 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const doc=store.getDocById(db,input.docId);
     if (!doc || doc.layer!=='wiki') fail('knowledge_item_not_found');
     const rows=db.prepare('SELECT * FROM wiki_source_spans WHERE doc_id=? ORDER BY rowid DESC').all(doc.id);
-    const groups=new Map<string,any>();
-    for (const row of rows) {
-      const details=json(row.details_json,{});
-      if (![3,4,5].includes(details.version)) continue;
-      const group=groups.get(row.snapshot_id) || {id:row.snapshot_id,spans:[],report:null};
-      group.spans.push(...(details.spans || []));
-      if (details.qualityReport) group.report=details.qualityReport;
-      groups.set(row.snapshot_id,group);
-    }
+    const groups = groupStoredReviewSpans(rows);
     if (input.elementId) {
       const group=groups.get(input.snapshotId),span=group?.spans.find(s=>s.elementId===input.elementId);
       if (!span) fail('knowledge_item_not_found');
       const {body}=sourceData({snapshot_id:group.id});
       return {body:body.slice(span.startUtf16,Math.min(span.endUtf16,span.startUtf16+20000)),role:span.role};
     }
-    return {docId:doc.id,title:doc.title,entries:[...groups.values()].filter(g=>g.report).map(g=>{
-      const item={id:doc.id,title:doc.title,summary:doc.summary || '',tags:json(doc.tags_json,[]),body:doc.body_markdown,
-        primaryElementIds:[...new Set(g.spans.filter(s=>s.role==='primary').map(s=>s.elementId))],qualityReport:g.report};
-      return {id:g.id,item,quality:(g.report.version===4 ? require('./wikiComposerSimple') : require('./wikiComposerV3')).qualitySummary([item]),reviewedAt:g.report.reviewedAt || null};
-    })};
-  }
-  function persistSpans(item,snapshotId,body,ir,owner) {
-    const ranges=sourceRanges(item);
-    for (let i=0;i<ranges.length;i++) {
-      const range=ranges[i];
-      const details=item.sourceSpans ? {version:item.sizePolicy ? 5 : item.qualityReport?.version===4 ? 4 : 3,...(item.sizePolicy ? {sizePolicy:item.sizePolicy,sizeReceipt:item.sizeReceipt} : {}),spans:item.sourceSpans.filter((s) => s.role==='context' ? i===0 : s.startUtf16<ir.blocks[range.last].endUtf16 && s.endUtf16>ir.blocks[range.first].startUtf16),
-        ...(i===0 ? {qualityReport:item.qualityReport} : {})} : {};
-      db.prepare('INSERT INTO wiki_source_spans(id,doc_id,change_item_id,snapshot_id,start_block,end_block,content_mode,body_hash,details_json) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(id('span'),owner.docId || null,owner.itemId || null,snapshotId,range.first,range.last,
-          item.sourceSpans ? 'edited' : item.body===sourceText(body,ir,item) ? 'preserve' : 'edited',hash(item.body),JSON.stringify(details));
-    }
+    return storedReviewHistory(doc, groups);
   }
   function patchDraft(input,runtime?) {
     const result=patchDraftSync(input);
@@ -730,13 +667,8 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     return transaction(()=>{
       const current=row(session.id),draft=json(current.draft_json);
       if (current.state!=='reviewing' || draft.draftRevision!==session.draft.draftRevision) return review({sessionId:session.id});
-      for (const measurement of measurements) {
-        const item=draft.items.find(item=>item.id===measurement.id);
-        item.sizeReceipt=measurement.sizeReceipt;
-        if (measurement.sizePolicy) item.sizePolicy=measurement.sizePolicy;
-      }
       if (!measurements.length) return review({sessionId:session.id});
-      draft.generationComplete=draft.items.every(item=>item.included===false || validateWikiSizeReceipt(item).status==='verified');
+      applyDraftMeasurements(draft, measurements);
       update(session.id,{draft_json:JSON.stringify(draft)});
       return patchDraftSync({sessionId:session.id,expectedDraftRevision:draft.draftRevision,operations:[]});
     });
@@ -749,70 +681,15 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       revision(draft.draftRevision, input.expectedDraftRevision);
       if (!Array.isArray(input.operations) || input.operations.length > 200) fail('knowledge_invalid_draft_operations');
       const {body, ir} = sourceData(session);
-      const generated = [3,4,5].includes(draft.compositionVersion) ? {body,ir} : withImageDescriptions(body,ir,draft.imageAnalysis || []);
-      for (const op of input.operations) {
-        const index = draft.items.findIndex((item) => item.id === op.itemId);
-        const item = draft.items[index];
-        if (!item) fail('knowledge_item_not_found');
-        if (op.type === 'metadata') {
-          if (op.title != null) item.title = boundedText(op.title, 600, 'title');
-          if (op.summary != null) item.summary = boundedText(op.summary, 2400, 'summary');
-          if (op.path != null) item.path = boundedText(op.path, 600, 'path');
-          if (op.tags != null) {
-            if (!Array.isArray(op.tags) || op.tags.length > 20) fail('knowledge_tags_limit');
-            item.tags = op.tags.map((tag) => boundedText(tag, 160, 'tag'));
-          }
-        } else if (op.type === 'body') {
-          if (hash(item.body) !== op.expectedBodyHash) fail('knowledge_body_conflict');
-          item.body = boundedText(op.body, LIMITS.textBytes, 'draft_body');
-        } else if (op.type === 'included') item.included = op.included === true;
-        else if (op.type === 'confirm') item.acceptedHash = itemReviewHash(draft,item);
-        else if (op.type === 'merge') {
-          const next = draft.items[index + 1];
-          if (!next || item.included === false || next.included === false) fail('knowledge_adjacent_items_required');
-          if (draft.compositionVersion===3) {
-            if (item.qualityReport) {
-              const left=item.qualityReport.independence?.questionSet,right=next.qualityReport?.independence?.questionSet;
-              const combined=left && right ? [...left,...right].filter((q,i,all)=>all.findIndex(other=>JSON.stringify([other.question,other.sourceIds])===JSON.stringify([q.question,q.sourceIds]))===i).map((q,i)=>({...q,id:'q'+i})) : null;
-              item.qualityReport.independence={...item.qualityReport.independence,questionSet:combined};
-            }
-            item.primaryElementIds=[...item.primaryElementIds,...next.primaryElementIds];
-            item.contextElementIds=[...new Set([...item.contextElementIds,...next.contextElementIds])].filter((id) => !item.primaryElementIds.includes(id));
-            const spans=[...item.sourceSpans,...next.sourceSpans];
-            item.sourceSpans=spans.filter((s,i) => spans.findIndex((r) => r.elementId===s.elementId && r.role===s.role)===i && (s.role==='primary' || !item.primaryElementIds.includes(s.elementId)));
-            item.sourceRanges=require('./sourceRanges').ordinalRanges([...sourceRanges(item),...sourceRanges(next)].flatMap((r) => Array.from({length:r.last-r.first+1},(_,i) => r.first+i)));
-          } else if ([4,5].includes(draft.compositionVersion)) {
-            item.sourceRanges=require('./sourceRanges').ordinalRanges([...sourceRanges(item),...sourceRanges(next)].flatMap(r=>Array.from({length:r.last-r.first+1},(_,i)=>r.first+i)));
-            item.sourceSpans=[...item.sourceSpans,...next.sourceSpans].filter((span,i,all)=>all.findIndex(other=>other.startUtf16===span.startUtf16 && other.endUtf16===span.endUtf16)===i);
-          } else if (draft.compositionVersion) item.sourceRanges = [...sourceRanges(item),...sourceRanges(next)].sort((a,b) => a.first-b.first);
-          item.body += (draft.compositionVersion ? '\n\n' : '') + next.body; item.first = Math.min(item.first,next.first); item.last = Math.max(item.last,next.last); delete item.acceptedHash;
-          draft.items.splice(index + 1, 1);
-        } else if (op.type === 'split') {
-          if (draft.compositionVersion) fail('knowledge_split_edited_body');
-          if (item.body !== sliceBlocks(generated.body, generated.ir, item.first, item.last)) fail('knowledge_split_edited_body');
-          const boundary = op.beforeBlock;
-          if (!Number.isInteger(boundary) || boundary <= item.first || boundary > item.last) fail('knowledge_invalid_boundary');
-          const next = {...item, id: id('item'), first: boundary, body: sliceBlocks(generated.body, generated.ir, boundary, item.last),
-            title: item.title + ' (2)', path: item.path.replace(/\.md$/, '-' + id('part').slice(-8) + '.md')};
-          item.last = boundary - 1; item.body = sliceBlocks(generated.body, generated.ir, item.first, item.last);
-          draft.items.splice(index + 1, 0, next);
-        } else fail('knowledge_invalid_draft_operation');
-      }
-      draft.draftRevision++;
-      const coverage = validateDraft(draft, body, ir, maxChars);
+      const coverage = applyDraftOperations(draft, input.operations, body, ir, maxChars);
       // Persist the edited review and the legacy change-set projection together.
       db.prepare('DELETE FROM wiki_change_set_items WHERE change_set_id=?').run(session.change_set_id);
       const temp = store.createWikiChangeSetInDb(db, {
-        changeSetId: id('projection'), title: 'Review projection', documents: draft.items.map((item) => ({
-          itemId: item.id, path: item.path, title: item.title, summary: item.summary, tags: item.tags, bodyMarkdown: item.body
-        }))
+        changeSetId: id('projection'), title: 'Review projection', documents: changeSetDocuments(draft.items)
       });
       db.prepare('UPDATE wiki_change_set_items SET change_set_id=? WHERE change_set_id=?').run(session.change_set_id, temp.id);
       db.prepare('DELETE FROM wiki_change_sets WHERE id=?').run(temp.id);
-      for (const item of draft.items) {
-        persistSpans(item,session.snapshot_id,body,ir,{itemId:item.id});
-        for (const image of managedImages(item.body)) addRef(db, {change_item_id: item.id}, image.blobId, 'image', image.occurrenceId);
-      }
+      persistChangeItemSources(db, draft.items, session.snapshot_id, body, ir);
       db.prepare('UPDATE wiki_change_sets SET draft_revision=?,coverage_json=?,updated_at=? WHERE id=?').run(draft.draftRevision, JSON.stringify(coverage), now(), session.change_set_id);
       update(session.id, {draft_json: JSON.stringify(draft), revision: session.revision + 1});
       return review({sessionId: session.id});
@@ -825,15 +702,9 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     const inputDigest = hash(JSON.stringify(input));
     const old = db.prepare('SELECT * FROM wiki_change_set_apply_requests WHERE request_id=?').get(requestId);
     if (old) { if (old.input_digest !== inputDigest) fail('knowledge_request_conflict'); return json(old.receipt_json); }
-    const {snapshot, body, ir} = sourceData(session);
+    const source = sourceData(session);
     const draft = json(session.draft_json);
-    revision(draft.draftRevision, input.expectedDraftRevision);
-    revision(draft.planRevision, input.expectedPlanRevision);
-    if (snapshot.digest !== input.expectedSnapshotDigest) fail('knowledge_snapshot_conflict');
-    const coverage = validateDraft(draft, body, ir, maxChars);
-    if (!coverage.valid || coverage.digest !== input.reviewDigest) fail('knowledge_review_changed');
-    const included = draft.items.filter((item) => item.included !== false);
-    if (new Set(input.includedItemIds).size !== included.length || included.some((item) => !input.includedItemIds.includes(item.id))) fail('knowledge_apply_selection_changed');
+    const {coverage, included} = prepareApplySelection(input, draft, source, maxChars);
     // No file I/O, provider calls, or parsing inside the apply transaction.
     for (const image of included.flatMap((item) => managedImages(item.body))) readBlob(root, db, image.blobId, LIMITS.imageBytes);
     return transaction(() => {
@@ -849,22 +720,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
       }
       if (db.prepare('SELECT 1 FROM wiki_change_set_apply_requests WHERE change_set_id=?').get(session.change_set_id)) fail('knowledge_already_applied');
       for (const item of included) if (store.getDocById(db, item.path) && item.path !== targetWiki?.path) fail('knowledge_destination_exists');
-      const docs = included.map((item) => {
-        const payload = {
-          path: item.path, layer: 'wiki', ...(targetWiki?.path === item.path ? {} : {type:'concept'}), title: item.title, summary: item.summary, tags: item.tags, bodyMarkdown: item.body,
-          ...(draft.wikiOnly ? {managementMode:'human_curated',freshnessStatus:'current'} : {sourcePath: raw.path, sourceRevision: snapshot.source_revision, sourceHash: snapshot.source_content_hash})
-        };
-        const doc = targetWiki?.path === item.path ? store.updateDocRow(db,targetWiki.id,payload,
-          item.sizePolicy ? {skipWikiSizeValidation:true} : {}) : store.insertDocRow(db,payload);
-        // Attachment ownership and backup reachability survive AI edits without a Source document.
-        persistSpans(item,snapshot.id,body,ir,{docId:doc.id});
-        for (const ref of db.prepare("SELECT * FROM wiki_blob_refs WHERE doc_id=? AND purpose='image'").all(doc.id)) {
-          const analyses = (draft.imageAnalysis || []).filter((record) => record.blobId === ref.blob_id &&
-            ir.images.some((image) => image.occurrenceId === record.occurrenceId && sourceRanges(item).some((range) => image.startUtf16 >= ir.blocks[range.first].startUtf16 && image.endUtf16 <= ir.blocks[range.last].endUtf16)));
-          if (analyses.length) db.prepare('UPDATE wiki_blob_refs SET metadata_json=? WHERE id=?').run(JSON.stringify({...json(ref.metadata_json,{}),imageAnalysis:analyses}),ref.id);
-        }
-        return doc;
-      });
+      const docs = included.map((item) => writeAppliedWiki(db, item, draft, source, raw, targetWiki));
       const receipt = {kind: 'wiki_batch', requestId, changeSetId: session.change_set_id, sourceId: raw.id,
         sourcePath: raw.path, wikiIds: docs.map((doc) => doc.id), paths: docs.map((doc) => doc.path), appliedAt: now(), coverage};
       db.prepare('INSERT INTO wiki_change_set_apply_requests VALUES(?,?,?,?,?)').run(requestId, session.change_set_id, inputDigest, JSON.stringify(receipt), now());

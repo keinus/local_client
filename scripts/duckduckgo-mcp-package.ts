@@ -143,6 +143,10 @@ function countMatches(value, pattern) {
 function patchDuckDuckGoServer(source) {
   const text = String(source || '');
   const fastMcpImport = 'from mcp.server.fastmcp import FastMCP, Context';
+  const upstreamSearchBaseUrl = /^    BASE_URL = "https:\/\/html\.duckduckgo\.com\/html"$/gm;
+  if (countMatches(text, upstreamSearchBaseUrl) !== 1) {
+    throw new Error('duckduckgo_upstream_shape_changed');
+  }
   if (countMatches(text, /from mcp\.server\.fastmcp import FastMCP, Context/g) !== 1) {
     throw new Error('duckduckgo_upstream_shape_changed');
   }
@@ -166,6 +170,8 @@ function patchDuckDuckGoServer(source) {
     throw new Error('duckduckgo_upstream_shape_changed');
   }
   return text
+    // DuckDuckGo's HTML search form submits POST requests to the trailing-slash path.
+    .replace(upstreamSearchBaseUrl, '    BASE_URL = "https://html.duckduckgo.com/html/"')
     .replace(
       fastMcpImport,
       [
@@ -420,8 +426,9 @@ function writeThirdPartyNotices(lock, licenseRows, targetPath) {
   const lines = [
     'PersonalArchive DuckDuckGo MCP - Third-Party Notices',
     '',
-    'All Python wheels are redistributed in unmodified archive form before',
-    'installation, except for the documented DuckDuckGo MCP tool annotation patch.',
+    'Python dependencies are installed from the locked wheels below. The installed',
+    'DuckDuckGo MCP server includes the search URL and tool annotation adjustments',
+    'documented in the package README.',
     ''
   ];
   for (const row of lock.wheels) {

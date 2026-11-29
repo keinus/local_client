@@ -421,6 +421,18 @@ function main() {
   const hotMerged = mergeHotReloadableConfig(hotCurrent, hotSaved);
   assert(hotMerged.apiPaths.upstreamChatCompletionsPath === '/local/hot/chat', 'apiPaths should hot reload from saved config');
   validateRuntimeConfig(baseConfig());
+  expectInvalid((cfg) => {
+    cfg.upstream.timeoutMs = 0;
+    cfg.rag.upstreamMaxBytes = 1;
+  }, 'upstream.timeoutMs');
+  expectInvalid((cfg) => {
+    cfg.rag.upstreamMaxBytes = 1;
+    cfg.wiki.databaseMode = 'invalid';
+  }, 'rag.upstreamMaxBytes');
+  expectInvalid((cfg) => {
+    cfg.wiki.databaseMode = 'invalid';
+    cfg.upstream.profileId = '';
+  }, 'wiki.databaseMode');
   const maxContext = normalizeRagSettings({
     contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
     contextDocsMaxChars: MAX_CONTEXT_BUDGET_CHARS

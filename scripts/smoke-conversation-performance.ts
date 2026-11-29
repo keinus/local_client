@@ -5,6 +5,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn, execFileSync } = require('node:child_process');
 const esbuild = require('esbuild');
+const { KNOWLEDGE_STYLE_FILES, RENDERER_STYLE_FILES } = require('./renderer-style-sources');
 const { CdpClient, findFreePort, waitForDebugger, assert } = require('./cdp-smoke-utils');
 
 // Exercise the real renderer in isolated Chrome, without provider calls or user data.
@@ -22,6 +23,7 @@ async function main() {
   const affected = new Set([
     'renderer/chat-markdown-viewer.tsx', 'renderer/shared/citations.ts',
     'renderer/features/chat/messages-view.ts', 'renderer/features/chat/sources-view.ts',
+    'renderer/features/chat/view.ts', 'renderer/styles.css',
     'renderer/features/agentic/transcript.ts', 'renderer/features/agentic/transcript-view.ts',
     'renderer/features/agentic/view.ts', 'renderer/features/agentic/execution-log-view.ts',
     'renderer/styles-v3/60-knowledge.css'
@@ -53,8 +55,10 @@ async function main() {
       resolveDir: path.join(root, 'renderer'), loader: 'ts' } }),
     esbuild.build({ ...options, entryPoints: [path.join(root, 'renderer/chat-markdown-viewer.tsx')], jsx: 'automatic', minify: true })
   ]);
-  const styles = ['renderer/styles.css', ...fs.readdirSync(path.join(root, 'renderer/styles-v3')).sort()
-    .map((name) => 'renderer/styles-v3/' + name)].map(readRendererFile).join('\n');
+  const splitKnowledgeStyles = KNOWLEDGE_STYLE_FILES.slice(1);
+  const styleFiles = RENDERER_STYLE_FILES.filter((name) => !baseline || !splitKnowledgeStyles.includes(name));
+  const styles = ['renderer/styles.css', ...styleFiles.map((name) => 'renderer/styles-v3/' + name)]
+    .map(readRendererFile).join('\n');
   const html = fs.readFileSync(path.join(root, 'renderer/index.html'), 'utf8')
     .replace('</head>', '<link rel="stylesheet" href="/styles.css"></head>')
     .replace('</body>', '<script src="/markdown.js"></script><script src="/app.js"></script></body>');

@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { readKnowledgeStyles } = require('./renderer-style-sources');
 
 const root = path.resolve(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -25,11 +26,12 @@ function markdownSection(text, startHeading, nextHeading) {
 
 function main() {
   const view = read('renderer/features/knowledge/view.ts');
-  const styles = read('renderer/styles-v3/60-knowledge.css');
+  const styles = readKnowledgeStyles(root);
   const markdownStyles = read('renderer/styles-v3/80-markdown.css');
   const responsive = styles;
   const controller = read('renderer/features/knowledge/controller.ts');
   const events = read('renderer/features/knowledge/events.ts');
+  const readerEvents = read('renderer/features/knowledge/reader-events.ts');
   const editor = read('renderer/features/knowledge/editor.ts');
   const composer = read('renderer/features/knowledge/wiki-workspace-view.ts');
   const readmeKnowledge = markdownSection(read('README.md'), '### Knowledge', '### Agentic');
@@ -85,8 +87,8 @@ function main() {
   const enterStart = events.indexOf("if (wikiSearchInput && event.key === 'Enter')");
   const enterSelection = events.slice(enterStart, events.indexOf("if (event.target.id === 'wikiRawSearch' && event.key === 'Enter')", enterStart));
   assert(enterSelection.indexOf('renderKnowledgeWorkbench();') < enterSelection.indexOf('void loadWikiDocDetail(target.path)'), 'Enter selection must render its closed drawer/loading state before detail loading settles');
-  assert(events.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
-  assert(events.includes('const wikiSelectDocButton'), 'selection should route through document loading');
+  assert(readerEvents.includes('const wikiRetryDocumentButton'), 'retry should route through document loading');
+  assert(readerEvents.includes('const wikiSelectDocButton'), 'selection should route through document loading');
   assert(view.includes('role="listbox"'), 'Wiki search results should expose a listbox');
   assert(view.includes('role="option"'), 'Wiki search results should expose options');
   assert(view.includes('aria-activedescendant'), 'Wiki search input should expose active result');

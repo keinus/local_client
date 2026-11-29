@@ -99,7 +99,7 @@ async function main() {
     }
 
     const repoRoot = path.resolve(__dirname, '..', '..');
-    const wikiSource = fs.readFileSync(path.join(repoRoot, 'src', 'wikiStore.ts'), 'utf8');
+    const wikiSource = fs.readFileSync(path.join(repoRoot, 'src', 'wiki', 'schema.ts'), 'utf8');
     const agenticSource = fs.readFileSync(path.join(repoRoot, 'src', 'agentic', 'sessionDb.ts'), 'utf8');
     const historySource = fs.readFileSync(path.join(repoRoot, 'src', 'historyStore.ts'), 'utf8');
     assert(!wikiSource.includes('ALTER TABLE'), 'wiki schema must not contain in-place migrations');
