@@ -17,7 +17,7 @@
 - FP32 ONNX export revision: [`f57824feb605e636706fa0e215efa4a20997a163`](https://huggingface.co/pos090011/multilingual-e5-small-ko-v2-onnx/tree/f57824feb605e636706fa0e215efa4a20997a163)
 - Bundle directory: `resources/models/transformers/dragonkue/multilingual-e5-small-ko-v2/`
 
-번들에는 모델 설정, 토크나이저, WebGPU 및 CPU용 `onnx/model.onnx`와 CPU용 `onnx/model_quantized.onnx`가 들어 있습니다. Q8 파일은 FP32 ONNX를 ONNX Runtime 1.24.3에서 채널별 동적 QInt8로 양자화했습니다.
+번들에는 모델 설정, 토크나이저, CPU용 `onnx/model_quantized.onnx`가 들어 있습니다. Q8 파일은 FP32 ONNX를 ONNX Runtime 1.24.3에서 채널별 동적 QInt8로 양자화했습니다.
 
 ## onnx-community/gte-multilingual-reranker-base
 

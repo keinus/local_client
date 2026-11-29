@@ -1,4 +1,5 @@
 const { BYTES_PER_MB } = require('../../../shared/attachments');
+const { PERSONAL_SYSTEM_PROMPT_MAX_CHARS } = require('../../../../src/chatRequestPolicy');
 const { settingRow, numberSetting, toggleSetting, sectionLink } = require('../settings-markup');
 
 function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
@@ -6,8 +7,18 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
     const config = state.configSnapshot?.saved?.agentic || state.configSnapshot?.applied?.agentic || {};
     const manualApproval = config.approvals?.executionMode === 'manual';
     return `
-      <section class="admin-page-panel" data-admin-page-panel="settings" aria-labelledby="admin-retrieval-defaults-heading">
-        <section class="admin-sheet admin-sheet-end">
+      <div class="admin-page-panel" data-admin-page-panel="settings">
+        <section class="admin-sheet admin-sheet-end" aria-labelledby="admin-chat-instructions-heading">
+          <header class="admin-section-heading">
+            <h2 id="admin-chat-instructions-heading" tabindex="-1">채팅 지침</h2>
+          </header>
+          <div class="admin-settings-list">
+            ${settingRow('adminPersonalSystemPrompt', '개인 시스템 프롬프트',
+              `<textarea id="adminPersonalSystemPrompt" rows="4" maxlength="${PERSONAL_SYSTEM_PROMPT_MAX_CHARS}" aria-describedby="adminPersonalSystemPromptHint" placeholder="핵심을 먼저 답하고 근거를 목록으로 정리해 주세요."></textarea>`,
+              '채팅의 기본 지침에 추가됩니다. 비워 두면 기본 지침만 사용합니다.')}
+          </div>
+        </section>
+        <section class="admin-sheet admin-sheet-end" aria-labelledby="admin-retrieval-defaults-heading">
           <header class="admin-section-heading">
             <h2 id="admin-retrieval-defaults-heading" tabindex="-1">검색과 실행 기본값</h2>
             <div class="admin-inline-controls">
@@ -28,7 +39,7 @@ function createAdminRetrievalPage({ state, configHelpers, jobsView }) {
               </select>`, '에이전트가 로컬 파일을 변경하거나 명령을 실행할 때 적용합니다.')}
           </div>
         </section>
-      </section>`;
+      </div>`;
   }
 
   function retrievalPageHtml() {

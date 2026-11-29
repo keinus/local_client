@@ -52,7 +52,7 @@ function baseConfig() {
       embeddingProvider: 'local_transformers',
       embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
       embeddingDimensions: 384,
-      embeddingDevice: 'auto',
+      embeddingDevice: 'cpu',
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
@@ -133,7 +133,7 @@ function main() {
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'default embedding model should be the Korean E5 fine-tune');
   assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for the Korean E5 model');
-  assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
+  assert(defaults.wiki.embeddingDevice === 'cpu', 'default embedding device should be cpu');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
   assert(defaults.wiki.embeddingBatchMode === 'auto', 'embedding batch mode should default to auto');
   assert(defaults.wiki.embeddingBatchSize === 16 && defaults.wiki.embeddingMaxBatchSize === 32,
@@ -206,17 +206,28 @@ function main() {
   const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-fresh-'));
   const freshConfig = loadRuntimeConfig(freshRoot);
   const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
+  assert(freshConfig.chat?.personalSystemPrompt === '', 'personal system prompt must default to empty');
   assert(freshConfig.rag.upstreamMaxBytes === 100000, 'fresh config should load default upstreamMaxBytes');
   assert(freshConfig.wiki.annRefineFactor === 10 && freshPersisted.wiki.annRefineFactor === 10,
     'fresh config should load and persist ANN refinement 10');
   assert(freshPersisted.rag.upstreamMaxBytes === 100000, 'fresh persisted config should write upstreamMaxBytes');
   const legacyAnnConfig = { ...freshPersisted, wiki: { ...freshPersisted.wiki } };
+  delete legacyAnnConfig.chat;
   delete legacyAnnConfig.wiki.annRefineFactor;
   fs.writeFileSync(path.join(freshRoot, 'app-config.json'), JSON.stringify(legacyAnnConfig));
   assert(loadRuntimeConfig(freshRoot).wiki.annRefineFactor === 10, 'legacy config should load ANN refinement 10');
+  assert(loadRuntimeConfig(freshRoot).chat?.personalSystemPrompt === '', 'legacy config should load without a personal prompt');
   legacyAnnConfig.wiki.annRefineFactor = 2;
   fs.writeFileSync(path.join(freshRoot, 'app-config.json'), JSON.stringify(legacyAnnConfig));
   assert(loadRuntimeConfig(freshRoot).wiki.annRefineFactor === 2, 'persisted ANN refinement override must be preserved');
+  const personalPrompt = '한국어로 답해 주세요.\n근거를 함께 적어 주세요.';
+  const savedChat = saveRuntimeConfig(freshRoot, { ...freshConfig, chat: { personalSystemPrompt: personalPrompt } });
+  assert(loadRuntimeConfig(freshRoot).chat.personalSystemPrompt === personalPrompt, 'personal instructions must retain newlines after saving');
+  assert(mergeHotReloadableConfig(freshConfig, savedChat).chat.personalSystemPrompt === personalPrompt, 'personal instructions must hot reload');
+  for (const invalidPrompt of [null, 42, 'x'.repeat(4001)]) {
+    expectFailure(() => saveRuntimeConfig(freshRoot, { ...savedChat, chat: { personalSystemPrompt: invalidPrompt } }), 'chat.personalSystemPrompt');
+  }
+  assert(loadRuntimeConfig(freshRoot).chat.personalSystemPrompt === personalPrompt, 'invalid changes must preserve the saved prompt');
 
   const envBackup = {
     baseUrl: process.env.UPSTREAM_BASE_URL,
@@ -304,6 +315,8 @@ function main() {
   persisted.wiki.semanticSearchEnabled = false;
   persisted.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
   persisted.wiki.embeddingDimensions = 0;
+  persisted.wiki.embeddingDevice = 'webgpu';
+  persisted.wiki.embeddingDtype = 'fp32';
   persisted.wiki.semanticLimit = 20;
   Object.assign(persisted.wiki, {
     rerankEnabled: false,
@@ -330,8 +343,8 @@ function main() {
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
   assert(migrated.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'persisted multilingual E5 should migrate to the Korean E5 fine-tune');
   assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
-  assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
-  assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
+  assert(migrated.wiki.embeddingDevice === 'cpu', 'persisted WebGPU setting should migrate to cpu');
+  assert(migrated.wiki.embeddingDtype === 'q8', 'persisted FP32 setting should migrate to q8');
   assert(migrated.wiki.searchSyncMode === 'after_commit', 'search projection sync should keep the current after-commit default');
   assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'vectorSyncMode'), 'legacy vector sync mode should be discarded');
   assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'vectorSyncModeVersion'), 'legacy vector sync mode version should be discarded');
@@ -408,6 +421,18 @@ function main() {
   const hotMerged = mergeHotReloadableConfig(hotCurrent, hotSaved);
   assert(hotMerged.apiPaths.upstreamChatCompletionsPath === '/local/hot/chat', 'apiPaths should hot reload from saved config');
   validateRuntimeConfig(baseConfig());
+  expectInvalid((cfg) => {
+    cfg.upstream.timeoutMs = 0;
+    cfg.rag.upstreamMaxBytes = 1;
+  }, 'upstream.timeoutMs');
+  expectInvalid((cfg) => {
+    cfg.rag.upstreamMaxBytes = 1;
+    cfg.wiki.databaseMode = 'invalid';
+  }, 'rag.upstreamMaxBytes');
+  expectInvalid((cfg) => {
+    cfg.wiki.databaseMode = 'invalid';
+    cfg.upstream.profileId = '';
+  }, 'wiki.databaseMode');
   const maxContext = normalizeRagSettings({
     contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
     contextDocsMaxChars: MAX_CONTEXT_BUDGET_CHARS
@@ -515,15 +540,15 @@ function main() {
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
   localEmbeddingConfig.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
   localEmbeddingConfig.wiki.embeddingDimensions = 384;
-  localEmbeddingConfig.wiki.embeddingDevice = 'webgpu';
+  localEmbeddingConfig.wiki.embeddingDevice = 'cpu';
   localEmbeddingConfig.wiki.embeddingDtype = 'q8';
   localEmbeddingConfig.wiki.embeddingBaseUrl = '';
   validateRuntimeConfig(localEmbeddingConfig);
   expectInvalid((c) => {
-    c.wiki.embeddingDevice = 'cuda';
+    c.wiki.embeddingDevice = 'webgpu';
   }, 'wiki.embeddingDevice');
   expectInvalid((c) => {
-    c.wiki.embeddingDtype = 'fp16';
+    c.wiki.embeddingDtype = 'fp32';
   }, 'wiki.embeddingDtype');
   expectInvalid((c) => {
     c.wiki.embeddingProvider = 'openai_compatible';

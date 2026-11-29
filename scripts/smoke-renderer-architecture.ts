@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const ts = require('typescript');
+const { readKnowledgeStyles } = require('./renderer-style-sources');
 const {
   readRendererSources,
   rendererFilesContaining,
@@ -171,7 +172,7 @@ const phase2OwnerContracts = [
     'shouldKeepScrollAtBottom', 'restoreScrollablePosition'
   ]],
   ['renderer/shared/citations.ts', [
-    'normalizeRagCitationId', 'usedRagCitationIds', 'wikiPathFromCitation',
+    'normalizeRagCitationId', 'isRagCitationSeparatorText', 'usedRagCitationIds', 'wikiPathFromCitation',
     'buildRagCitationMap', 'buildMarkdownCitationMap'
   ]],
   ['renderer/shared/agentic-events.ts', [
@@ -387,7 +388,7 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/settings-markup.ts', ['../../shared/format']],
   ['renderer/features/admin/pages/ai-connection.ts', ['../settings-markup', '../../../shared/dom', '../../../shared/format']],
   ['renderer/features/admin/pages/retrieval.ts', [
-    '../settings-markup', '../../../shared/attachments'
+    '../settings-markup', '../../../shared/attachments', '../../../../src/chatRequestPolicy'
   ]],
   ['renderer/features/admin/pages/operations.ts', ['../interaction', '../settings-markup']],
   ['renderer/features/admin/agentic-admin.ts', [
@@ -438,16 +439,23 @@ const phase4OwnerContracts = [
     'showChatWikiDraftModal', 'renderMessages', 'closeChatCitationModal',
     'citationMetaHtml', 'showChatCitationModal', 'handleChatCitationClick'
   ]],
-  ['renderer/features/chat/view.ts', [
-    'createChatView', 'mergeWorkspaceConversationRenderOptions',
-    'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
+  ['renderer/features/chat/composer-view.ts', [
+    'createChatComposerView',
     'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
-    'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
-    'workspacePromptMaxHeight', 'resizeWorkspacePrompt',
+    'workspacePromptMaxHeight', 'resizeWorkspacePrompt'
+  ]],
+  ['renderer/features/chat/conversation-list-view.ts', [
+    'createConversationListView',
     'workspaceChatScrollElement', 'markWorkspaceChatProgrammaticScroll',
     'isWorkspaceChatProgrammaticScroll', 'rememberWorkspaceChatScroll',
     'workspaceChatScrollTopBeforeRender', 'syncWorkspaceChatScrollAfterRender',
     'restoreWorkspaceChatScrollAfterRender', 'shouldHonorAsyncWorkspaceForceScroll',
+    'filteredThreads', 'renderThreadList'
+  ]],
+  ['renderer/features/chat/view.ts', [
+    'createChatView', 'mergeWorkspaceConversationRenderOptions',
+    'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
+    'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
     'syncWorkspaceRangePair', 'renderWorkspaceTuningUi', 'workspaceRagModeLabel',
     'workspaceRagTone', 'workspaceRetrievalLabel', 'currentChatStatusLabel',
     'chatStatusTone', 'chatStatusDetail', 'currentThreadRecord',
@@ -457,8 +465,8 @@ const phase4OwnerContracts = [
     'syncChatComposerState', 'normalizeSessionTuningValue',
     'hasDuplicateChatAttachment', 'addChatAttachmentFiles',
     'removeChatAttachment', 'renderChatAttachmentPreview',
-    'currentSessionPresetKey', 'filteredThreads', 'renderSessionPresetButtons',
-    'renderModelSelect', 'renderThreadList', 'renderWorkspaceSidebar',
+    'currentSessionPresetKey', 'renderSessionPresetButtons',
+    'renderModelSelect', 'renderWorkspaceSidebar',
     'renderWorkspaceModeUi', 'renderWorkspaceConversation', 'syncChatControls',
     'mountChatView'
   ]],
@@ -485,6 +493,8 @@ const phase4ExportContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
   ['renderer/features/chat/rag.ts', ['createChatRag']],
   ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
+  ['renderer/features/chat/composer-view.ts', ['createChatComposerView']],
+  ['renderer/features/chat/conversation-list-view.ts', ['createConversationListView']],
   ['renderer/features/chat/view.ts', ['createChatView']],
   ['renderer/features/chat/controller.ts', ['createChatController']],
   ['renderer/features/chat/events.ts', ['bindChatEvents']],
@@ -644,7 +654,9 @@ const phase5DependencyContracts = [
   ['renderer/features/knowledge/add-data.ts', []],
   ['renderer/features/knowledge/view.ts', ['./icons']],
   ['renderer/features/knowledge/controller.ts', ['./restore-preview', './confirm-delete']],
-  ['renderer/features/knowledge/events.ts', []],
+  ['renderer/features/knowledge/events.ts', [
+    './catalog-events', './add-data-events', './reader-events', './editor-events', './review-events'
+  ]],
   ['renderer/features/knowledge/index.ts', [
     './review', './layout', './library', './catalog', './tree', './editor', './import', './add-data',
     './view', './controller', './events', './editor-find', './rich-import', './asset-library', './rag-search', './review-history', './aged'
@@ -1197,6 +1209,7 @@ function checkDependencyRules() {
   withFixture({
     'renderer/features/chat/controller.ts': "require('../../../src/chatRequestPolicy');\n",
     'renderer/features/chat/view.ts': "require('../../../src/chatRequestPolicy');\n",
+    'renderer/features/admin/pages/retrieval.ts': "require('../../../../src/chatRequestPolicy');\n",
     'src/chatRequestPolicy.ts': 'module.exports = {};\n'
   }, (fixtureRoot) => {
     const violations = rendererDependencyViolations(fixtureRoot);
@@ -2467,13 +2480,16 @@ function main() {
       'run();',
       ''
     ].join('\n'), 'utf8');
+    fs.writeFileSync(path.join(rendererDir, 'chat-markdown-viewer.tsx'), 'export const sample = <div>{missingMarkdownName}</div>;\n', 'utf8');
 
     const issues = unresolvedRendererIdentifiers(fixtureRoot);
-    assert(issues.length === 1, `expected 1 unresolved identifier, got ${JSON.stringify(issues)}`);
-    assert(issues[0].relativePath === 'renderer/app.ts', 'unresolved identifier path mismatch');
-    assert(issues[0].line === 4, `unresolved identifier line mismatch: ${issues[0].line}`);
-    assert(issues[0].column === 3, `unresolved identifier column mismatch: ${issues[0].column}`);
-    assert(issues[0].name === 'missingRendererName', `unresolved identifier name mismatch: ${issues[0].name}`);
+    assert(issues.length === 2, `expected 2 unresolved identifiers, got ${JSON.stringify(issues)}`);
+    const appIssue = issues.find(issue => issue.relativePath === 'renderer/app.ts');
+    assert(appIssue?.line === 4, `unresolved identifier line mismatch: ${appIssue?.line}`);
+    assert(appIssue.column === 3, `unresolved identifier column mismatch: ${appIssue.column}`);
+    assert(appIssue.name === 'missingRendererName', `unresolved identifier name mismatch: ${appIssue.name}`);
+    assert(issues.some(issue => issue.relativePath === 'renderer/chat-markdown-viewer.tsx' && issue.name === 'missingMarkdownName'),
+      `unresolved Markdown viewer identifier missing: ${JSON.stringify(issues)}`);
   } finally {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
   }
@@ -2486,10 +2502,7 @@ function main() {
     'createKnowledgeLayout'
   );
   const knowledgeViewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
-  const knowledgeStylesText = fs.readFileSync(
-    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
-    'utf8'
-  );
+  const knowledgeStylesText = readKnowledgeStyles(repoRoot);
   const markdownStylesText = fs.readFileSync(
     path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'),
     'utf8'

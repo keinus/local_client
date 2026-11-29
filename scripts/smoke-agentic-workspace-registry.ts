@@ -5,10 +5,12 @@ const path = require('node:path');
 const {
   ensureAgenticWorkspace,
   getAgenticWorkspace,
+  refreshWorkspaceMemoryContext,
   listAgenticWorkspaces,
   publicAgenticWorkspace,
   registryPath
 } = require('../src/agentic/workspaceRegistry');
+const { ensureSshWorkspace, saveSshWorkspacePolicy } = require('../src/agentic/ssh/sshWorkspaceRegistry');
 const {
   ensureWorkspacePolicy,
   loadWorkspacePolicy,
@@ -117,6 +119,16 @@ function main() {
   assert(exposed.id === first.id, 'public workspace should expose id');
   assert(!Object.prototype.hasOwnProperty.call(exposed, 'root'), 'public workspace should not expose raw root');
   assert(exposed.policy.writeMode === 'ask', 'public workspace should expose policy summary');
+  const localContext = { workspaceId: first.id, workspaceRoot: first.root };
+  assert(refreshWorkspaceMemoryContext(dataRoot, localContext).policy.denyPatterns.includes('build'), 'memory uses the latest local policy');
+  const ssh = ensureSshWorkspace(dataRoot, { targetId: 'test-host', hostFingerprint: 'test-fingerprint', canonicalRoot: '/srv/project' });
+  const remoteContext = { kind: 'ssh', workspaceId: ssh.id, workspaceRoot: ssh.canonicalRoot, backend: {} };
+  saveSshWorkspacePolicy(dataRoot, ssh.id, { ...ssh.policy, writeMode: 'deny' });
+  const fresh = refreshWorkspaceMemoryContext(dataRoot, remoteContext);
+  assert(fresh.policy.writeMode === 'deny' && fresh.backend === remoteContext.backend, 'memory uses the latest SSH policy and the active backend');
+  require('node:assert/strict').throws(() => refreshWorkspaceMemoryContext(dataRoot, { ...remoteContext, workspaceRoot: '/other' }), /workspace_changed/);
+  fs.writeFileSync(policyJsonPath, '{', 'utf8');
+  require('node:assert/strict').throws(() => refreshWorkspaceMemoryContext(dataRoot, localContext), /policy_unavailable/, 'a damaged policy must not grant the default background write permission');
 
   console.log(JSON.stringify({ ok: true, workspaceId: first.id, symlinkChecked, internalSymlinkChecked }));
 }

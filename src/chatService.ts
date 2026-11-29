@@ -1,4 +1,4 @@
-const { normalizeDesktopChatRequest } = require('./chatRequestPolicy');
+const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const { createChatResponse } = require('./chatResponse');
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -18,16 +18,17 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { getUpstreamLlmClient } = require('./upstreamLlmClient');
 const { llmTransportErrorMessage } = require('./llmTransportErrors');
-const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { shiftSseFrames } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
-const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
-const { auditCitations } = require('./citationAudit');
-const { createAgenticRunId, summarizeAgenticEvents } = require('./agentic/runEvents');
-const { executeAgenticRun } = require('./agentic/agenticRunService');
-const { createAgenticSessionStore } = require('./agentic/sessionStore');
-const { getAgenticWorkspace, agenticWorkspaceStorageRoot } = require('./agentic/workspaceRegistry');
-const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
+const { assistantPartsFromMessage, textFromTextPartsOnly } = require('./thinkingContent');
+const { createTurnHistory, reasoningMetadata } = require('./chat/turnHistory');
+const { compactLogField, summarizeRagHit, summarizeRagTrace, ragTraceHeaderValue, compactRagTraceForHeader } = require('./chat/ragDiagnostics');
+const { prepareAgenticChatWorkspace, runAgenticChat, compactAgenticEvent, agenticEventLogLabel, logAgenticRecoveryDetail } = require('./chat/agenticCompatibility');
+const {
+  jsonError, writeJson, writeSseHeaders, startSseHeartbeat, createChunk, cryptoRandomId,
+  completionPayloadWithText, reasoningTextFromDelta, visibleDeltaText
+} = require('./chat/responseOutput');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
@@ -69,30 +70,11 @@ function preloadRagModules() {
   return ragPreloadState;
 }
 
-function jsonError(res, status, message, code, type = 'invalid_request_error') {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(
-    JSON.stringify({
-      error: {
-        message,
-        type,
-        param: null,
-        code
-      }
-    })
-  );
-}
-
 function requestId() {
   return crypto.randomUUID();
 }
 
 const extractTextContent = textFromTextPartsOnly;
-
-function writeJson(res, status, payload) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(payload));
-}
 
 function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) {
   const message = payload?.choices?.[0]?.message || {};
@@ -102,10 +84,6 @@ function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) 
 function extractAssistantTextFromCompletionPayload(payload, options: any = {}) {
   const parts = extractAssistantPartsFromCompletionPayload(payload, options);
   return parts.content;
-}
-
-function reasoningTextFromDelta(delta) {
-  return messageReasoningText(delta, { preserveWhitespace: true });
 }
 
 function resolveKbSelection(reqHeaders, metadata, defaults) {
@@ -151,319 +129,6 @@ function sanitizeChatAttachmentList(value) {
     .slice(0, MAX_CHAT_IMAGE_PARTS)
     .map((row) => sanitizeChatAttachmentMetadata(row))
     .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
-}
-
-function compactLogField(value, maxChars = 96) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!text) return '-';
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(1, maxChars - 3))}...`;
-}
-
-function eventTextField(value, maxChars = 1200) {
-  const text = String(value || '');
-  if (text.length <= maxChars) return text;
-  return text.slice(0, Math.max(1, maxChars));
-}
-
-function collectRetrievalWarnings(hits) {
-  return [...new Set((Array.isArray(hits) ? hits : []).map((hit) => String(hit?.retrieval_warning || '').trim()).filter(Boolean))];
-}
-
-function summarizeRagHit(kind, hits) {
-  const rows = Array.isArray(hits) ? hits : [];
-  if (!rows.length) {
-    return `${kind}_hits=0`;
-  }
-
-  const top = rows[0] || {};
-  const warnings = collectRetrievalWarnings(rows);
-  const denseBackend = String(top?.dense_backend || '-');
-  const sparseBackend = String(top?.sparse_backend || '-');
-  const topRef =
-    kind === 'doc' || kind === 'wiki'
-      ? compactLogField(top?.title || top?.source_uri || top?.matched_child_id || '')
-      : compactLogField(top?.repo_rel_path || top?.path || '');
-  const topScore = Number(top?.score ?? 0);
-  const topClass = compactLogField(top?.query_class || '', 24);
-  const expansionProvider = compactLogField(top?.query_expansion_effective_provider || top?.query_expansion_provider || '', 24);
-  return [
-    `${kind}_hits=${rows.length}`,
-    `${kind}_backend=${denseBackend}+${sparseBackend}`,
-    `${kind}_degraded=${Boolean(rows.some((row) => row?.degraded_mode))}`,
-    `${kind}_warn=${compactLogField(warnings.join(','), 64)}`,
-    `${kind}_class=${topClass}`,
-    `${kind}_expand=${expansionProvider}`,
-    `${kind}_top=${topRef}`,
-    `${kind}_score=${topScore.toFixed(3)}`
-  ].join(' ');
-}
-
-function summarizeRagTrace(trace: any = {}) {
-  if (!trace || typeof trace !== 'object') return 'rag_trace=-';
-  const timings = trace.timings && typeof trace.timings === 'object' ? trace.timings : {};
-  return [
-    `retrieved=${Number(trace.retrieved_count || 0)}`,
-    `selected=${Number(trace.selected_before_budget_count || 0)}`,
-    `included=${Number(trace.included_count || 0)}`,
-    `compacted=${Number(trace.compacted_count || 0)}`,
-    `clipped=${Number(trace.clipped_count || 0)}`,
-    `omitted=${Number(trace.omitted_count || 0)}`,
-    `chars=${Number(trace.context_chars || 0)}`,
-    `docs_budget=${Number(trace.context_docs_budget || 0)}`,
-    `total_ms=${Number(timings.provider_worker_total_ms || timings.total_ms || 0)}`,
-    `pre_search_ms=${Number(timings.pre_search_ms || 0)}`,
-    `search_ms=${Number(timings.search_ms || timings.search_total_ms || 0)}`,
-    `post_search_ms=${Number(timings.post_search_ms || 0)}`,
-    `bm25_ms=${Number(timings.search_bm25_ms || timings.search_fts_ms || 0)}`,
-    `ngram_ms=${Number(timings.search_ngram_ms || timings.search_trigram_ms || 0)}`,
-    `embed_ms=${Number(timings.search_embedding_ms || 0)}`,
-    `ann_ms=${Number(timings.search_ann_ms || timings.search_semantic_ms || 0)}`,
-    `graph_ms=${Number(timings.search_graph_ms || 0)}`,
-    `seed_rrf_ms=${Number(timings.search_seed_rrf_ms || 0)}`,
-    `rrf_ms=${Number(timings.search_final_rrf_ms || timings.search_ranking_ms || 0)}`,
-    `head_ms=${Number(timings.search_head_validate_ms || 0)}`,
-    `fetch_ms=${Number(timings.search_fetch_ms || 0)}`,
-    `map_ms=${Number(timings.map_docs_ms || 0)}`,
-    `budget_ms=${Number(timings.adaptive_budget_ms || 0)}`,
-    `pack_ms=${Number(timings.context_pack_ms || 0)}`,
-    `compact_ms=${Number(timings.compaction_ms || 0)}`,
-    `repack_ms=${Number(timings.context_repack_ms || 0)}`,
-    `trace_ms=${Number(timings.trace_finalize_ms || 0)}`,
-    `inject_ms=${Number(timings.inject_ms || 0)}`,
-    `worker_overhead_ms=${Number(timings.provider_worker_overhead_ms || 0)}`,
-    `ctx_window=${Number(trace.model_context_tokens || 0)}`,
-    `ctx_fit=${Boolean(trace.context_window_fit)}`,
-    `compact_attempted=${Boolean(trace.compaction_attempted)}`,
-    `compact_strategy=${compactLogField(trace.compaction_strategy || '', 32)}`,
-    `compact_target=${Number(trace.compaction_target_chars || 0)}`,
-    `upstream_budget=${Boolean(trace.upstream_prompt_budget_applied)}`,
-    `upstream_bytes=${Number(trace.upstream_prompt_estimated_bytes || 0)}`,
-    `history_compact=${Boolean(trace.history_compaction_applied)}`,
-    `history_msgs=${Number(trace.history_compaction_preserved_message_count || 0)}/${Number(trace.history_compaction_original_message_count || 0)}`,
-    `history_summary_chars=${Number(trace.history_compaction_summary_chars || 0)}`,
-    `stream_mode=${compactLogField(trace.large_rag_stream_mode || '', 32)}`,
-    `err_fallback=${Boolean(trace.rag_error_fallback_attempted)}`,
-    `err_strategy=${compactLogField(trace.rag_error_fallback_strategy || '', 32)}`,
-    `err_ok=${trace.rag_error_fallback_success === true}`
-  ].join(' ');
-}
-
-const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
-const PUBLIC_AIRGAP_LIBRARY_CATEGORIES = new Set([
-  'languages',
-  'stdlib',
-  'dotnet',
-  'frameworks',
-  'markup',
-  'diagrams',
-  'standards',
-  'databases',
-  'tools'
-]);
-const PUBLIC_MCP_ERROR_CODES = new Set([
-  'mcp_discovery_failed',
-  'mcp_discovery_unavailable',
-  'mcp_list_libraries_failed',
-  'mcp_process_client_initialization_failed',
-  'mcp_process_client_unavailable',
-  'mcp_query_docs_failed',
-  'mcp_rag_search_failed',
-  'mcp_rag_timeout',
-  'mcp_search_docs_failed',
-  'mcp_search_tool_failed',
-  'private_airgap_docs_timeout'
-]);
-
-function compactMcpSearchTrace(value: any = {}) {
-  const trace = value && typeof value === 'object' ? value : {};
-  const safeText = (input, maxLength = 240) => String(input || '')
-    .replace(/((?:token|key|secret|password)[^=:\s]{0,40}[=:])[^\s,;]+/gi, '$1[redacted]')
-    .replace(/\s+/g, ' ')
-    .slice(0, maxLength);
-  const safeNumber = (input, integer = false) => {
-    if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) return 0;
-    return integer ? Math.floor(input) : input;
-  };
-  const safeLibraryId = (input) => {
-    if (typeof input !== 'string') return '';
-    if (input === '/local') return input;
-    if (input.length > 160 || !input.startsWith('/')) return '';
-    const segments = input.slice(1).split('/');
-    if (segments.length < 2 || !PUBLIC_AIRGAP_LIBRARY_CATEGORIES.has(segments[0])) return '';
-    if (segments.some((segment) => !/^[A-Za-z0-9._-]+$/.test(segment) || segment === '.' || segment === '..')) return '';
-    return input;
-  };
-  const safeScopeId = (input) => typeof input === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(input)
-    ? input
-    : '';
-  const safeError = (input) => {
-    if (typeof input !== 'string') return '';
-    const value = input.trim();
-    if (PUBLIC_MCP_ERROR_CODES.has(value)) return value;
-    const separator = value.indexOf(':');
-    if (separator <= 0 || value.indexOf(':', separator + 1) >= 0) return '';
-    const sourceId = value.slice(0, separator);
-    const code = value.slice(separator + 1);
-    return safeScopeId(sourceId) && PUBLIC_MCP_ERROR_CODES.has(code) ? `${sourceId}:${code}` : '';
-  };
-  const compactAirgap = (input) => {
-    const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-    const timing = source.timing_ms && typeof source.timing_ms === 'object' && !Array.isArray(source.timing_ms)
-      ? source.timing_ms
-      : {};
-    const sourceSelected = Array.isArray(source.selected) ? source.selected : [];
-    const selected = [];
-    const inspectedCount = Math.min(sourceSelected.length, MAX_AIRGAP_SELECTED_ROWS_INSPECTED);
-    for (let index = 0; index < inspectedCount && selected.length < 2; index += 1) {
-      const item = sourceSelected[index];
-      const libraryId = safeLibraryId(item?.library_id);
-      const scopeId = safeScopeId(item?.scope_id);
-      if (!libraryId || !scopeId) continue;
-      selected.push({ library_id: libraryId, scope_id: scopeId });
-    }
-    return {
-      mode: source.mode === 'legacy' ? 'legacy' : 'fast',
-      partial: source.partial === true,
-      timed_out: source.timed_out === true,
-      fallback_used: source.fallback_used === true,
-      recovery_scheduled: source.recovery_scheduled === true,
-      result_count: safeNumber(source.result_count, true),
-      candidate_count: safeNumber(source.candidate_count, true),
-      documents_read: safeNumber(source.documents_read, true),
-      estimated_document_count: safeNumber(source.estimated_document_count, true),
-      considered_postings: safeNumber(source.considered_postings, true),
-      target_count: safeNumber(source.target_count, true),
-      selected,
-      timing_ms: {
-        route: safeNumber(timing.route),
-        ripgrep: safeNumber(timing.ripgrep),
-        hydrate: safeNumber(timing.hydrate),
-        rank: safeNumber(timing.rank),
-        total: safeNumber(timing.total)
-      }
-    };
-  };
-  return {
-    enabled: trace.enabled === true,
-    skipped: trace.skipped === true,
-    skip_reason: safeText(trace.skip_reason, 120),
-    attempted_server_count: Number(trace.attempted_server_count || 0),
-    searched_server_count: Number(trace.searched_server_count || 0),
-    retrieved_count: Number(trace.retrieved_count || 0),
-    error_count: Number(trace.error_count || 0),
-    duration_ms: Number(trace.duration_ms || 0),
-    servers: Array.isArray(trace.servers) ? trace.servers.slice(0, 10).map((row) => ({
-      id: safeText(row?.id, 160),
-      title: safeText(row?.title, 160),
-      tool: safeText(row?.tool, 160),
-      retrieved_count: Number(row?.retrieved_count || 0),
-      connection_reused: row?.connection_reused === true,
-      wait_ms: Math.max(0, Number(row?.wait_ms || 0)),
-      discovery_ms: Math.max(0, Number(row?.discovery_ms || 0)),
-      tool_ms: Math.max(0, Number(row?.tool_ms || 0)),
-      restart_count: Math.max(0, Number(row?.restart_count || 0)),
-      ...(row?.airgap && typeof row.airgap === 'object' ? { airgap: compactAirgap(row.airgap) } : {}),
-      skipped: safeText(row?.skipped, 160),
-      error: safeError(row?.error)
-    })) : [],
-    errors: Array.isArray(trace.errors) ? trace.errors.slice(0, 10).map(safeError).filter(Boolean) : []
-  };
-}
-
-function compactRagTraceForHeader(trace: any = {}) {
-  if (!trace || typeof trace !== 'object') return {};
-  return {
-    requested_top_k: Number(trace.requested_top_k || 0),
-    retrieved_count: Number(trace.retrieved_count || 0),
-    selected_before_budget_count: Number(trace.selected_before_budget_count || 0),
-    included_count: Number(trace.included_count || 0),
-    compacted_count: Number(trace.compacted_count || 0),
-    clipped_count: Number(trace.clipped_count || 0),
-    omitted_count: Number(trace.omitted_count || 0),
-    context_chars: Number(trace.context_chars || 0),
-    context_docs_budget: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.context_docs_budget || 0),
-    context_total_budget: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.context_total_budget || 0),
-    upstream_prompt_budget_bytes: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.upstream_prompt_budget_bytes || 0),
-    upstream_prompt_budget_target_bytes: trace.upstream_prompt_budget_policy === 'context_window_tokens' ? null : Number(trace.upstream_prompt_budget_target_bytes || 0),
-    upstream_prompt_original_estimated_bytes: Number(trace.upstream_prompt_original_estimated_bytes || 0),
-    upstream_prompt_estimated_bytes: Number(trace.upstream_prompt_estimated_bytes || 0),
-    upstream_prompt_budget_applied: trace.upstream_prompt_budget_applied === true,
-    upstream_prompt_compacted_count: Number(trace.upstream_prompt_compacted_count || 0),
-    upstream_prompt_omitted_count: Number(trace.upstream_prompt_omitted_count || 0),
-    history_compaction_applied: trace.history_compaction_applied === true,
-    history_compaction_original_message_count: Number(trace.history_compaction_original_message_count || 0),
-    history_compaction_preserved_message_count: Number(trace.history_compaction_preserved_message_count || 0),
-    history_compaction_summary_chars: Number(trace.history_compaction_summary_chars || 0),
-    large_rag_stream_mode: String(trace.large_rag_stream_mode || ''),
-    search_candidate_limit: Number(trace.search_candidate_limit || 0),
-    search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
-      ? trace.search_candidate_counts
-      : {},
-    mcp_search: compactMcpSearchTrace(trace.mcp_search),
-    timings: trace.timings && typeof trace.timings === 'object' ? trace.timings : {},
-    adaptive_context_window: Boolean(trace.adaptive_context_window),
-    context_selection_policy: String(trace.context_selection_policy || ''),
-    context_window_policy: String(trace.context_window_policy || ''),
-    upstream_prompt_budget_policy: String(trace.upstream_prompt_budget_policy || ''),
-    context_window_hard_tokens: Number(trace.context_window_hard_tokens || 0),
-    context_window_output_reserve_tokens: Number(trace.context_window_output_reserve_tokens || 0),
-    estimated_input_tokens: Number(trace.estimated_input_tokens || 0),
-    context_window_fit: Boolean(trace.context_window_fit),
-    model_context_tokens: Number(trace.model_context_tokens || 0),
-    input_budget_tokens: Number(trace.input_budget_tokens || 0),
-    non_rag_prompt_tokens: Number(trace.non_rag_prompt_tokens || 0),
-    rag_budget_tokens: Number(trace.rag_budget_tokens || 0),
-    estimated_total_input_tokens: Number(trace.estimated_total_input_tokens || 0),
-    compaction_attempted: Boolean(trace.compaction_attempted),
-    compaction_strategy: String(trace.compaction_strategy || ''),
-    balanced_compaction: Boolean(trace.balanced_compaction),
-    compaction_target_chars: Number(trace.compaction_target_chars || 0),
-    compaction_candidate_count: Number(trace.compaction_candidate_count || 0),
-    compaction_compacted_hit_count: Number(trace.compaction_compacted_hit_count || 0),
-    compaction_doc_limit: Number(trace.compaction_doc_limit || 0),
-    compaction_requested_tokens: Number(trace.compaction_requested_tokens || 0),
-    compaction_available_context_tokens: Number(trace.compaction_available_context_tokens || 0),
-    compaction_estimated_input_tokens: Number(trace.compaction_estimated_input_tokens || 0),
-    compaction_reduced_included_count: Boolean(trace.compaction_reduced_included_count),
-    rag_error_fallback_attempted: Boolean(trace.rag_error_fallback_attempted),
-    rag_error_fallback_reason: String(trace.rag_error_fallback_reason || ''),
-    rag_error_fallback_status: Number(trace.rag_error_fallback_status || 0),
-    rag_error_fallback_strategy: String(trace.rag_error_fallback_strategy || ''),
-    rag_error_fallback_success: trace.rag_error_fallback_success === true,
-    rag_error_fallback_status_after_retry: Number(trace.rag_error_fallback_status_after_retry || 0),
-    rag_error_fallback_included_count: Number(trace.rag_error_fallback_included_count || 0),
-    rag_error_fallback_context_chars: Number(trace.rag_error_fallback_context_chars || 0),
-    rag_error_fallback_long_context: trace.rag_error_fallback_long_context && typeof trace.rag_error_fallback_long_context === 'object'
-      ? {
-          group_count: Number(trace.rag_error_fallback_long_context.groupCount || trace.rag_error_fallback_long_context.group_count || 0),
-          group_size: Number(trace.rag_error_fallback_long_context.groupSize || trace.rag_error_fallback_long_context.group_size || 0),
-          partial_count: Number(trace.rag_error_fallback_long_context.partialCount || trace.rag_error_fallback_long_context.partial_count || 0)
-        }
-      : null,
-    included_hits: Array.isArray(trace.included_hits)
-      ? trace.included_hits.slice(0, 20).map((row) => ({
-          citation_id: String(row?.citation_id || ''),
-          source_uri: String(row?.source_uri || ''),
-          title: String(row?.title || ''),
-          section_path: String(row?.section_path || ''),
-          matched_child_id: String(row?.matched_child_id || ''),
-          start_line: Number(row?.start_line || 0),
-          end_line: Number(row?.end_line || 0),
-          pack: String(row?.pack || ''),
-          score: Number(row?.score || 0)
-        }))
-      : [],
-    omitted_hits: Array.isArray(trace.omitted_hits) ? trace.omitted_hits.slice(0, 8) : []
-  };
-}
-
-function ragTraceHeaderValue(trace: any = {}) {
-  try {
-    return Buffer.from(JSON.stringify(compactRagTraceForHeader(trace)), 'utf8').toString('base64');
-  } catch {
-    return '';
-  }
 }
 
 function validateRequestBody(body) {
@@ -542,89 +207,6 @@ function validateRequestBody(body) {
     }
   }
   return { ok: true };
-}
-
-function citationPathFromSourceUri(sourceUri, fallback = '') {
-  const text = String(sourceUri || '').trim();
-  if (text.startsWith('wiki:')) return text.slice('wiki:'.length);
-  return String(fallback || text || '').trim();
-}
-
-function citationsFromRagTrace(trace: any = {}) {
-  const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
-  return rows.map((row, index) => ({
-    citationId: String(row?.citation_id || `D${index + 1}`),
-    path: citationPathFromSourceUri(row?.source_uri, row?.section_path || row?.matched_child_id || ''),
-    sourceUri: String(row?.source_uri || ''),
-    title: String(row?.title || ''),
-    sectionPath: String(row?.section_path || ''),
-    startLine: Number(row?.start_line || 0),
-    endLine: Number(row?.end_line || 0),
-    score: Number(row?.score || 0)
-  })).filter((row) => row.path || row.sourceUri || row.title);
-}
-
-function writeSseHeaders(res) {
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no'
-  });
-}
-
-function startSseHeartbeat(res, options: any = {}) {
-  const intervalMs = Math.max(10, Math.floor(Number(options.intervalMs || 15_000)));
-  const comment = options.kind === 'rag' ? ': rag-heartbeat\n\n' : ': agentic-heartbeat\n\n';
-  let timer: any = null;
-  let stopped = false;
-  const onClose = () => stop();
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    clearInterval(timer);
-    timer = null;
-    res.removeListener?.('close', onClose);
-  };
-  const writeHeartbeat = () => {
-    if (stopped || res.writableEnded || res.destroyed) {
-      stop();
-      return;
-    }
-    try {
-      if (!res.headersSent) writeSseHeaders(res);
-      res.write(comment);
-    } catch {
-      stop();
-    }
-  };
-  res.once?.('close', onClose);
-  writeHeartbeat();
-  if (!stopped) {
-    timer = setInterval(writeHeartbeat, intervalMs);
-    timer.unref?.();
-  }
-  return stop;
-}
-
-function createChunk(model, delta, finishReason = null) {
-  return {
-    id: `chatcmpl-${cryptoRandomId()}`,
-    object: 'chat.completion.chunk',
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [
-      {
-        index: 0,
-        delta,
-        finish_reason: finishReason
-      }
-    ]
-  };
-}
-
-function cryptoRandomId() {
-  return Math.random().toString(16).slice(2) + Date.now().toString(16);
 }
 
 function createAbortError(reason = 'aborted') {
@@ -723,200 +305,6 @@ function createSentinelTextFilter(sentinel) {
   };
 }
 
-function clampAgenticInt(value, fallback, min, max) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.floor(n)));
-}
-
-function optionalAgenticStepLimit(value) {
-  if (value == null || value === '') return 0;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n));
-}
-
-function agenticRunIdFromClientRequest(clientRequestId) {
-  const value = String(clientRequestId || '').trim();
-  return /^[A-Za-z0-9_.:-]{1,160}$/.test(value) ? value : '';
-}
-
-function compactAgenticEvent(event: any = {}) {
-  const out: any = {
-    type: String(event.type || ''),
-    step: Number(event.step || 0)
-  };
-  if (event.tool) out.tool = String(event.tool || '');
-  if (event.callId) out.callId = String(event.callId || '');
-  if (event.attemptId || event.attempt_id) out.attemptId = String(event.attemptId || event.attempt_id || '');
-  if (event.finishReason) out.finishReason = String(event.finishReason || '');
-  if (event.at || event.timestamp) out.at = String(event.at || event.timestamp);
-  if (event.errorDetails) out.errorDetails = event.errorDetails;
-  if (event.message) out.message = compactLogField(event.message, 240);
-  if (event.text) out.text = out.type === 'final_text' ? String(event.text) : eventTextField(event.text, 1200);
-  if (event.reasoning) out.reasoning = eventTextField(event.reasoning, 1200);
-  if (event.input != null) out.input = event.input;
-  if (event.output != null) out.output = event.output;
-  return out;
-}
-
-function agenticEventLogLabel(event: any = {}) {
-  const type = String(event.type || '');
-  const step = String(event.step || '');
-  if (type === 'context_compression') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    return `${type}:${String(output.strategy || 'deterministic')}:${String(output.phase || 'completed')}:${step}`;
-  }
-  if ((type === 'recovery' || type === 'recovery_limit') && event.output?.reason) {
-    return `${type}:${String(event.output.reason || '')}:${step}`;
-  }
-  return `${type}:${event.tool || ''}:${step}`;
-}
-
-function logAgenticRecoveryDetail(onLog, reqId, event: any = {}) {
-  const type = String(event.type || '');
-  if (type === 'context_compression') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    onLog([
-      `req_id=${reqId}`,
-      'agentic_context_compaction=1',
-      `strategy=${compactLogField(output.strategy || 'deterministic', 32)}`,
-      `phase=${compactLogField(output.phase || 'completed', 24)}`,
-      `request_attempt=${Math.max(0, Number(output.requestAttempt || 0))}`,
-      `recovery_attempt=${Math.max(0, Number(output.recoveryAttempt || 0))}`,
-      `before_messages=${Math.max(0, Number(output.beforeMessageCount || 0))}`,
-      `after_messages=${Math.max(0, Number(output.afterMessageCount || 0))}`,
-      `before_estimated_tokens=${Math.max(0, Number(output.beforeEstimatedTokens || 0))}`,
-      `after_estimated_tokens=${Math.max(0, Number(output.afterEstimatedTokens || 0))}`,
-      `reason=${compactLogField(output.reason || 'upstream_input_too_large', 80)}`
-    ].join(' '));
-    return;
-  }
-  if (type !== 'recovery' && type !== 'recovery_limit') return;
-  const output = event.output && typeof event.output === 'object' ? event.output : {};
-  const reason = String(output.reason || '').trim() || 'unknown';
-  const count = Number(output.count || 0);
-  const max = Number(output.max || 0);
-  const countLabel = count > 0 && max > 0 ? `${count}/${max}` : '-';
-  const message = String(output.message || '').trim();
-  onLog(`req_id=${reqId} agentic_${type} reason=${compactLogField(reason, 80)} step=${event.step || 0} count=${countLabel}${message ? ` message=${compactLogField(message, 180)}` : ''}`);
-}
-
-function writeAgenticProgressEvent(res, model, event, onStreamEvent) {
-  if (res.destroyed || res.writableEnded) return;
-  if (!res.headersSent) writeSseHeaders(res);
-  const compact = compactAgenticEvent(event);
-  const payload: any = createChunk(model, { agentic_event: compact }, null);
-  payload.agentic_event = compact;
-  const raw = `data: ${JSON.stringify(payload)}\n\n`;
-  res.write(raw);
-  onStreamEvent?.(raw);
-}
-
-function splitStreamText(text, chunkSize = 180) {
-  const raw = String(text || '');
-  if (!raw) return [];
-  const chunks = [];
-  for (let index = 0; index < raw.length; index += chunkSize) {
-    chunks.push(raw.slice(index, index + chunkSize));
-  }
-  return chunks;
-}
-
-function agenticErrorCauseDetails(cause: any) {
-  if (cause == null) return null;
-  if (typeof cause !== 'object') {
-    const message = compactLogField(String(cause), 1000);
-    return message ? { message } : null;
-  }
-  const details: any = {};
-  for (const field of ['name', 'message', 'code', 'syscall', 'address']) {
-    const value = String(cause?.[field] ?? '').trim();
-    if (value) details[field] = compactLogField(value, field === 'message' ? 1000 : 240);
-  }
-  for (const field of ['errno', 'port']) {
-    const value = cause?.[field];
-    if (typeof value === 'number' && Number.isFinite(value)) details[field] = value;
-    else if (typeof value === 'string' && value.trim()) details[field] = compactLogField(value, 120);
-  }
-  const stack = String(cause?.stack || '').trim();
-  if (stack) details.stack = compactLogField(stack, 2000);
-  if (Object.keys(details).length) return details;
-  const message = compactLogField(String(cause), 1000);
-  return message ? { message } : null;
-}
-
-function agenticErrorCauseLabel(cause: any) {
-  if (!cause || typeof cause !== 'object') return '';
-  const code = String(cause.code || cause.name || '').trim();
-  const message = String(cause.message || '').trim();
-  const label = code && message && code !== message
-    ? `${code}: ${message}`
-    : code || message;
-  return compactLogField(label, 500);
-}
-
-function agenticRuntimeErrorEvent(err, step = 0) {
-  const errorDetails = require('./errorDiagnostics').captureErrorDiagnostics(err, {
-    currentFunction: 'agenticRuntimeErrorEvent', sourceFile: 'src/chatService.ts', phase: 'provider_error', step
-  });
-  const baseMessage = errorDetails.message;
-  const cause = errorDetails.cause;
-  const causeLabel = agenticErrorCauseLabel(cause);
-  const message = causeLabel && causeLabel !== baseMessage
-    ? `${baseMessage} | cause: ${causeLabel}`
-    : baseMessage;
-  const code = String(err?.code || err?.name || '').trim();
-  const timeoutMs = Number(err?.timeoutMs || 0);
-  const stack = String(errorDetails.stack || '').trim();
-  return {
-    type: 'runtime_error',
-    step: Number(errorDetails.context?.step || step),
-    message,
-    errorDetails,
-    output: {
-      ok: false,
-      status: 'failed',
-      error: message,
-      errorDetails,
-      ...(code ? { code } : {}),
-      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
-      ...(stack ? { stack: compactLogField(stack, 2000) } : {}),
-      ...(cause ? { cause } : {})
-    }
-  };
-}
-
-async function writeAgenticTextStream(res, model, text, onStreamEvent) {
-  if (res.destroyed || res.writableEnded) return;
-  if (!res.headersSent) writeSseHeaders(res);
-  const roleRaw = `data: ${JSON.stringify(createChunk(model, { role: 'assistant' }, null))}\n\n`;
-  res.write(roleRaw);
-  onStreamEvent?.(roleRaw);
-  for (const part of splitStreamText(text)) {
-    if (res.destroyed || res.writableEnded) return;
-    const raw = `data: ${JSON.stringify(createChunk(model, { content: part }, null))}\n\n`;
-    res.write(raw);
-    onStreamEvent?.(raw);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  const finishRaw = `data: ${JSON.stringify(createChunk(model, {}, 'stop'))}\n\n`;
-  res.write(finishRaw);
-  onStreamEvent?.(finishRaw);
-  res.write('data: [DONE]\n\n');
-  res.end();
-}
-
-async function writeAgenticErrorStream(res, model, event, onStreamEvent, finalText = '') {
-  if (res.destroyed || res.writableEnded) return;
-  writeAgenticProgressEvent(res, model, event, onStreamEvent);
-  if (finalText) return await writeAgenticTextStream(res, model, finalText, onStreamEvent);
-  if (res.destroyed || res.writableEnded) return;
-  res.write('data: [DONE]\n\n');
-  onStreamEvent?.('data: [DONE]\n\n');
-  res.end();
-}
-
 function relayJsonCompletionTextAsSse(text, res, onStreamEvent, options: any = {}) {
   const payload = parseJsonSafe(text);
   if (!payload || typeof payload !== 'object') {
@@ -985,16 +373,6 @@ async function writeMockStream(res, model, answer, onStreamEvent) {
   res.end();
 }
 
-function visibleDeltaText(delta) {
-  if (typeof delta?.content === 'string') {
-    const reasoning = reasoningTextFromDelta(delta);
-    return reasoning && delta.content === reasoning
-      ? undefined
-      : delta.content;
-  }
-  return undefined;
-}
-
 function normalizeVisibleDeltaPayload(payload, choice, delta, content) {
   const choices = Array.isArray(payload?.choices) ? [...payload.choices] : [];
   const nextChoice = choice && typeof choice === 'object' ? { ...choice } : {};
@@ -1020,20 +398,6 @@ function upstreamErrorPayload(status, text) {
       code: 'upstream_bad_response'
     }
   };
-}
-
-function completionPayloadWithText(payload, text, finishReason = 'stop') {
-  const out = payload && typeof payload === 'object' ? { ...payload } : {};
-  const choices = Array.isArray(out.choices) && out.choices.length ? [...out.choices] : [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }];
-  const first = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
-  const message = first.message && typeof first.message === 'object' ? { ...first.message } : { role: 'assistant' };
-  message.role = message.role || 'assistant';
-  message.content = String(text || '');
-  first.message = message;
-  first.finish_reason = finishReason || first.finish_reason || 'stop';
-  choices[0] = first;
-  out.choices = choices;
-  return out;
 }
 
 function normalizedCompletionPayload(completion, model = '') {
@@ -2379,6 +1743,7 @@ function createChatService(options) {
     onLog,
     historyStore,
     dataRoot,
+    workspaceMemory,
     resolveAgenticWorkspaceBackend
   } = options;
   const log = typeof onLog === 'function' ? onLog : () => {};
@@ -2386,6 +1751,11 @@ function createChatService(options) {
   log(`rag_modules_preloaded loaded=${preload.loaded.length} errors=${preload.errors.length}`);
   if (preload.errors.length) {
     log(`rag_modules_preload_errors ${preload.errors.join(' | ')}`);
+  }
+
+  function logWorkspaceMemoryError(reqId, operation) {
+    try { log(`req_id=${reqId} workspace_memory_${operation}_failed`); }
+    catch { /* A memory diagnostic must not interrupt a user turn. */ }
   }
 
   function getLiveSettings() {
@@ -2397,6 +1767,7 @@ function createChatService(options) {
       upstreamTimeoutMs,
       upstreamBaseUrl: String(config?.upstream?.baseUrl || '').trim(),
       upstreamToken: String(runtimeState?.upstreamToken || '').trim(),
+      personalSystemPrompt: config?.chat?.personalSystemPrompt,
       ragEnabledDefault: Object.prototype.hasOwnProperty.call(config?.rag || {}, 'enabledDefault')
         ? Boolean(config.rag.enabledDefault)
         : true,
@@ -2430,12 +1801,12 @@ function createChatService(options) {
     };
   }
 
-  async function handleChat(body, signal, res) {
-    const reqId = requestId();
-    const live = getLiveSettings();
-    res.setHeader('X-Request-Id', reqId);
-    if (signal.aborted) throw createAbortError(signal.reason);
+  const agenticServices = {
+    dataRoot, workspaceMemory, resolveAgenticWorkspaceBackend, getRuntimeState, logWorkspaceMemoryError,
+    historyStore, onLog, options
+  };
 
+  function prepareChatRequest(body, live, reqId, res) {
     body = normalizeDesktopChatRequest(body, { ragEnabled: live.ragEnabledDefault, docTopK: live.ragDefaults?.docTopKDefault });
     const validation = validateRequestBody(body);
     if (!validation.ok) {
@@ -2455,199 +1826,479 @@ function createChatService(options) {
       : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
-    const persistChatHistory = !agenticEnabled || agenticMetadata.include_chat_history === true || agenticMetadata.includeChatHistory === true;
-    let agenticWorkspaceContext = null;
-    if (agenticEnabled) {
-      const workspaceId = String(agenticMetadata.workspace_id || agenticMetadata.workspaceId || '').trim();
-      if (!workspaceId) {
-        jsonError(res, 400, 'Agentic workspace required', 'agentic_workspace_required');
-        return;
-      }
-      const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-      if (!workspace) {
-        jsonError(res, 400, 'Agentic workspace not found', 'agentic_workspace_not_found');
-        return;
-      }
-      let remoteExecution: any = null;
-      if (workspace.kind === 'ssh') {
-        if (typeof resolveAgenticWorkspaceBackend !== 'function') {
-          jsonError(res, 503, 'SSH workspace runtime unavailable', 'agentic_ssh_workspace_unavailable');
-          return;
-        }
-        try {
-          remoteExecution = await resolveAgenticWorkspaceBackend(workspace, signal);
-        } catch (err) {
-          jsonError(res, 503, err?.message || 'SSH workspace connection failed', 'agentic_ssh_connection_failed');
-          return;
-        }
-      }
-      agenticWorkspaceContext = {
-        workspaceId: workspace.id,
-        workspaceRoot: workspace.root,
-        rootLabel: workspace.rootLabel,
-        historyRoot: agenticWorkspaceStorageRoot(dataRoot, workspace),
-        kind: workspace.kind || 'local',
-        platform: workspace.kind === 'ssh' ? 'linux' : process.platform,
-        backend: remoteExecution?.workspaceBackend || null,
-        projectContext: remoteExecution?.projectContext || null,
-        displayName: workspace.displayName,
-        policy: workspace.policy,
-        policyHash: workspace.policyHash
-      };
-      body.stream = true;
+    const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
+    const personalPrompt = agenticEnabled ? null : personalSystemMessage(live.personalSystemPrompt);
+    if (personalPrompt) {
+      body = { ...body, messages: injectAfterFirstSystem(body.messages, personalPrompt) };
     }
+    const persistChatHistory = !agenticEnabled || agenticMetadata.include_chat_history === true || agenticMetadata.includeChatHistory === true;
     const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
     const ragContextOnly = Boolean(ragEnabled && !agenticEnabled);
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
-    const agenticMaxSteps = optionalAgenticStepLimit(agenticMetadata.max_steps ?? agenticMetadata.maxSteps);
-    const agenticToolTimeoutMs = clampAgenticInt(
-      agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs,
-      live.agenticConfig?.terminal?.defaultTimeoutMs || 300000,
-      1000,
-      1800000
-    );
-    const agenticToolOutputMaxChars = clampAgenticInt(
-      agenticMetadata.tool_output_max_chars || agenticMetadata.toolOutputMaxChars,
-      live.agenticConfig?.toolOutput?.maxBytes || 12000,
-      1000,
-      10 * 1024 * 1024
-    );
     const { safeDocTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
-    const queryForRetrieval = userText;
-    const modelProfile = resolveOpenAiModelProfile(body.model, { ...live.modelMeta, baseUrl: live.upstreamConfig?.baseUrl }, live.modelOverrides);
-    const buildHistoryMetadata = (extra = {}) => ({
-      req_id: reqId,
-      ...(body.metadata?.chat_context?.version === 1 ? { chat_context: body.metadata.chat_context } : {}),
-      ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
-      ...extra
-    });
-    let historyUserRecorded = false;
-    const appendSubmittedHistoryUser = (extra = {}) => {
-      if (!persistChatHistory) return false;
-      if (!userText || typeof historyStore?.appendMessage !== 'function') return false;
-      try {
-        historyStore.appendMessage({
-          threadId,
-          role: 'user',
-          content: userText,
-          model: body.model,
-          ragEnabled,
-          kbId: selectedKbId,
-          metadata: buildHistoryMetadata({
-            status: 'submitted',
-            ...extra
-          })
-        });
-        historyUserRecorded = true;
-        return true;
-      } catch (err) {
-        log(`req_id=${reqId} history_submit_error=${compactLogField(err?.message || err, 240)}`);
-        return false;
-      }
+    return {
+      reqId, live, body, selectedKbId, explicitDocKb, ignoredLegacyKbId, threadId, clientRequestId,
+      requestAttachments, ragEnabled, preparedRagTrace, ragAlreadyApplied, agenticMetadata, agenticEnabled,
+      modelProfile, persistChatHistory, preRagEnabled, ragContextOnly, continuationSpec, safeDocTopK, userText
     };
-    const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
-      if (!persistChatHistory) return;
-      const metadata: any = buildHistoryMetadata(extra);
-      const rawAnswer = String(assistantText ?? '');
-      const answerText = metadata.source === 'agentic' ? rawAnswer : rawAnswer.trim();
-      const hasReasoning = Boolean(String(metadata.reasoning_content || metadata.thinking_content || '').trim());
-      if (!userText || (!answerText.trim() && !hasReasoning)) return;
-      if (answerText && metadata.rag_trace && !metadata.citation_audit) {
-        metadata.citation_audit = auditCitations(answerText, {
-          ragTrace: metadata.rag_trace,
-          citations: citationsFromRagTrace(metadata.rag_trace)
-        });
-      }
-      try {
-        if (historyUserRecorded && typeof historyStore?.appendMessage === 'function') {
-          historyStore.appendMessage({
-            threadId,
-            role: 'assistant',
-            content: answerText,
-            model: body.model,
-            ragEnabled,
-            kbId: selectedKbId,
-            metadata
-          });
-          return;
-        }
-        if (typeof historyStore?.appendTurn === 'function') {
-          historyStore.appendTurn({
-            threadId,
-            userContent: userText,
-            assistantContent: answerText,
-            model: body.model,
-            ragEnabled,
-            kbId: selectedKbId,
-            metadata
-          });
-          return;
-        }
-        historyStore?.appendMessage({
-          threadId,
-          role: 'user',
-          content: userText,
-          model: body.model,
-          ragEnabled,
-          kbId: selectedKbId,
-          metadata
-        });
-        historyStore?.appendMessage({
-          threadId,
-          role: 'assistant',
-          content: answerText,
-          model: body.model,
-          ragEnabled,
-          kbId: selectedKbId,
-          metadata
-        });
-      } catch (err) {
-        log(`req_id=${reqId} history_complete_error=${compactLogField(err?.message || err, 240)}`);
-      }
-    };
-    const reasoningMetadata = (text) => {
-      const value = String(text || '').trim();
-      return value ? { reasoning_content: value } : {};
-    };
-    const streamHistoryPartial = { assistantText: '', reasoningText: '' };
-    const rememberStreamHistoryPartial = (raw) => {
-      if (!body?.stream) return;
-      const frames = String(raw || '')
-        .split(/\n\n+/)
-        .map((frame) => frame.trim())
-        .filter(Boolean);
-      for (const frame of frames) {
-        const dataLines = extractSseDataLines(frame);
-        if (!dataLines.length) continue;
-        const data = dataLines.join('\n');
-        if (data === '[DONE]') continue;
-        const parsed = parseJsonSafe(data);
-        const delta = parsed?.choices?.[0]?.delta;
-        if (!delta || typeof delta !== 'object') continue;
-        const visible = visibleDeltaText(delta);
-        if (typeof visible === 'string') {
-          streamHistoryPartial.assistantText += visible;
-        }
-        const reasoning = reasoningTextFromDelta(delta);
-        if (reasoning) {
-          streamHistoryPartial.reasoningText += reasoning;
-        }
-      }
-    };
-    appendSubmittedHistoryUser(requestAttachments.length ? { attachments: requestAttachments } : {});
-    if (explicitDocKb) {
-      onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
+  }
+
+  function retrieveChatContext(turn, signal) {
+    const { body, live, modelProfile, userText, safeDocTopK, continuationSpec } = turn;
+    return runRagWorker({
+      dataRoot,
+      queryForRetrieval: userText,
+      safeDocTopK,
+      ragConfig: live.ragConfig,
+      agenticConfig: live.agenticConfig,
+      wikiConfig: live.wikiConfig,
+      upstreamConfig: live.upstreamConfig,
+      modelProfile,
+      requestBody: forwardChatBody(body),
+      model: body.model,
+      stream: body.stream,
+      messages: withContinuationProtocolMessages(body.messages, continuationSpec),
+      budgets: live.ragBudgets
+    }, signal, { createMcpClient: options.createMcpClient });
+  }
+
+  function prepareChatModelInput(turn, ragResult, run, res) {
+    const { live, body, modelProfile, continuationSpec, ragEnabled, agenticEnabled, ragContextOnly } = turn;
+    const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
+    run.ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
+    const ragTraceHeader = ragTraceHeaderValue(run.ragTrace);
+    if (ragEnabled && ragTraceHeader) {
+      res.setHeader('X-Rag-Trace', ragTraceHeader);
     }
-    let abortReason = '';
+    if (ragResult?.error) {
+      const status = Number(ragResult.error.status || 413);
+      const code = String(ragResult.error.code || 'upstream_body_too_large');
+      const message = String(ragResult.error.message || 'Request body exceeds upstream prompt budget');
+      jsonError(res, status, message, code, 'invalid_request_error');
+      return;
+    }
+    let upstreamBody = {
+      ...buildUpstreamBody(body, false),
+      messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
+    };
+    const budgetedUpstreamBody = agenticEnabled || ragContextOnly
+      ? { body: upstreamBody, trace: run.ragTrace, error: null }
+      : fitChatBodyToByteBudget({
+          body: upstreamBody,
+          ragConfig: live.ragConfig,
+          trace: run.ragTrace
+        });
+    upstreamBody = budgetedUpstreamBody.body;
+    run.ragTrace = budgetedUpstreamBody.trace && typeof budgetedUpstreamBody.trace === 'object'
+      ? budgetedUpstreamBody.trace
+      : run.ragTrace;
+    if (ragContextOnly) {
+      upstreamBody = {
+        ...upstreamBody,
+        messages: withContinuationProtocolMessages(upstreamBody.messages, continuationSpec)
+      };
+      const checkedBody = prepareBudgetedAttemptBody(upstreamBody, { modelProfile, ragConfig: live.ragConfig, ragContextOnly });
+      const contextState = contextWindowState({ body: checkedBody, model: checkedBody.model, modelProfile, autoCompactThreshold: live.ragConfig?.autoCompactThreshold });
+      run.ragTrace = {
+        ...run.ragTrace,
+        ...traceForContextWindow(contextState),
+        context_window_hard_tokens: Math.ceil(contextState.thresholds.hard),
+        estimated_total_input_tokens: contextState.estimatedInputTokens,
+        upstream_prompt_budget_policy: 'context_window_tokens',
+        upstream_prompt_budget_bytes: null,
+        upstream_prompt_budget_target_bytes: null,
+        upstream_prompt_estimated_bytes: Buffer.byteLength(JSON.stringify(checkedBody), 'utf8')
+      };
+    }
+    if (ragEnabled) {
+      const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
+      if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+    }
+    if (budgetedUpstreamBody.error) {
+      const status = Number(budgetedUpstreamBody.error.status || 413);
+      const code = String(budgetedUpstreamBody.error.code || 'upstream_body_too_large');
+      const message = String(budgetedUpstreamBody.error.message || 'Request body exceeds upstream input hard cap');
+      jsonError(res, status, message, code, 'invalid_request_error');
+      return;
+    }
+    return { upstreamBody, docHits };
+  }
+
+  async function runUpstreamChat(turn, prepared, run, output) {
+    const { res, history, logStreamEvent, isStream } = output;
+    const { reqId, body, live, modelProfile, preRagEnabled, agenticEnabled, continuationSpec, ragContextOnly, userText } = turn;
+    const { upstreamBody, docHits } = prepared;
+    const { rememberStreamHistoryPartial, appendCompletedHistoryTurn } = history;
+    const recordRagCompletion = (completed, source, extra = {}) => {
+      appendCompletedHistoryTurn(extractAssistantTextFromCompletionPayload(completed.payload), {
+        streamed: isStream,
+        source,
+        continuation_count: completed.continuationCount,
+        empty_retry_count: completed.emptyRetryCount,
+        ...reasoningMetadata(completed.reasoningText),
+        rag_trace: run.ragTrace,
+        ...extra
+      });
+    };
+    const requestSignal = run.signal;
+    const controller = new AbortController();
+    let timer: any = null;
+    const armUpstreamTimeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        run.abortReason = 'upstream_timeout';
+        controller.abort('upstream_timeout');
+      }, live.upstreamTimeoutMs);
+    };
+    armUpstreamTimeout();
+    const abortByRequest = () => {
+      const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
+      if (!controller.signal.aborted) {
+        run.abortReason = run.abortReason || reason;
+        controller.abort(reason);
+      }
+    };
+    if (requestSignal.aborted) {
+      abortByRequest();
+    } else {
+      requestSignal.addEventListener('abort', abortByRequest, { once: true });
+    }
+
+    try {
+      const onAttempt = (url, retry = null) => onLog(
+        `req_id=${reqId} upstream_chat_attempt=${url}` +
+        (retry ? ` retry=${retry.attempt} delay_ms=${retry.delayMs} reason=${llmTransportErrorMessage(retry.error)}` : '')
+      );
+      const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
+      const modelRequest = {
+        baseUrl: live.upstreamBaseUrl,
+        token: live.upstreamToken,
+        upstreamBody,
+        modelProfile,
+        signal: controller.signal,
+        onAttempt,
+        onContinue,
+        continuationSpec,
+        ragConfig: live.ragConfig,
+        ragContextOnly,
+        apiPaths: live.apiPaths
+      };
+      const onStreamEvent = (line) => {
+        rememberStreamHistoryPartial(line);
+        logStreamEvent(line);
+      };
+      if (
+        preRagEnabled &&
+        shouldUseLongContextSynthesis({
+          agenticEnabled,
+          docHits,
+          ragTrace: run.ragTrace,
+          ragConfig: live.ragConfig,
+          metadata: body?.metadata
+        })
+      ) {
+        onLog(`req_id=${reqId} long_context_synthesis_start docs=${docHits.length}`);
+        const stopSynthesisHeartbeat = isStream ? startSseHeartbeat(res, { kind: 'rag' }) : () => {};
+        let lastProgressAt = 0;
+        const onSynthesisActivity = () => {
+          armUpstreamTimeout();
+          if (isStream && !res.destroyed && !res.writableEnded && Date.now() - lastProgressAt >= 1000) {
+            lastProgressAt = Date.now();
+            res.write(': rag-synthesis-progress\n\n');
+          }
+        };
+        let completed;
+        try {
+          completed = await completeLongContextRagSynthesis({
+            ...modelRequest,
+            body,
+            docHits,
+            budgets: live.ragBudgets,
+            userText,
+            onAttempt: (url) => {
+              onSynthesisActivity();
+              onAttempt(url);
+            },
+            onActivity: onSynthesisActivity,
+            res: isStream ? res : null,
+            onStreamEvent,
+            onLog: (line) => onLog(`req_id=${reqId} ${line}`)
+          });
+        } finally {
+          stopSynthesisHeartbeat();
+        }
+        if (!completed.ok) {
+          const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
+          if (!res.headersSent) {
+            res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(payload));
+          } else if (!res.writableEnded) {
+            res.end(`data: ${JSON.stringify(payload)}\n\n`);
+          }
+          return;
+        }
+        recordRagCompletion(completed, isStream ? 'upstream_long_context_stream' : 'upstream_long_context', {
+          long_context_synthesis: (completed as any).longContextSynthesis
+        });
+        if (isStream) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+        writeJson(res, completed.status || 200, completed.payload);
+        return;
+      }
+      if (isStream) {
+        const budgetedRagStream = ragContextOnly;
+        if (budgetedRagStream) {
+          run.ragTrace = {
+            ...run.ragTrace,
+            large_rag_stream_mode: 'upstream_stream'
+          };
+          const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
+          if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+          onLog(
+            `req_id=${reqId} large_rag_stream_mode=upstream_stream upstream_prompt_estimated_bytes=${Number(run.ragTrace.upstream_prompt_estimated_bytes || 0)}`
+          );
+        }
+        const streamed = await relayStreamWithContinuation({
+          ...modelRequest,
+          res,
+          onStreamEvent,
+          onStreamActivity: armUpstreamTimeout,
+          deferEnd: true
+        });
+        const completedStreamMode = streamed.transportMode === 'json_sse_compat'
+          ? 'json_sse_compat'
+          : 'upstream_stream';
+        if (budgetedRagStream && run.ragTrace.large_rag_stream_mode !== completedStreamMode) {
+          run.ragTrace = {
+            ...run.ragTrace,
+            large_rag_stream_mode: completedStreamMode
+          };
+          onLog(
+            `req_id=${reqId} large_rag_stream_mode=${completedStreamMode} upstream_prompt_estimated_bytes=${Number(run.ragTrace.upstream_prompt_estimated_bytes || 0)}`
+          );
+        }
+        appendCompletedHistoryTurn(streamed.assistantText, {
+          streamed: true,
+          source: 'upstream',
+          done_seen: streamed.doneSeen,
+          continuation_count: streamed.continuationCount,
+          ...reasoningMetadata((streamed as any).reasoningText),
+          rag_trace: run.ragTrace
+        });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const completed = await completeNonStreamWithContinuation({
+        ...modelRequest,
+        onActivity: armUpstreamTimeout
+      });
+      if (!completed.ok) {
+        if (
+          shouldAttemptRagErrorFallback({
+            completed,
+            preRagEnabled,
+            isStream,
+            agenticEnabled,
+            docHits,
+            ragTrace: run.ragTrace,
+            ragConfig: live.ragConfig
+          })
+        ) {
+          const strategy = 'compact_retry_on_upstream_error';
+          const contextCapacity = contextCapacityFromCompleted(completed);
+          onLog(`req_id=${reqId} rag_upstream_error_fallback_start status=${completed.status} strategy=${strategy}`);
+          run.ragTrace = annotateRagErrorFallback(run.ragTrace, {
+            reason: `upstream_${completed.status || 'error'}`,
+            status: completed.status,
+            strategy,
+            success: false
+          });
+          const fallbackCompleted = await completeCompactRagErrorFallback({
+            ...modelRequest,
+            originalMessages: body.messages,
+            docHits,
+            ragTrace: run.ragTrace,
+            budgets: live.ragBudgets,
+            metadata: body?.metadata,
+            userText,
+            onActivity: armUpstreamTimeout,
+            contextCapacity
+          });
+          run.ragTrace = annotateRagErrorFallback(run.ragTrace, {
+            reason: `upstream_${completed.status || 'error'}`,
+            status: completed.status,
+            retryStatus: fallbackCompleted.status,
+            strategy,
+            success: fallbackCompleted.ok === true,
+            fallbackTrace: (fallbackCompleted as any).fallbackTrace,
+            longContextSynthesis: (fallbackCompleted as any).longContextSynthesis
+          });
+          const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
+          if (preRagEnabled && updatedTraceHeader) {
+            res.setHeader('X-Rag-Trace', updatedTraceHeader);
+          }
+          if (fallbackCompleted.ok) {
+            onLog(`req_id=${reqId} rag_upstream_error_fallback_success status=${completed.status} strategy=${strategy}`);
+            writeJson(res, fallbackCompleted.status || 200, fallbackCompleted.payload);
+            recordRagCompletion(fallbackCompleted, 'upstream_compact_fallback');
+            return;
+          }
+          onLog(
+            `req_id=${reqId} rag_upstream_error_fallback_failed status=${completed.status} retry_status=${fallbackCompleted.status || 0} strategy=${strategy}`
+          );
+        }
+        const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
+        res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(payload));
+        return;
+      }
+      writeJson(res, completed.status || 200, completed.payload);
+      const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
+      appendCompletedHistoryTurn(assistant, {
+        streamed: false,
+        source: 'upstream',
+        continuation_count: completed.continuationCount,
+        ...reasoningMetadata((completed as any).reasoningText),
+        rag_trace: run.ragTrace
+      });
+      return;
+    } finally {
+      clearTimeout(timer);
+      requestSignal.removeEventListener?.('abort', abortByRequest);
+    }
+  }
+
+  function handleChatFailure(err, turn, run, res, history) {
+    const { reqId, body } = turn;
+    const { abortReason, signal: requestSignal, ragTrace } = run;
+    const { streamHistoryPartial, appendCompletedHistoryTurn } = history;
+    const errorMessage = llmTransportErrorMessage(err, 'unknown_error');
+    onLog(`req_id=${reqId} provider_error=${errorMessage}`);
+    const failResponse = (status, message, code, type = 'api_error') => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!res.headersSent) {
+        jsonError(res, status, message, code, type);
+      } else {
+        // HTTP status is already 200 after the first chunk. Carry the error
+        // inside SSE so the desktop client cannot report a truncated answer
+        // as a successful completion.
+        res.end(`data: ${JSON.stringify({ error: { message, type, param: null, code } })}\n\n`);
+      }
+    };
+    const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || streamHistoryPartial.assistantText || '').trim();
+    const partialReasoningText = String(err?.reasoningText || err?.partialReasoningText || streamHistoryPartial.reasoningText || '').trim();
+    const persistPartialStreamHistory = (extra = {}) => {
+      if (!body?.stream || (!partialAssistantText && !partialReasoningText)) return;
+      appendCompletedHistoryTurn(partialAssistantText, {
+        streamed: true,
+        source: 'upstream_partial',
+        stream_error: errorMessage.slice(0, 500),
+        done_seen: err?.streamDoneSeen === true,
+        ...reasoningMetadata(partialReasoningText),
+        rag_trace: ragTrace,
+        ...extra
+      });
+    };
+    const isAbortLike = err?.name === 'AbortError' || requestSignal.aborted || abortReason === 'upstream_timeout' || /(client_disconnected|upstream_timeout)/.test(String(err?.message || ''));
+    if (isAbortLike) {
+      const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
+      const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
+      const finalReason = abortReason || normalized;
+      const streamFinishReason = String(err?.streamFinishReason || '').trim();
+      persistPartialStreamHistory({
+        source: finalReason === 'client_disconnected' ? 'upstream_canceled' : 'upstream_partial',
+        canceled: true,
+        abort_reason: finalReason || 'aborted',
+        ...(streamFinishReason ? { stream_finish_reason: streamFinishReason } : {})
+      });
+      if (finalReason === 'client_disconnected') {
+        onLog(`req_id=${reqId} client_disconnected`);
+        return;
+      }
+      failResponse(504, 'Upstream timeout', 'upstream_timeout');
+      return;
+    }
+    if (err?.code === 'upstream_input_too_large' || String(err?.message || '').includes('upstream_input_too_large')) {
+      failResponse(413, err?.message || 'Request body exceeds upstream input hard cap', 'upstream_input_too_large', 'invalid_request_error');
+      return;
+    }
+    if (err?.code === 'context_window_input_too_large' || String(err?.message || '').includes('context_window_input_too_large')) {
+      failResponse(413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
+      return;
+    }
+    if (err?.code === 'invalid_generation_options' || /^(invalid_generation_option|unsupported_generation_option|unsupported_reasoning_effort|conflicting_generation_options|conflicting_thinking_options|generation_output_exceeds_model_limit)/.test(String(err?.message || ''))) {
+      failResponse(400, err.message, 'invalid_generation_options', 'invalid_request_error');
+      return;
+    }
+    if (res.headersSent && (partialAssistantText || partialReasoningText)) {
+      persistPartialStreamHistory();
+    }
+    failResponse(502, `Upstream error: ${errorMessage}`, 'upstream_bad_response');
+  }
+
+  async function writeLocalChatResponse(model, ragTrace, { res, logStreamEvent, history, isStream }) {
+    const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
+    if (isStream) {
+      await writeMockStream(res, model, answer, logStreamEvent);
+      history.appendCompletedHistoryTurn(answer, { streamed: true, source: 'mock', rag_trace: ragTrace });
+      return;
+    }
+
+    writeJson(res, 200, {
+      id: `chatcmpl-${cryptoRandomId()}`,
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: answer },
+          finish_reason: 'stop'
+        }
+      ],
+      usage: {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0
+      }
+    });
+    history.appendCompletedHistoryTurn(answer, { streamed: false, source: 'mock', rag_trace: ragTrace });
+  }
+
+  async function handleChat(body, signal, res) {
+    const reqId = requestId();
+    const live = getLiveSettings();
+    res.setHeader('X-Request-Id', reqId);
+    if (signal.aborted) throw createAbortError(signal.reason);
+
+    const turn = prepareChatRequest(body, live, reqId, res);
+    if (!turn) return;
+    let agentic;
+    if (turn.agenticEnabled) {
+      agentic = prepareAgenticChatWorkspace(turn, res, agenticServices);
+      if (!agentic) return;
+      if (agentic.connectWorkspace && !await agentic.connectWorkspace(signal)) return;
+      turn.body.stream = true;
+    }
+    const { ragEnabled, ragAlreadyApplied, preRagEnabled, agenticEnabled, safeDocTopK } = turn;
+    const history = createTurnHistory(turn, historyStore, log);
+    history.appendSubmittedHistoryUser(turn.requestAttachments.length ? { attachments: turn.requestAttachments } : {});
+    if (turn.explicitDocKb) {
+      onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${turn.ignoredLegacyKbId || '-'}`);
+    }
     const requestAbortController = new AbortController();
     const requestSignal = requestAbortController.signal;
+    const run = { signal: requestSignal, abortReason: '', ragTrace: {} };
     const abortByClient = () => {
       if (!requestSignal.aborted) {
-        abortReason = 'client_disconnected';
+        run.abortReason = 'client_disconnected';
         requestAbortController.abort('client_disconnected');
       }
     };
@@ -2657,89 +2308,15 @@ function createChatService(options) {
       if (!res.writableEnded) abortByClient();
     });
 
-    let ragTrace: any = {};
     try {
-      const ragResult: any = preRagEnabled
-        ? await (async () => {
-            return runRagWorker(
-              {
-                dataRoot,
-                queryForRetrieval,
-                safeDocTopK,
-                ragConfig: live.ragConfig,
-                agenticConfig: live.agenticConfig,
-                wikiConfig: live.wikiConfig,
-                upstreamConfig: live.upstreamConfig,
-                modelProfile,
-                requestBody: forwardChatBody(body),
-                model: body.model,
-                stream: body.stream,
-                messages: withContinuationProtocolMessages(body.messages, continuationSpec),
-                budgets: live.ragBudgets
-              },
-              requestSignal,
-              { createMcpClient: options.createMcpClient }
-            );
-          })()
-        : { docHits: [], messages: body.messages, ragTrace: preparedRagTrace };
-      const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
-      ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
-      const ragTraceHeader = ragTraceHeaderValue(ragTrace);
-      if (ragEnabled && ragTraceHeader) {
-        res.setHeader('X-Rag-Trace', ragTraceHeader);
-      }
-      if (ragResult?.error) {
-        const status = Number(ragResult.error.status || 413);
-        const code = String(ragResult.error.code || 'upstream_body_too_large');
-        const message = String(ragResult.error.message || 'Request body exceeds upstream prompt budget');
-        jsonError(res, status, message, code, 'invalid_request_error');
-        return;
-      }
-      let upstreamBody = {
-        ...buildUpstreamBody(body, false),
-        messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
-      };
-      const budgetedUpstreamBody = agenticEnabled || ragContextOnly
-        ? { body: upstreamBody, trace: ragTrace, error: null }
-        : fitChatBodyToByteBudget({
-            body: upstreamBody,
-            ragConfig: live.ragConfig,
-            trace: ragTrace
-          });
-      upstreamBody = budgetedUpstreamBody.body;
-      ragTrace = budgetedUpstreamBody.trace && typeof budgetedUpstreamBody.trace === 'object'
-        ? budgetedUpstreamBody.trace
-        : ragTrace;
-      if (ragContextOnly) {
-        upstreamBody = {
-          ...upstreamBody,
-          messages: withContinuationProtocolMessages(upstreamBody.messages, continuationSpec)
-        };
-        const checkedBody = prepareBudgetedAttemptBody(upstreamBody, { modelProfile, ragConfig: live.ragConfig, ragContextOnly });
-        const contextState = contextWindowState({ body: checkedBody, model: checkedBody.model, modelProfile, autoCompactThreshold: live.ragConfig?.autoCompactThreshold });
-        ragTrace = {
-          ...ragTrace,
-          ...traceForContextWindow(contextState),
-          context_window_hard_tokens: Math.ceil(contextState.thresholds.hard),
-          estimated_total_input_tokens: contextState.estimatedInputTokens,
-          upstream_prompt_budget_policy: 'context_window_tokens',
-          upstream_prompt_budget_bytes: null,
-          upstream_prompt_budget_target_bytes: null,
-          upstream_prompt_estimated_bytes: Buffer.byteLength(JSON.stringify(checkedBody), 'utf8')
-        };
-      }
-      if (ragEnabled) {
-        const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
-        if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
-      }
-      if (budgetedUpstreamBody.error) {
-        const status = Number(budgetedUpstreamBody.error.status || 413);
-        const code = String(budgetedUpstreamBody.error.code || 'upstream_body_too_large');
-        const message = String(budgetedUpstreamBody.error.message || 'Request body exceeds upstream input hard cap');
-        jsonError(res, status, message, code, 'invalid_request_error');
-        return;
-      }
-      const isStream = Boolean(body.stream);
+      const context = preRagEnabled
+        ? await retrieveChatContext(turn, requestSignal)
+        : { docHits: [], messages: turn.body.messages, ragTrace: turn.preparedRagTrace };
+      const prepared = prepareChatModelInput(turn, context, run, res);
+      if (!prepared) return;
+      const { docHits } = prepared;
+      const { ragTrace } = run;
+      const isStream = Boolean(turn.body.stream);
       let streamLogChunks = 0;
       const logStreamEvent = (line) => {
         streamLogChunks += 1;
@@ -2755,593 +2332,19 @@ function createChatService(options) {
         onLog(`req_id=${reqId} rag_trace ${summarizeRagTrace(ragTrace)}`);
       }
 
-      if (agenticEnabled && live.upstreamBaseUrl) {
-        const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
-        const runStartedAt = Date.now();
-        const streamEvents = [];
-        const stopAgenticHeartbeat = startSseHeartbeat(res);
-        try {
-          const onAgenticEvent = (event) => {
-            const compact = compactAgenticEvent(event);
-            streamEvents.push(compact);
-            onLog(`req_id=${reqId} agentic_event=${compactLogField(agenticEventLogLabel(compact), 96)}`);
-            logAgenticRecoveryDetail(onLog, reqId, compact);
-            if (isStream && compact.type !== 'final_text' && compact.type !== 'done') {
-              writeAgenticProgressEvent(res, body.model, compact, logStreamEvent);
-            }
-          };
-          const result = await executeAgenticRun({
-            runtime: {
-              ...live.upstreamConfig,
-              apiMode: live.agenticConfig?.apiMode || 'responses',
-              model: body.model,
-              modelProfile,
-              modelMeta: live.modelMeta
-            },
-            modelProfile,
-            dataRoot,
-            wikiConfig: live.wikiConfig,
-            historyStore,
-            threadId,
-            sessionId: runId,
-            runId,
-            messages: body.messages,
-            approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
-            workspaceContext: agenticWorkspaceContext,
-            agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,
-            longForm: agenticMetadata.long_form === true || agenticMetadata.longForm === true,
-            maxSteps: agenticMaxSteps,
-            toolTimeoutMs: agenticToolTimeoutMs,
-            toolOutputMaxChars: agenticToolOutputMaxChars,
-            agenticConfig: live.agenticConfig,
-            ragConfig: live.ragConfig,
-            ragEnabled,
-            temperature: body.temperature,
-            ragDocTopK: safeDocTopK,
-            maxTokens: body.max_completion_tokens ?? body.max_tokens,
-            extraBody: require('./generationOptions').pickAgenticGenerationOptions(body),
-            signal: requestSignal,
-            onLog: (line) => onLog(`req_id=${reqId} ${line}`),
-            onEvent: onAgenticEvent,
-            createMcpClient: options.createMcpClient
-          });
-          const finalText = String(result.finalText ?? '');
-          const stats = result.stats || summarizeAgenticEvents(result.events);
-          const agenticStatus = String(result.status || stats.status || 'completed');
-          try {
-            createAgenticSessionStore(dataRoot).appendRun({
-              runId,
-              threadId,
-              workspaceId: agenticWorkspaceContext?.workspaceId || '',
-              requestId: reqId,
-              model: body.model,
-              status: agenticStatus,
-              createdAt: runStartedAt,
-              completedAt: Date.now(),
-              finalText,
-              events: streamEvents,
-              messages: result.messages,
-              systemMessage: result.systemMessage,
-              systemPrompt: result.systemPrompt,
-              sessionId: result.sessionId || runId,
-              persistedIncrementally: result.persistedIncrementally === true,
-              keepSessionOpen: result.keepSessionOpen === true || result.longLivedSession === true,
-              stats
-            });
-            if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
-                runId,
-                threadId,
-                workspaceId: agenticWorkspaceContext.workspaceId || '',
-                requestId: reqId,
-                model: body.model,
-                status: agenticStatus,
-                prompt: userText,
-                finalText,
-                events: streamEvents,
-                messages: result.messages,
-                startedAt: new Date(runStartedAt).toISOString(),
-                completedAt: new Date().toISOString(),
-                stats
-              });
-            }
-          } catch (storeErr) {
-            onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
-          }
-
-          appendCompletedHistoryTurn(finalText, {
-            streamed: isStream,
-            source: 'agentic',
-            rag_trace: ragTrace,
-            agentic_trace: {
-              run_id: runId,
-              ...stats,
-              events: streamEvents.slice(0, 80)
-            }
-          });
-
-          if (isStream) {
-            await writeAgenticTextStream(res, body.model, finalText, logStreamEvent);
-            return;
-          }
-
-          writeJson(res, 200, completionPayloadWithText({
-            id: `chatcmpl-${cryptoRandomId()}`,
-            object: 'chat.completion',
-            created: Math.floor(Date.now() / 1000),
-            model: body.model,
-            agentic: {
-              run_id: runId,
-              status: agenticStatus,
-              approval_required_count: Number(stats.approval_required_count || 0)
-            },
-            usage: {
-              prompt_tokens: 0,
-              completion_tokens: 0,
-              total_tokens: 0
-            }
-          }, finalText, result.finishReason || 'stop'));
-          return;
-        } catch (err) {
-          if (requestSignal.aborted) {
-            onLog(`req_id=${reqId} agentic_cancelled reason=${compactLogField(abortReason || requestSignal.reason || err?.message || 'aborted', 120)}`);
-            throw err;
-          }
-          const errorEvent = compactAgenticEvent(agenticRuntimeErrorEvent(err));
-          streamEvents.push(errorEvent);
-          const errorMessage = `Agentic 오류: ${String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed')}`;
-          const finalText = err.agenticFinalText || errorMessage;
-          const stats = {
-            ...summarizeAgenticEvents(streamEvents),
-            status: 'failed',
-            error_count: 1
-          };
-          try {
-            createAgenticSessionStore(dataRoot).appendRun({
-              runId,
-              threadId,
-              workspaceId: agenticWorkspaceContext?.workspaceId || '',
-              requestId: reqId,
-              model: body.model,
-              status: 'failed',
-              createdAt: runStartedAt,
-              completedAt: Date.now(),
-              finalText,
-              events: streamEvents,
-              messages: [],
-              sessionId: runId,
-              persistedIncrementally: false,
-              stats
-            });
-            if (agenticWorkspaceContext?.workspaceRoot) {
-              saveWorkspaceAgenticRun(agenticWorkspaceContext.historyRoot || agenticWorkspaceContext.workspaceRoot, {
-                runId,
-                threadId,
-                workspaceId: agenticWorkspaceContext.workspaceId || '',
-                requestId: reqId,
-                model: body.model,
-                status: 'failed',
-                prompt: userText,
-                finalText,
-                events: streamEvents,
-                startedAt: new Date(runStartedAt).toISOString(),
-                completedAt: new Date().toISOString(),
-                error: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                statusDetail: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                errorLog: [{
-                  type: 'runtime_error',
-                  step: Number(errorEvent.step || 0) || 0,
-                  status: 'failed',
-                  message: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
-                  error: String(errorEvent.output?.error || errorEvent.message || 'agentic_runtime_failed'),
-                  output: errorEvent.output || {}
-                }],
-                stats
-              });
-            }
-          } catch (storeErr) {
-            onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
-          }
-          appendCompletedHistoryTurn(finalText, {
-            streamed: isStream,
-            source: 'agentic_error',
-            rag_trace: ragTrace,
-            agentic_trace: {
-              run_id: runId,
-              ...stats,
-              events: streamEvents.slice(0, 80)
-            }
-          });
-          onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(errorMessage, 240)}`);
-          if (isStream) {
-            await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent, err.agenticFinalText);
-            return;
-          }
-          const responseErrorCode = String(errorEvent.output?.code || '').trim() === 'upstream_input_too_large_after_history_reset'
-            ? 'upstream_input_too_large_after_history_reset'
-            : 'agentic_runtime_failed';
-          writeJson(res, 502, {
-            error: {
-              message: errorMessage,
-              type: 'api_error',
-              param: null,
-              code: responseErrorCode
-            },
-            agentic: {
-              run_id: runId,
-              status: 'failed',
-              ...(err.agenticFinalText ? { finalText } : {})
-            }
-          });
-          return;
-        } finally {
-          stopAgenticHeartbeat();
-        }
+      const output = { res, history, logStreamEvent, isStream };
+      if (agentic?.executeOptions) {
+        await runAgenticChat(turn, agentic, run, output, agenticServices);
+        return;
       }
-
       if (live.upstreamBaseUrl) {
-        const controller = new AbortController();
-        let timer: any = null;
-        const armUpstreamTimeout = () => {
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            abortReason = 'upstream_timeout';
-            controller.abort('upstream_timeout');
-          }, live.upstreamTimeoutMs);
-        };
-        armUpstreamTimeout();
-        const abortByRequest = () => {
-          const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
-          if (!controller.signal.aborted) {
-            abortReason = abortReason || reason;
-            controller.abort(reason);
-          }
-        };
-        if (requestSignal.aborted) {
-          abortByRequest();
-        } else {
-          requestSignal.addEventListener('abort', abortByRequest, { once: true });
-        }
-
-        try {
-          const onAttempt = (url, retry = null) => onLog(
-            `req_id=${reqId} upstream_chat_attempt=${url}` +
-            (retry ? ` retry=${retry.attempt} delay_ms=${retry.delayMs} reason=${llmTransportErrorMessage(retry.error)}` : '')
-          );
-          const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
-          if (
-            preRagEnabled &&
-            shouldUseLongContextSynthesis({
-              agenticEnabled,
-              docHits,
-              ragTrace,
-              ragConfig: live.ragConfig,
-              metadata: body?.metadata
-            })
-          ) {
-            onLog(`req_id=${reqId} long_context_synthesis_start docs=${docHits.length}`);
-            const stopSynthesisHeartbeat = isStream ? startSseHeartbeat(res, { kind: 'rag' }) : () => {};
-            let lastProgressAt = 0;
-            const onSynthesisActivity = () => {
-              armUpstreamTimeout();
-              if (isStream && !res.destroyed && !res.writableEnded && Date.now() - lastProgressAt >= 1000) {
-                lastProgressAt = Date.now();
-                res.write(': rag-synthesis-progress\n\n');
-              }
-            };
-            let completed;
-            try {
-              completed = await completeLongContextRagSynthesis({
-                baseUrl: live.upstreamBaseUrl,
-                token: live.upstreamToken,
-                body,
-                docHits,
-                ragConfig: live.ragConfig,
-                budgets: live.ragBudgets,
-                modelProfile,
-                signal: controller.signal,
-                userText,
-                onAttempt: (url) => {
-                  onSynthesisActivity();
-                  onAttempt(url);
-                },
-                onActivity: onSynthesisActivity,
-                res: isStream ? res : null,
-                onStreamEvent: (line) => {
-                  rememberStreamHistoryPartial(line);
-                  logStreamEvent(line);
-                },
-                onContinue,
-                onLog: (line) => onLog(`req_id=${reqId} ${line}`),
-                continuationSpec,
-                apiPaths: live.apiPaths
-              });
-            } finally {
-              stopSynthesisHeartbeat();
-            }
-            if (!completed.ok) {
-              const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
-              if (!res.headersSent) {
-                res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify(payload));
-              } else if (!res.writableEnded) {
-                res.end(`data: ${JSON.stringify(payload)}\n\n`);
-              }
-              return;
-            }
-            const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
-            appendCompletedHistoryTurn(assistant, {
-              streamed: isStream,
-              source: isStream ? 'upstream_long_context_stream' : 'upstream_long_context',
-              continuation_count: completed.continuationCount,
-              empty_retry_count: completed.emptyRetryCount,
-              ...reasoningMetadata((completed as any).reasoningText),
-              rag_trace: ragTrace,
-              long_context_synthesis: (completed as any).longContextSynthesis
-            });
-            if (isStream) {
-              if (!res.writableEnded) res.end();
-              return;
-            }
-            writeJson(res, completed.status || 200, completed.payload);
-            return;
-          }
-          if (isStream) {
-            const budgetedRagStream = ragContextOnly;
-            if (budgetedRagStream) {
-              ragTrace = {
-                ...ragTrace,
-                large_rag_stream_mode: 'upstream_stream'
-              };
-              const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
-              if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
-              onLog(
-                `req_id=${reqId} large_rag_stream_mode=upstream_stream upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
-              );
-            }
-            const streamed = await relayStreamWithContinuation({
-              baseUrl: live.upstreamBaseUrl,
-              token: live.upstreamToken,
-              upstreamBody,
-              modelProfile,
-              signal: controller.signal,
-              res,
-              onAttempt,
-              onStreamEvent: (line) => {
-                rememberStreamHistoryPartial(line);
-                logStreamEvent(line);
-              },
-              onContinue,
-              onStreamActivity: armUpstreamTimeout,
-              continuationSpec,
-              deferEnd: true,
-              ragConfig: live.ragConfig,
-              ragContextOnly,
-              apiPaths: live.apiPaths
-            });
-            const completedStreamMode = streamed.transportMode === 'json_sse_compat'
-              ? 'json_sse_compat'
-              : 'upstream_stream';
-            if (budgetedRagStream && ragTrace.large_rag_stream_mode !== completedStreamMode) {
-              ragTrace = {
-                ...ragTrace,
-                large_rag_stream_mode: completedStreamMode
-              };
-              onLog(
-                `req_id=${reqId} large_rag_stream_mode=${completedStreamMode} upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
-              );
-            }
-            appendCompletedHistoryTurn(streamed.assistantText, {
-              streamed: true,
-              source: 'upstream',
-              done_seen: streamed.doneSeen,
-              continuation_count: streamed.continuationCount,
-              ...reasoningMetadata((streamed as any).reasoningText),
-              rag_trace: ragTrace
-            });
-            if (!res.writableEnded) res.end();
-            return;
-          }
-
-          const completed = await completeNonStreamWithContinuation({
-            baseUrl: live.upstreamBaseUrl,
-            token: live.upstreamToken,
-            upstreamBody,
-            modelProfile,
-            signal: controller.signal,
-            onAttempt,
-            onActivity: armUpstreamTimeout,
-            onContinue,
-            continuationSpec,
-            ragConfig: live.ragConfig,
-            ragContextOnly,
-            apiPaths: live.apiPaths
-          });
-          if (!completed.ok) {
-            if (
-              shouldAttemptRagErrorFallback({
-                completed,
-                preRagEnabled,
-                isStream,
-                agenticEnabled,
-                docHits,
-                ragTrace,
-                ragConfig: live.ragConfig
-              })
-            ) {
-              const strategy = 'compact_retry_on_upstream_error';
-              const contextCapacity = contextCapacityFromCompleted(completed);
-              onLog(`req_id=${reqId} rag_upstream_error_fallback_start status=${completed.status} strategy=${strategy}`);
-              ragTrace = annotateRagErrorFallback(ragTrace, {
-                reason: `upstream_${completed.status || 'error'}`,
-                status: completed.status,
-                strategy,
-                success: false
-              });
-              const fallbackCompleted = await completeCompactRagErrorFallback({
-                baseUrl: live.upstreamBaseUrl,
-                token: live.upstreamToken,
-                upstreamBody,
-                originalMessages: body.messages,
-                docHits,
-                ragTrace,
-                ragConfig: live.ragConfig,
-                budgets: live.ragBudgets,
-                metadata: body?.metadata,
-                modelProfile,
-                signal: controller.signal,
-                userText,
-                onAttempt,
-                onContinue,
-                onActivity: armUpstreamTimeout,
-                continuationSpec,
-                contextCapacity,
-                apiPaths: live.apiPaths
-              });
-              ragTrace = annotateRagErrorFallback(ragTrace, {
-                reason: `upstream_${completed.status || 'error'}`,
-                status: completed.status,
-                retryStatus: fallbackCompleted.status,
-                strategy,
-                success: fallbackCompleted.ok === true,
-                fallbackTrace: (fallbackCompleted as any).fallbackTrace,
-                longContextSynthesis: (fallbackCompleted as any).longContextSynthesis
-              });
-              const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
-              if (preRagEnabled && updatedTraceHeader) {
-                res.setHeader('X-Rag-Trace', updatedTraceHeader);
-              }
-              if (fallbackCompleted.ok) {
-                onLog(`req_id=${reqId} rag_upstream_error_fallback_success status=${completed.status} strategy=${strategy}`);
-                writeJson(res, fallbackCompleted.status || 200, fallbackCompleted.payload);
-                const assistant = extractAssistantTextFromCompletionPayload(fallbackCompleted.payload);
-                appendCompletedHistoryTurn(assistant, {
-                  streamed: false,
-                  source: 'upstream_compact_fallback',
-                  continuation_count: fallbackCompleted.continuationCount,
-                  empty_retry_count: fallbackCompleted.emptyRetryCount,
-                  ...reasoningMetadata((fallbackCompleted as any).reasoningText),
-                  rag_trace: ragTrace
-                });
-                return;
-              }
-              onLog(
-                `req_id=${reqId} rag_upstream_error_fallback_failed status=${completed.status} retry_status=${fallbackCompleted.status || 0} strategy=${strategy}`
-              );
-            }
-            const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
-            res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify(payload));
-            return;
-          }
-          writeJson(res, completed.status || 200, completed.payload);
-          const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
-          appendCompletedHistoryTurn(assistant, {
-            streamed: false,
-            source: 'upstream',
-            continuation_count: completed.continuationCount,
-            ...reasoningMetadata((completed as any).reasoningText),
-            rag_trace: ragTrace
-          });
-          return;
-        } finally {
-          clearTimeout(timer);
-          requestSignal.removeEventListener?.('abort', abortByRequest);
-        }
-      }
-
-      const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
-      if (isStream) {
-        await writeMockStream(res, body.model, answer, logStreamEvent);
-        appendCompletedHistoryTurn(answer, { streamed: true, source: 'mock', rag_trace: ragTrace });
+        await runUpstreamChat(turn, prepared, run, output);
         return;
       }
 
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
-        JSON.stringify({
-          id: `chatcmpl-${cryptoRandomId()}`,
-          object: 'chat.completion',
-          created: Math.floor(Date.now() / 1000),
-          model: body.model,
-          choices: [
-            {
-              index: 0,
-              message: { role: 'assistant', content: answer },
-              finish_reason: 'stop'
-            }
-          ],
-          usage: {
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0
-          }
-        })
-      );
-      appendCompletedHistoryTurn(answer, { streamed: false, source: 'mock', rag_trace: ragTrace });
+      await writeLocalChatResponse(turn.body.model, ragTrace, output);
     } catch (err) {
-      const errorMessage = llmTransportErrorMessage(err, 'unknown_error');
-      onLog(`req_id=${reqId} provider_error=${errorMessage}`);
-      const failResponse = (status, message, code, type = 'api_error') => {
-        if (res.destroyed || res.writableEnded) return;
-        if (!res.headersSent) {
-          jsonError(res, status, message, code, type);
-        } else {
-          // HTTP status is already 200 after the first chunk. Carry the error
-          // inside SSE so the desktop client cannot report a truncated answer
-          // as a successful completion.
-          res.end(`data: ${JSON.stringify({ error: { message, type, param: null, code } })}\n\n`);
-        }
-      };
-      const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || streamHistoryPartial.assistantText || '').trim();
-      const partialReasoningText = String(err?.reasoningText || err?.partialReasoningText || streamHistoryPartial.reasoningText || '').trim();
-      const persistPartialStreamHistory = (extra = {}) => {
-        if (!body?.stream || (!partialAssistantText && !partialReasoningText)) return;
-        appendCompletedHistoryTurn(partialAssistantText, {
-          streamed: true,
-          source: 'upstream_partial',
-          stream_error: errorMessage.slice(0, 500),
-          done_seen: err?.streamDoneSeen === true,
-          ...reasoningMetadata(partialReasoningText),
-          rag_trace: ragTrace,
-          ...extra
-        });
-      };
-      const isAbortLike = err?.name === 'AbortError' || requestSignal.aborted || abortReason === 'upstream_timeout' || /(client_disconnected|upstream_timeout)/.test(String(err?.message || ''));
-      if (isAbortLike) {
-        const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
-        const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
-        const finalReason = abortReason || normalized;
-        const streamFinishReason = String(err?.streamFinishReason || '').trim();
-        persistPartialStreamHistory({
-          source: finalReason === 'client_disconnected' ? 'upstream_canceled' : 'upstream_partial',
-          canceled: true,
-          abort_reason: finalReason || 'aborted',
-          ...(streamFinishReason ? { stream_finish_reason: streamFinishReason } : {})
-        });
-        if (finalReason === 'client_disconnected') {
-          onLog(`req_id=${reqId} client_disconnected`);
-          return;
-        }
-        failResponse(504, 'Upstream timeout', 'upstream_timeout');
-        return;
-      }
-      if (err?.code === 'upstream_input_too_large' || String(err?.message || '').includes('upstream_input_too_large')) {
-        failResponse(413, err?.message || 'Request body exceeds upstream input hard cap', 'upstream_input_too_large', 'invalid_request_error');
-        return;
-      }
-      if (err?.code === 'context_window_input_too_large' || String(err?.message || '').includes('context_window_input_too_large')) {
-        failResponse(413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
-        return;
-      }
-      if (err?.code === 'invalid_generation_options' || /^(invalid_generation_option|unsupported_generation_option|unsupported_reasoning_effort|conflicting_generation_options|conflicting_thinking_options|generation_output_exceeds_model_limit)/.test(String(err?.message || ''))) {
-        failResponse(400, err.message, 'invalid_generation_options', 'invalid_request_error');
-        return;
-      }
-      if (res.headersSent && (partialAssistantText || partialReasoningText)) {
-        persistPartialStreamHistory();
-      }
-      failResponse(502, `Upstream error: ${errorMessage}`, 'upstream_bad_response');
+      handleChatFailure(err, turn, run, res, history);
     } finally {
       signal.removeEventListener('abort', abortByClient);
     }

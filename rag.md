@@ -183,7 +183,7 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`
 - `embeddingProvider`: `local_transformers`
 - `embeddingModel`: `dragonkue/multilingual-e5-small-ko-v2`
 - `embeddingDimensions`: `384`
-- `embeddingDevice`: `auto`
+- `embeddingDevice`: `cpu`
 - `embeddingDtype`: `q8`
 - `ngramLimit`: `40`
 - `searchRankingMode`: `vector_first`
@@ -253,7 +253,7 @@ Wiki 문서가 생성·갱신·삭제되면 SQLite의 `search_index_sync_queue`�
 
 SQLite의 `wiki_search_state`는 active generation과 rebuild 상태를, `wiki_search_rebuild_checkpoint`는 shadow generation의 진행 위치와 누적 통계를 저장한다. 전체 재구축은 새 generation에 append-only로 적재하고 필수 index·문서 revision/hash·head를 검증한 뒤에만 LanceDB manifest를 전환한다. 중간에 취소되거나 실패하면 기존 active generation은 계속 검색에 사용된다.
 
-로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한을 적용한다. 메모리 압력 오류가 나면 현재 batch를 절반으로 줄여 같은 offset부터 재시도하며 처리량 telemetry를 남긴다. 기본 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹치되 동시에 유지하는 batch 수를 제한한다. model, dimensions, dtype, chunk-policy와 정규화 text hash가 같은 vector는 LanceDB embedding cache에서 재사용한다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
+로컬 embedding text batch는 CPU 최대 8개와 설정된 token 상한을 적용한다. 메모리 압력 오류가 나면 현재 batch를 절반으로 줄여 같은 offset부터 재시도하며 처리량 telemetry를 남긴다. 기본 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹치되 동시에 유지하는 batch 수를 제한한다. model, dimensions, dtype, chunk-policy와 정규화 text hash가 같은 vector는 LanceDB embedding cache에서 재사용한다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
 
 문서별 색인 revision과 hash는 `wiki_search_doc_state`에 기록된다. 따라서 본문 변경은 revision/hash mismatch로 증분 재색인되고, 모델·차원·청킹 정책 같은 embedding 설정 변경은 search schema fingerprint mismatch로 감지되어 전체 재구축 대상이 된다.
 

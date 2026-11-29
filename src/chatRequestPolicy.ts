@@ -1,5 +1,7 @@
 // Shared by the desktop composer, IPC preparation and the provider. Keep this
 // module free of Node/Electron dependencies so the renderer uses the same rule.
+const PERSONAL_SYSTEM_PROMPT_MAX_CHARS = 4000;
+
 function resolveChatSourcePolicy({ ragEnabled = true, attachmentCount = 0 } = {}) {
   const mode = attachmentCount > 0 ? 'attachments' : ragEnabled ? 'knowledge' : 'conversation';
   return { mode, ragEnabled: mode === 'knowledge' };
@@ -26,4 +28,14 @@ function normalizeDesktopChatRequest(body, defaults: any = {}) {
   };
 }
 
-module.exports = { resolveChatSourcePolicy, normalizeDesktopChatRequest };
+function personalSystemMessage(prompt) {
+  const content = typeof prompt === 'string' ? prompt.trim() : '';
+  return content ? { role: 'system', content } : null;
+}
+
+module.exports = {
+  PERSONAL_SYSTEM_PROMPT_MAX_CHARS,
+  resolveChatSourcePolicy,
+  normalizeDesktopChatRequest,
+  personalSystemMessage
+};

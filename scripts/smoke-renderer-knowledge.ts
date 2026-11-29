@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
+const { readKnowledgeStyles } = require('./renderer-style-sources');
 const {
   rendererDeclaration,
   rendererDeclarationSource,
@@ -25,6 +26,14 @@ const moduleContracts = [
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
   ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
   ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
+  ['renderer/features/knowledge/catalog-events.ts', ['createKnowledgeCatalogEvents']],
+  ['renderer/features/knowledge/add-data-events.ts', ['createKnowledgeAddDataEvents']],
+  ['renderer/features/knowledge/reader-events.ts', ['createKnowledgeReaderEvents']],
+  ['renderer/features/knowledge/editor-events.ts', ['createKnowledgeEditorEvents']],
+  ['renderer/features/knowledge/review-events.ts', ['createKnowledgeReviewEvents']],
+  ['renderer/features/knowledge/rich-import-drafts.ts', ['createKnowledgeImportDrafts']],
+  ['renderer/features/knowledge/rich-import-progress.ts', ['createKnowledgeImportProgress', 'progressLabel']],
+  ['renderer/features/knowledge/rich-import-preview.ts', ['createKnowledgeImportPreview']],
   ['renderer/features/knowledge/index.ts', ['createKnowledgeFeature']]
 ];
 
@@ -534,6 +543,7 @@ function checkKnowledgeLibraryPreferences() {
 }
 
 function checkWikiSearchKeyboardSelection() {
+  const { createKnowledgeTree } = loadRendererModule(repoRoot, 'renderer/features/knowledge/tree.ts');
   const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
   const listeners = new Map();
@@ -560,9 +570,13 @@ function checkWikiSearchKeyboardSelection() {
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
-  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'broad', knowledgeSurface: 'reader' };
+  const state: any = { wikiSearchActiveIndex: 5, wikiDocSearch: 'narrow', knowledgeSurface: 'reader',
+    wikiDocs: [{ layer: 'wiki', path: 'wiki/uncached.md', title: 'Narrow document outside this page' }] };
+  const tree = createKnowledgeTree({ state });
+  const rows = [{ layer: 'wiki', path: 'wiki/guide.md', title: 'Field guide' }];
+  state.wikiFilterDocsByKey = { [tree.filterCacheKey('wiki')]: { docs: rows, loaded: true } };
+  state.wikiDocSearch = 'broad';
   const library = createKnowledgeLibrary({ state });
-  const rows = [{ layer: 'wiki', path: 'wiki/narrow.md', title: 'Narrow result', summary: 'narrow' }];
   const loadedPaths = [];
   let renderCount = 0;
   bindKnowledgeEvents({
@@ -570,7 +584,7 @@ function checkWikiSearchKeyboardSelection() {
     state,
     library,
     actions: {
-      filteredPages: () => rows,
+      filteredPages: tree.filteredPages,
       handleTreeScroll() {},
       renderWorkbench() { renderCount += 1; },
       restoreInputFocus() {},
@@ -606,7 +620,7 @@ function checkWikiSearchKeyboardSelection() {
   key('ArrowDown');
   assert(state.wikiSearchActiveIndex === 0, 'arrows must select results after the query has been submitted');
   key('Enter');
-  assert(loadedPaths[0] === 'wiki/narrow.md', 'Enter must open an explicitly selected search result');
+  assert(loadedPaths[0] === 'wiki/guide.md', 'Enter must open the body-only result from the active catalog page');
   searchInput.value = '';
   listeners.get('input')({ target: searchInput });
   assert(state.wikiDocSearch === 'narrow', 'clearing the draft must wait for Enter');
@@ -615,10 +629,10 @@ function checkWikiSearchKeyboardSelection() {
   const reader = {
     scrollTop: 38.7,
     closest(selector) { return selector === '.wiki-page-detail-layout' ? this : null; },
-    querySelector() { return { dataset: { wikiMarkdownDoc: 'wiki/narrow.md' } }; }
+    querySelector() { return { dataset: { wikiMarkdownDoc: 'wiki/guide.md' } }; }
   };
   for (const listener of scrollListeners) listener({ target: reader });
-  assert(library.readerScrollFor('wiki/narrow.md') === 39, 'reader scroll events must persist the selected document position');
+  assert(library.readerScrollFor('wiki/guide.md') === 39, 'reader scroll events must persist the selected document position');
 }
 
 async function checkKnowledgeAddDataDelegation() {
@@ -807,6 +821,64 @@ function checkKnowledgeAddDataStartsClosed() {
   view.renderAddDataWorkspace();
   assert(state.knowledgeAddData === null, 'workbench render must not activate a closed lazy data-add flow');
   assert(layer.innerHTML === '', 'closed data-add layer must render empty');
+}
+
+async function checkKnowledgeClickPriority() {
+  const { bindKnowledgeEvents } = loadRendererModule(repoRoot, 'renderer/features/knowledge/events.ts');
+  const listeners = new Map();
+  const calls = [];
+  let canNavigate = true;
+  let finishLoading;
+  const read = new Promise((resolve) => { finishLoading = resolve; });
+  const state: any = {};
+  const host = {
+    ownerDocument: { defaultView: { addEventListener() {} } },
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    querySelector(selector) { return selector === '.knowledge-catalog-scroll' ? { scrollTop: 42 } : null; },
+    querySelectorAll() { return []; }
+  };
+  bindKnowledgeEvents({
+    host,
+    state,
+    catalog: { collectionPathForDoc: () => 'wiki/team' },
+    actions: {
+      handleTreeScroll() {},
+      confirmNavigation: () => canNavigate,
+      loadCollectionTargets: async () => { calls.push('collections'); },
+      captureCatalogReturnState: (snapshot) => calls.push(['capture', snapshot]),
+      openReader: (path) => calls.push(['open', path]),
+      clearEditorMode: () => calls.push('clearEditor'),
+      renderWorkbench: () => calls.push('render'),
+      openAddData: () => calls.push('addData'),
+      loadDocument: (path) => { calls.push(['load', path]); return read; }
+    }
+  });
+  const dataset = { knowledgeOrganize: 'wiki/team/a.md', knowledgeOrganizeKind: 'document', wikiCatalogOpen: 'wiki/team/a.md' };
+  const click = (...selectors) => listeners.get('click')({
+    target: { closest(selector) { return selectors.includes(selector) ? { dataset } : null; } },
+    preventDefault: () => calls.push('preventDefault'),
+    stopPropagation: () => calls.push('stopPropagation')
+  });
+  click('[data-knowledge-organize]', '[data-wiki-catalog-open]');
+  assert(state.knowledgeOrganizer?.targetParentPath === 'wiki/team', 'organize on a catalog row must open the organizer for the row');
+  assert(JSON.stringify(calls.splice(0)) === JSON.stringify(['preventDefault', 'stopPropagation', 'render', 'collections']),
+    'organize on a catalog row must stop propagation and consume the click before reader navigation');
+  canNavigate = false;
+  click('[data-knowledge-organize]', '[data-wiki-catalog-open]');
+  assert(JSON.stringify(calls.splice(0)) === JSON.stringify(['preventDefault', 'stopPropagation']),
+    'a declined organizer action must still consume the click');
+  click('[data-knowledge-organizer-dialog]', '[data-knowledge-add-data]');
+  assert(calls.length === 0, 'clicks inside the organizer must not reach later actions');
+  canNavigate = true;
+  click('[data-wiki-catalog-open]', '[data-knowledge-add-data]');
+  assert(JSON.stringify(calls.splice(0)) === JSON.stringify([
+    ['capture', { scrollTop: 42, focusedPath: dataset.wikiCatalogOpen }], ['open', dataset.wikiCatalogOpen],
+    'clearEditor', 'render', ['load', dataset.wikiCatalogOpen]
+  ]), 'catalog row opening must capture scroll and run before any lower-priority action');
+  finishLoading();
+  await read;
+  await Promise.resolve();
+  assert(JSON.stringify(calls) === JSON.stringify(['render']), 'the catalog reader must render again after the document loads');
 }
 
 function checkWikiOutlineNavigationPreservesReader() {
@@ -1378,7 +1450,9 @@ async function checkDefaultCollectionManagement() {
 }
 
 async function checkKnowledgeLazyCollections() {
-  const { createKnowledgeTree } = loadRendererModule(repoRoot, 'renderer/features/knowledge/tree.ts');
+  const { createKnowledgeTree } = loadRendererModule(repoRoot, 'renderer/features/knowledge/tree.ts', {
+    document: { querySelector() { return null; } }
+  });
   const { createKnowledgeController } = loadRendererModule(repoRoot, 'renderer/features/knowledge/controller.ts');
   const state: any = { knowledgeTab: 'wiki', knowledgeSurface: 'catalog', knowledgeNavKey: 'all',
     wikiCategoryFilter: 'all', wikiSourceFilter: 'all', wikiSortMode: 'sidebar',
@@ -1420,6 +1494,17 @@ async function checkKnowledgeLazyCollections() {
   assert(calls.at(-1).kind === 'tree' && calls.at(-1).parentPath === 'wiki/closed',
     'expansion must request precisely the selected collection');
   assert(!calls.some((call) => call.parentPath === 'wiki/closed/deeper'), 'expansion must not recurse into descendants');
+  // The server matched this query in the body and returned only the catalog metadata.
+  state.wikiDocSearch = '시설관리';
+  controller.ensureFilterDocs('wiki');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert(calls.at(-1).query === '시설관리' && calls.at(-1).includeBody === false && calls.at(-1).parentPath === 'wiki/closed',
+    'collection search must ask the backend for scoped metadata');
+  assert(tree.filteredPages().length === 300 && tree.filterCache('wiki').hasMore,
+    'catalog must show metadata for body-only results on the first backend page');
+  await controller.loadMoreFilterDocs('wiki');
+  assert(calls.at(-1).offset === 300 && tree.filteredPages().length === 301,
+    'catalog must append body-only results from the next backend page');
   state.knowledgeActiveCollectionPath = 'wiki/another';
   assert(!tree.filterCache('wiki'), 'a second collection must not reuse another collection cache');
 }
@@ -1581,6 +1666,7 @@ async function main() {
   checkWikiSearchKeyboardSelection();
   await checkKnowledgeAddDataDelegation();
   checkKnowledgeAddDataStartsClosed();
+  await checkKnowledgeClickPriority();
   checkWikiOutlineNavigationPreservesReader();
   checkWikiReaderHeaderCommands();
   const sources = readRendererSources(repoRoot);
@@ -1589,10 +1675,7 @@ async function main() {
     'createKnowledgeLayout'
   );
   const viewText = rendererSourceText(sources, 'renderer/features/knowledge/view.ts');
-  const knowledgeStylesText = fs.readFileSync(
-    path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'),
-    'utf8'
-  );
+  const knowledgeStylesText = readKnowledgeStyles(repoRoot);
   const markdownStylesText = fs.readFileSync(
     path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'),
     'utf8'

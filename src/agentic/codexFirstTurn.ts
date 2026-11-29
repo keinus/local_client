@@ -1,0 +1,101 @@
+const { readCodexFirstTurn, saveCodexFirstTurn } = require('./codexSessionStore');
+const { contextWindowState } = require('../contextWindow/requestPreflight');
+const { textInput } = require('./codexRunInput');
+
+function workspaceMemoryTokenBudget(runtime, input, developerInstructions, tools) {
+  const profile = runtime.modelProfile;
+  const modelProfile = runtime.contextWindowTokens
+    ? { ...profile, limit: { ...profile?.limit, context: runtime.contextWindowTokens } } : profile;
+  // The shared estimator recognizes provider image parts, while app-server uses `image` here.
+  const content = input.map(part => part.type === 'image' ? { type: 'image_url' } : part);
+  const body = { messages: [{ role: 'developer', content: developerInstructions }, { role: 'user', content }], tools };
+  const state = contextWindowState({ body, model: runtime.model, modelProfile });
+  return Math.max(0, Math.min(600, Math.floor(state.thresholds.hard - state.estimatedInputTokens)));
+}
+
+function createCodexFirstTurn({ paths, previous, latestIndex, memory, memoryScope, releaseMemory, signal, emit, options }) {
+  let memoryOptions;
+  let memoryStatus = '';
+  const notifyMemory = (status, reason?) => {
+    if (signal.aborted) return;
+    memoryStatus = status;
+    try { emit({ type: 'workspace_memory', output: { status, ...(reason ? { reason } : {}) } }); }
+    catch { /* Memory status delivery must not interrupt the user's native turn. */ }
+  };
+  let logicalFirstTurn;
+  let logicalStateUnavailable = false;
+  const disableMemoryForRun = () => {
+    logicalStateUnavailable = true;
+    memoryOptions = undefined;
+    releaseMemory();
+    if (memory && memoryStatus !== 'failed') notifyMemory('failed', 'unavailable');
+  };
+  try { logicalFirstTurn = readCodexFirstTurn(paths.firstTurnFile); } catch { disableMemoryForRun(); }
+  let firstTurnState = logicalFirstTurn?.state || previous?.firstTurnState;
+  let firstTurnThreadId = logicalFirstTurn?.threadId || previous?.threadId;
+  if (previous?.turnId || previous?.pendingUserInput || previous?.firstTurnState === 'accepted') firstTurnState = 'accepted';
+  else if (!firstTurnState) firstTurnState = latestIndex > 0 ? 'accepted' : previous?.threadId ? 'uncertain' : 'pending';
+  const persistFirstTurn = () => {
+    if (logicalStateUnavailable) return;
+    const source = firstTurnState === 'uncertain' ? firstTurnThreadId : undefined;
+    if (logicalFirstTurn?.state === firstTurnState && logicalFirstTurn.threadId === source) return;
+    const next = { state: firstTurnState, ...(source ? { threadId: source } : {}) };
+    try { saveCodexFirstTurn(paths.firstTurnFile, next); logicalFirstTurn = next; }
+    catch { disableMemoryForRun(); }
+  };
+  // Failed setup can still create app chat history. Remember a fresh conversation before any async work.
+  persistFirstTurn();
+  if (firstTurnState === 'accepted') releaseMemory();
+  if (memory && !logicalStateUnavailable && firstTurnState !== 'accepted') {
+    const timeout = Number(options.runtime?.timeoutMs || 0);
+    const workspaceMemoryDeadline = options.workspaceMemoryDeadline ?? (timeout > 0 ? Date.now() + timeout : undefined);
+    let workspaceMemoryCutoff = options.workspaceMemoryCutoff;
+    if (workspaceMemoryCutoff == null) {
+      try { workspaceMemoryCutoff = memory.activate?.(memoryScope) ?? 0; }
+      catch { workspaceMemoryCutoff = 0; notifyMemory('failed', 'unavailable'); }
+    }
+    memoryOptions = { ...memoryScope, workspaceMemoryCutoff, workspaceMemoryDeadline };
+  }
+  let reference;
+
+  async function appendMemory({ input, runtime, developerInstructions, dynamicTools, checkAbort, approve }) {
+    try {
+      const markdown = await memory.prepare(memoryOptions, { signal, notify: notifyMemory, approve });
+      checkAbort();
+      const maxTokens = workspaceMemoryTokenBudget(runtime, input, developerInstructions, dynamicTools);
+      if (markdown && maxTokens > 0) {
+        const { workspaceMemoryInput } = require('./workspaceMemoryFile');
+        const fit = remaining => workspaceMemoryInput(markdown, { maxChars: options.agenticConfig?.context?.memoryMaxChars,
+          maxTokens: Math.min(maxTokens, remaining), knownToken: runtime.token || runtime.apiKey || '' });
+        const text = fit(maxTokens);
+        if (text) {
+          input.push(textInput(text));
+          const matchingParts = input.filter(part => part.type === 'text' && part.text === text).length;
+          reference = { text, fit, matchingParts };
+        }
+      }
+      if (memoryStatus === 'waiting') notifyMemory('ready');
+    } catch {
+      checkAbort();
+      notifyMemory('failed', 'unavailable');
+    }
+  }
+
+  return {
+    get state() { return firstTurnState; },
+    set state(value) { firstTurnState = value; },
+    get threadId() { return firstTurnThreadId; },
+    set threadId(value) { firstTurnThreadId = value; },
+    get unavailable() { return logicalStateUnavailable; },
+    get deadline() { return memoryOptions?.workspaceMemoryDeadline ?? options.workspaceMemoryDeadline; },
+    get reference() { return reference; },
+    clearReference() { reference = undefined; },
+    persist: persistFirstTurn,
+    prepareMemory(args) {
+      if (memoryOptions && firstTurnState === 'pending') return appendMemory(args);
+      if (memoryOptions && firstTurnState === 'uncertain') notifyMemory('failed', 'workspace_memory_thread_history_unavailable');
+    }
+  };
+}
+
+module.exports = { createCodexFirstTurn };

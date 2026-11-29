@@ -43,6 +43,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
     targetPath: 'src/chatRequestPolicy.ts'
   },
   {
+    sourcePath: 'renderer/features/admin/pages/retrieval.ts',
+    targetPath: 'src/chatRequestPolicy.ts'
+  },
+  {
     sourcePath: 'renderer/features/agentic/transcript.ts',
     targetPath: 'src/agentic/skillCommand.ts'
   },
@@ -83,10 +87,13 @@ function normalizeRelativePath(repoRoot, absolutePath) {
 function unresolvedRendererIdentifiers(repoRoot) {
   const files = rendererSourceFiles(repoRoot);
   const rendererRoot = path.resolve(repoRoot, 'renderer');
+  const markdownViewer = path.join(rendererRoot, 'chat-markdown-viewer.tsx');
+  if (fs.existsSync(markdownViewer)) files.push(markdownViewer);
   const program = ts.createProgram(files, {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.CommonJS,
     moduleDetection: ts.ModuleDetectionKind.Force,
+    jsx: ts.JsxEmit.ReactJSX,
     lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
     types: ['node'],
     skipLibCheck: true,

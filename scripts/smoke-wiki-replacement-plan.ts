@@ -8,19 +8,27 @@ function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
-function legacyWikiDependencies(source) {
+function legacyWikiDependencies(relativePath, source) {
   const allowedKnowledgeModules = new Set([
     './knowledge/assetStore', './knowledge/kbArchiveV3', './knowledge/archivePreview', './knowledge/wikiStoredSize'
   ]);
-  return literalRelativeRequires('src/wikiStore.ts', source)
+  return literalRelativeRequires(relativePath, source)
+    .map((request) => './' + path.posix.relative('src', path.posix.join(path.posix.dirname(relativePath), request)))
     .filter((request) => /^\.\/(?:doc|code|kb|knowledge)/.test(request) && !allowedKnowledgeModules.has(request));
 }
 
 function main() {
   const root = path.join(__dirname, '..', '..');
-  const ipcText = fs.readFileSync(path.join(root, 'src', 'ipc.ts'), 'utf8');
-  const storeText = fs.readFileSync(path.join(root, 'src', 'wikiStore.ts'), 'utf8');
-  const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
+  const ipcText = ['ipc.ts', 'ipc/registerWikiDocumentIpc.ts', 'ipc/registerSearchJobIpc.ts']
+    .map((file) => fs.readFileSync(path.join(root, 'src', file), 'utf8')).join('\n');
+  const storeFiles = [
+    'src/wikiStore.ts',
+    ...fs.readdirSync(path.join(root, 'src', 'wiki')).filter((name) => name.endsWith('.ts')).map((name) => `src/wiki/${name}`)
+  ];
+  const storeSources = storeFiles.map((file) => [file, fs.readFileSync(path.join(root, file), 'utf8')]);
+  const storeText = storeSources.map(([, source]) => source).join('\n');
+  const vectorText = ['wikiVectorStore.ts', 'wikiEmbeddingDefaults.ts']
+    .map((file) => fs.readFileSync(path.join(root, 'src', file), 'utf8')).join('\n');
   const projectionText = fs.readFileSync(path.join(root, 'src', 'wikiSearchProjection.ts'), 'utf8');
   const searchStoreText = fs.readFileSync(path.join(root, 'src', 'wikiSearchStore.ts'), 'utf8');
   const rendererSources = readRendererSources(root);
@@ -98,11 +106,14 @@ function main() {
   assert(storeText.includes('management_mode TEXT NOT NULL'), 'Wiki pages should retain their management policy');
   assert(storeText.includes('freshness_status TEXT NOT NULL'), 'Wiki pages should expose source freshness');
   assert(!storeText.includes('requireApprovalForWikiWrites'), 'approval config should be removed');
-  const legacyDependencies = legacyWikiDependencies(storeText);
+  const legacyDependencies = storeSources.flatMap(([file, source]) => legacyWikiDependencies(file, source));
   assert(legacyDependencies.length === 0, `wikiStore legacy dependencies: ${legacyDependencies.join(', ')}`);
   for (const request of ['./docStore', './codeStore', './kbStore', './knowledge/legacyStore']) {
-    const mutated = `${storeText}\nrequire('${request}');\n`;
-    assert(legacyWikiDependencies(mutated).includes(request), `legacy dependency guard missed ${request}`);
+    for (const file of ['src/wikiStore.ts', 'src/wiki/documentWrites.ts']) {
+      const fromFile = path.posix.relative(path.posix.dirname(file), path.posix.join('src', request));
+      const relativeRequest = fromFile.startsWith('.') ? fromFile : `./${fromFile}`;
+      assert(legacyWikiDependencies(file, `require('${relativeRequest}');`).includes(request), `legacy dependency guard missed ${request} in ${file}`);
+    }
   }
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
@@ -119,8 +130,8 @@ function main() {
   });
   assert(!vectorText.includes('`${filePath}_data`'), 'wiki vector store should not require legacy external ONNX data for E5');
   assert(afterPackText.includes('verifyE5EmbeddingModel'), 'afterPack should verify bundled E5 model files');
-  assert(afterPackText.includes('model.onnx'), 'afterPack should verify E5 fp32 model for WebGPU');
-  assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify E5 quantized model for CPU fallback');
+  assert(!afterPackText.includes('model.onnx'), 'afterPack should only require the Q8 E5 weights');
+  assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify the E5 CPU Q8 model');
   assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
   const tabDefsStart = knowledgeIndexText.indexOf('const KNOWLEDGE_TAB_DEFS');

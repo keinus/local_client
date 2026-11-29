@@ -493,7 +493,7 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 2. embedding provider: `local_transformers`
 3. embedding model: `dragonkue/multilingual-e5-small-ko-v2`
 4. embedding dimensions: `384`
-5. embedding device: `auto` (WebGPU fp32 시도 후 CPU q8, CPU fp32 순서로 fallback)
+5. embedding device: `cpu`
 6. embedding dtype: `q8`
 7. bundled model files under `resources/models/transformers/dragonkue/multilingual-e5-small-ko-v2/`
 8. search projection drain 또는 explicit full rebuild
@@ -508,7 +508,7 @@ Wiki 검색은 기본적으로 LanceDB hybrid backend를 사용합니다. SQLite
 | embedding provider | `local_transformers` |
 | embedding model | `dragonkue/multilingual-e5-small-ko-v2` |
 | embedding dimensions | `384` |
-| embedding device | `auto` |
+| embedding device | `cpu` |
 | embedding dtype | `q8` |
 | embedding batch mode/start/max | `auto` / `16` / `32` |
 | embedding batch token limit | `16384` |
@@ -535,7 +535,7 @@ E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙�
 
 작업과 기록 → 인덱스 유지보수의 `임베딩 준비`는 사용자가 눌렀을 때만 모델을 미리 적재합니다. 검색 projection drain/rebuild는 Electron 메인 프로세스가 아니라 저우선순위 utility process에서 실행되고, embedding은 별도 embedding process에 요청합니다. 따라서 chunking과 LanceDB write가 UI event loop를 점유하지 않으며 query embedding은 index 요청보다 우선 처리됩니다. 진행 화면에는 docs/s, 경과 시간, ETA, 검색 가능 문서와 vector 대기 상태를 표시합니다. `writing_chunks`, `writing_vectors`, `writing_graph`, `writing_heads` 중에는 전체 문서 수와 별도로 현재 stage row 수, stage 경과 시간과 write batch 진행을 갱신합니다.
 
-기본 projection은 lexical-first 두 단계로 처리합니다. 첫 단계는 BM25/n-gram chunk, graph, revision head를 commit해 embedding 완료 전에도 문서를 검색할 수 있게 합니다. 둘째 단계는 vector mask만 남은 durable queue를 처리합니다. embedding batch는 설정한 시작값에서 CPU 8/WebGPU 32와 전체 token 상한 안에서 동작하며 메모리 압력 오류 시 절반으로 줄여 재시도합니다. 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB write를 겹칩니다. model, dimensions, dtype, chunk policy와 정규화 text가 같은 embedding은 LanceDB cache에서 재사용합니다.
+기본 projection은 lexical-first 두 단계로 처리합니다. 첫 단계는 BM25/n-gram chunk, graph, revision head를 commit해 embedding 완료 전에도 문서를 검색할 수 있게 합니다. 둘째 단계는 vector mask만 남은 durable queue를 처리합니다. embedding batch는 CPU 최대 8개와 설정된 token 상한 안에서 동작하며 메모리 압력 오류 시 절반으로 줄여 재시도합니다. 깊이 2의 bounded pipeline은 다음 batch의 chunk 준비·embedding과 직전 LanceDB write를 겹칩니다. model, dimensions, dtype, chunk policy와 정규화 text가 같은 embedding은 LanceDB cache에서 재사용합니다.
 
 작업과 기록 → 인덱스 유지보수의 `대기열 처리`는 키워드 색인 이후 남은 vector 단계도 이어서 실행합니다. `Queue`는 모든 필요한 단계가 끝나지 않은 문서 수이며, 각 batch 저장 완료 후 반영되고 실행 중에도 작업 상태 조회에 맞춰 갱신됩니다. 키워드 색인만 끝난 문서는 임베딩이 완료될 때까지 Queue에 남습니다. 실패하거나 진행이 없는 경우에는 작업을 중단하고 미완료 항목을 큐에 보존합니다. 취소 후 다시 실행하면 완료된 batch를 제외한 남은 작업을 처리합니다.
 
@@ -547,7 +547,7 @@ Wiki가 생성·수정·삭제되면 `search_index_sync_queue`에 revision/hash�
 
 `wiki.annRefineFactor`는 PQ 근사 검색 뒤 원본 벡터로 재검사할 후보 배수입니다. 기본값 `10`은 ANN 요청 후보 수의 최대 10배를 재검사하며, 기존 `app-config.json`에 키가 없어도 적용됩니다. 검색 시 사용하는 값이므로 인덱스를 다시 만들 필요는 없습니다. 더 큰 값은 지연을 늘릴 수 있으며 최종 반환 문서 수와 RAG 컨텍스트 예산은 그대로 유지됩니다. 이전 재검사량으로 되돌리려면 `2`를 설정합니다.
 
-BM25, n-gram, ANN을 병렬 실행하고 최신 revision·상태를 검증한 벡터 문서 20개 순서를 보존합니다. 중복되지 않는 BM25 문서를 최대 2개, 직접 링크 1단계 그래프 문서를 최대 3개 추가합니다. 중복 문서의 청크는 합치되 벡터 근거를 먼저 보존합니다. ANN이 없거나 실패하면 BM25를 총 상한까지 사용하고 exact/n-gram을 fallback으로 추가합니다.
+BM25, n-gram, ANN을 병렬 실행하고 최신 revision·상태를 검증한 벡터 문서를 기본 20개 선택합니다. 일반 질의에서 BM25 1위도 벡터 후보에 있으면, 설정된 코사인 거리 차이 안에서 해당 문서 하나를 앞당깁니다. 인용구나 식별자가 있는 질의에는 기존 거리 보정을 적용합니다. 중복되지 않는 BM25 문서를 최대 2개, 직접 링크 1단계 그래프 문서를 최대 3개 추가합니다. 중복 문서의 청크는 합치되 벡터 근거를 먼저 보존합니다. ANN이 없거나 실패하면 BM25를 총 상한까지 사용하고 exact/n-gram을 fallback으로 추가합니다.
 
 ```text
 ANN + BM25 + n-gram candidates
@@ -650,7 +650,7 @@ LanceDB `identifier_text`에는 2~3자 n-gram FTS index를 둡니다. 제목, �
 Semantic vector는 기본 ON입니다.
 
 - Bundled multilingual E5 local embedding을 호출합니다.
-- `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다.
+- 내장 임베딩은 CPU에서 Q8 ONNX 모델을 실행합니다. 기존 장치·정밀도 설정은 `cpu`와 `q8`로 정규화합니다.
 - Admin의 projection drain은 누락/변경 문서와 graph dependent를 처리합니다.
 - `Full rebuild`는 새 generation에 append한 뒤 head/hash/index 검증이 성공할 때만 active manifest를 바꿉니다.
 - 자동 `after_commit` drain은 utility process가 담당하고, 로컬 embedding은 shared embedding host를 재사용합니다.
@@ -830,7 +830,7 @@ npm run dist:linux
 
 패키징은 `electron-builder`를 사용합니다. `resources/`는 `extraResources`로 포함되며, native `.node`, `better-sqlite3`, `onnxruntime-node`, `@lancedb`, `@vscode/ripgrep-*` 실행 파일은 `asarUnpack`에 포함됩니다. Agentic 파일 검색과 터미널 명령은 배포물 안의 `rg` 실행 파일을 우선 사용합니다.
 
-배포 빌드는 제품 마크다운 문서를 원래 경로대로 `app.asar/build/resources/private-archive-docs.zip`에 묶습니다.
+전체 설치본과 Windows ZIP은 제품 문서를 `resources/private-archive-docs-kb.zip`으로 제공합니다. 설치 폴더에서 이 파일을 찾아 `Knowledge → 관리 → 백업 복원`에서 선택하면 KB의 `Private Archive` 폴더에 추가됩니다. `app.asar` 교체 배포를 사용하는 경우에는 복원용 ZIP을 별도로 받아 같은 메뉴에서 선택합니다.
 
 ## 8. 검증 명령
 
@@ -912,7 +912,7 @@ Lifecycle과 packaging:
 
 ```bash
 npm run smoke:main-lifecycle
-npm run smoke:graceful-gpu-shutdown
+npm run smoke:graceful-embedding-shutdown
 npm run smoke:sqlite-lifecycle
 npm run smoke:open-source-license-notice
 npm run smoke:packaged-lancedb-deps

@@ -665,7 +665,7 @@ function createAgenticView(dependencies: any = {}) {
     }
     const commandLog = document.querySelector('[data-agentic-command-log]');
     if (commandLog) syncPanelMarkup(commandLog, runWorkspaceView.renderAgenticCommandLog(run));
-    executionLogView?.sync(run, null, runWorkspaceView.agenticCommandLogRows(run));
+    executionLogView?.sync(run, null, runWorkspaceView.agenticCommandLogRows(run), verification.completion);
     const status = document.querySelector<HTMLElement>('[data-agentic-run-status-label]');
     if (status) {
       status.className = `pill ${presentation.tone}`;
@@ -985,7 +985,7 @@ function createAgenticView(dependencies: any = {}) {
     if (keepEditor) updateShellKeepingEditor(host, html, Boolean(preservedMessages));
     else if (host.querySelector('[data-agentic-ssh-sheet]')) host.querySelector('[data-agentic-workspace-shell]').outerHTML = html;
     else host.innerHTML = html;
-    executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run));
+    executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run), verification.completion);
     const placeholderPrompt = document.getElementById('agenticTaskPrompt');
     const retainedPrompt = promptNodes.get(draftKey);
     if (retainedPrompt && placeholderPrompt && retainedPrompt !== placeholderPrompt) {

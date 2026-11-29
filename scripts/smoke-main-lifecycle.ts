@@ -123,7 +123,7 @@ async function main() {
     },
     closeEmbeddingHostFn: async (options) => {
       calls.push('embedding');
-      options?.onProgress?.({ phase: 'waiting_for_gpu', active: true });
+      options?.onProgress?.({ phase: 'waiting_for_embedding', active: true });
     },
     closeWikiSearchDbsFn: async () => calls.push('lance-search'),
     closeAllAppDbsFn: () => calls.push('sqlite'),
@@ -154,7 +154,7 @@ async function main() {
     `shutdown should publish search projection process cleanup: ${JSON.stringify(progress)}`);
   assert(progress.some((row) => row.phase === 'stopping_mcp'),
     `shutdown should publish MCP process cleanup: ${JSON.stringify(progress)}`);
-  assert(progress.some((row) => row.phase === 'waiting_for_gpu'), `GPU wait progress should be forwarded: ${JSON.stringify(progress)}`);
+  assert(progress.some((row) => row.phase === 'waiting_for_embedding'), `embedding wait progress should be forwarded: ${JSON.stringify(progress)}`);
   assert(progress.at(-1)?.phase === 'complete', `shutdown should publish completion: ${JSON.stringify(progress)}`);
 
   let finalPrevented = 0;

@@ -1,3 +1,4 @@
+const { writeWorkspaceJson } = require('./workspaceJson');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -386,13 +387,6 @@ function normalizeRunRecord(input: any = {}) {
   return record;
 }
 
-function writeJsonAtomic(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
 function readJson(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -408,7 +402,7 @@ function saveWorkspaceAgenticRun(workspaceRoot, input: any = {}) {
   const filePath = runFilePath(workspaceRoot, runId);
   const existing = readJson(filePath);
   const record = normalizeRunRecord(mergeWorkspaceRunInput(existing, input));
-  writeJsonAtomic(filePath, record);
+  writeWorkspaceJson(filePath, record);
   return {
     ...record,
     filePath
@@ -481,7 +475,10 @@ function workspaceRunEntries(workspaceRoot) {
 
 function listWorkspaceAgenticRunPage(workspaceRoot, options: any = {}) {
   const threadId = String(options.threadId || options.thread_id || '').trim();
-  const entries = workspaceRunEntries(workspaceRoot).filter(entry => !threadId || entry.summary.threadId === threadId);
+  const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+  // The selected folder identifies old records without a workspace ID; copied records retain their explicit owner.
+  const entries = workspaceRunEntries(workspaceRoot).filter(({ summary }) => (!threadId || summary.threadId === threadId)
+    && (!workspaceId || !summary.workspaceId || summary.workspaceId === workspaceId));
   if (options.historyIndex === true) return { runs: entries.map(entry => entry.summary), hasMore: false };
   const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
   const runs = readWorkspaceRunEntries(entries.slice(0, limit));

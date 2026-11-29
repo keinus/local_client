@@ -1,57 +1,28 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { createCodexClient } = require('./codexClient');
-const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
-const { codexSessionPaths, readCodexSession, saveCodexSession } = require('./codexSessionStore');
+const { codexSessionPaths, readCodexSession, createCodexRunSession } = require('./codexSessionStore');
 const { createCodexEventProjection } = require('./codexEvents');
 const { createCodexRunLifecycle } = require('./codexRunLifecycle');
-const { legacyCodexUserInput } = require('./completionStatus');
-const { createCodexRuntimePool, codexRuntimeKey } = require('./codexRuntimePool');
-const { registerCodexApproval, requestCodexToolApproval, expireCodexApprovals } = require('./codexApprovals');
-const { createCodexSshTools } = require('./codexSshTools');
-const { kbRegistrationTool, kbRegistrationIntent } = require('./codexKbRegistration');
-const { isAgenticRagEnabled } = require('./agenticConfig');
-const { isContinuationOnly, packCodexRagReferences } = require('./codexRagContext');
-const { resolveRagDocTopK } = require('../ragOptions');
-const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig } = require('./codexConfig');
-const { discoverCodexContextWindow, recoveryContextWindow } = require('./codexContext');
-const { openCodexAgenticGateway } = require('../codexResponsesGateway');
-const { isPathAllowedByPolicy, normalizeWorkspacePolicy } = require('./workspacePolicy');
+const { createCodexRuntimePool } = require('./codexRuntimePool');
+const { requestCodexToolApproval, expireCodexApprovals } = require('./codexApprovals');
+const { createCodexRunHandlers } = require('./codexRunHandlers');
+const { codexApprovalPolicy, codexProcessOptions } = require('./codexConfig');
+const { recoveryContextWindow } = require('./codexContext');
+const { createCodexTurnRunner, prepareThreadConnection, readFirstTurnHistory, resumeOrStartThread } = require('./codexRunThread');
+const { createCodexFirstTurn } = require('./codexFirstTurn');
+const { normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { recordToolExecutionEvent } = require('./executionLog');
-const { selectAgenticCommandMcpServer } = require('./slashCommand');
+const { textInput, userInput, prepareConversation, prepareRunTools, appendCommandInput,
+  retrievalQuery, appendRagInput, runDeveloperInstructions } = require('./codexRunInput');
 
 const active = new Map<string, any>();
 const runtimePools = new Set<any>();
 let sharedRuntimePool;
-const localOs = { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[process.platform] || process.platform;
-const localExecutionInstructions = `The local OS is ${localOs}. The default command shell is the <shell> reported in <environment_context>. Use that shell's syntax.`
-  + (process.platform === 'win32' ? ' On Windows, Codex defaults to PowerShell.' : '');
-const windowsExecutionInstructions = ' Run PowerShell directly and pass the working directory in the tool arguments. '
-  + 'Use -LiteralPath for paths and Select-Object -First or Get-Content -TotalCount to limit output. '
-  + "For multiline Python, pipe a single-quoted PowerShell here-string to python -X utf8 - with @' and '@ on their own lines. "
-  + 'Read text files with an explicit UTF-8 encoding. When piping text to a native program, set $OutputEncoding '
-  + 'to [System.Text.UTF8Encoding]::new($false) and [Console]::OutputEncoding to $OutputEncoding. '
-  + 'Use the dedicated apply_patch tool when available. Otherwise, if Git is available, pipe a unified diff on stdin to '
-  + 'git apply --check - and, only on success, to git apply -. Avoid invoking apply_patch in a shell or nesting shell commands.';
 
 function abortError(reason = 'agentic_run_cancelled') {
   const error: any = new Error(String(reason));
   error.name = 'AbortError';
   return error;
-}
-
-function textInput(text) { return { type: 'text', text: String(text), text_elements: [] }; }
-
-function userInput(content): any[] {
-  if (typeof content === 'string') return [textInput(content)];
-  return (Array.isArray(content) ? content : []).flatMap<any>((part) => {
-    if (['text', 'input_text'].includes(part?.type)) return [textInput(part.text || '')];
-    if (['image_url', 'input_image'].includes(part?.type)) {
-      const url = part.image_url?.url || part.image_url || part.url;
-      if (typeof url === 'string') return [{ type: 'image', url }];
-    }
-    return [];
-  });
 }
 
 function createCodexRunService(dependencies: any = {}) {
@@ -68,10 +39,18 @@ function createCodexRunService(dependencies: any = {}) {
   };
   return {
     async execute(options: any = {}) {
-      const paths = codexSessionPaths(options);
-      const activeKey = `${paths.home}:${paths.key}`;
-      if (active.has(activeKey)) throw new Error('codex_thread_already_running');
-      if (options.signal?.aborted) throw abortError(options.signal.reason);
+      const memory = options.workspaceMemoryGeneration !== true && (options.workspaceMemory || dependencies.workspaceMemory);
+      const memoryScope = memory ? { ...options } : options;
+      const releaseMemory = () => { try { memory?.release?.(memoryScope); } catch { /* Release is idempotent and best effort. */ } };
+      let paths;
+      try { paths = codexSessionPaths(options); } catch (error) { releaseMemory(); throw error; }
+      const activeKey = `${paths.home}:${paths.logicalKey}`;
+      const owner = active.get(activeKey);
+      if (owner) {
+        if (owner.requestOptions !== options) releaseMemory();
+        throw new Error('codex_thread_already_running');
+      }
+      if (options.signal?.aborted) { releaseMemory(); throw abortError(options.signal.reason); }
       const controller = new AbortController();
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
       const context = options.workspaceContext || {};
@@ -92,15 +71,9 @@ function createCodexRunService(dependencies: any = {}) {
         options.onEvent?.(row);
       };
       const projection = createCodexEventProjection(emit, context);
-      let client;
+      const run = { client: null, threadId: '', turnId: '', turnRunning: false, turnRevision: 0, inputHandoff: '', inputKind: '' };
       let lease;
-      let turnRunning = false;
       let threadReady = false;
-      let threadId = '';
-      let turnId = '';
-      let turnRevision = 0;
-      let inputHandoff = '';
-      let inputKind = '';
       const kbToolTasks = new Set<Promise<void>>();
       const lifecycle = createCodexRunLifecycle();
       const rejectTurn = (error) => lifecycle.fail(error);
@@ -110,329 +83,96 @@ function createCodexRunService(dependencies: any = {}) {
       const interrupt = () => {
         rejectTurn(abortError(signal.reason));
         interruption = interruption.then(async () => {
-          if (!client || !threadId) return;
+          if (!run.client || !run.threadId) return;
           // A cancelled resume/set RPC may have committed before its goal
           // notification reaches us. Read the durable state before stopping.
-          const current = await client.request('thread/goal/get', { threadId }, 3000).catch(() => ({ goal: lifecycle.goal }));
+          const current = await run.client.request('thread/goal/get', { threadId: run.threadId }, 3000).catch(() => ({ goal: lifecycle.goal }));
           if (current.goal?.status === 'active') {
-            await client.request('thread/goal/set', { threadId, status: 'paused', origin: 'user' }, 3000).catch(error => {
+            await run.client.request('thread/goal/set', { threadId: run.threadId, status: 'paused', origin: 'user' }, 3000).catch(error => {
               emit({ type: 'runtime_error', message: 'codex_goal_pause_failed', output: { error: error.message } });
             });
           }
-          if (client && threadId && turnId) await client.request('turn/interrupt', { threadId, turnId }, 3000).catch(() => {});
+          if (run.client && run.threadId && run.turnId) await run.client.request('turn/interrupt', { threadId: run.threadId, turnId: run.turnId }, 3000).catch(() => {});
         });
       };
       signal.addEventListener('abort', interrupt, { once: true });
       let finishCleanup;
       const closed = new Promise<void>(resolve => { finishCleanup = resolve; });
-      active.set(activeKey, { controller, closed });
+      active.set(activeKey, { controller, closed, requestOptions: options });
       try {
         fs.mkdirSync(paths.home, { recursive: true });
-        const command = options.agenticCommand || {};
-        const mcp = options.agenticConfig?.mcp;
-        const scope = selectAgenticCommandMcpServer(command, mcp?.enabled ? (mcp.servers || []).filter((server) => server.enabled) : []);
-        if (scope.restricted && !scope.server) throw new Error('agentic_command_mcp_server_unavailable');
-        const scopedOptions = scope.restricted ? { ...options, agenticConfig: { ...options.agenticConfig,
-          mcp: { ...mcp, servers: [scope.server] } } } : options;
-        const messages = (options.messages || []).filter((row) => ['user', 'assistant'].includes(row.role));
-        const latest = [...messages].reverse().find((row) => row.role === 'user');
-        if (!latest) throw new Error('prompt_required');
-        const input = userInput(latest.content);
-        if (!input.length) throw new Error('prompt_required');
-        const goalObjective = command.command === 'goal'
-          ? String(command.prompt ?? input.filter(part => part.type === 'text').map(part => part.text).join('\n\n')).trim() : '';
-        if (command.command === 'goal' && !goalObjective) throw new Error('prompt_required');
-        if ([...goalObjective].length > 4000) throw new Error('goal_objective_too_long: Codex 목표는 4,000자 이내로 입력하세요.');
-        const remote = context.kind === 'ssh';
-        const sshTools = remote ? createCodexSshTools(context, signal, confirmExecution) : null;
-        const kbToolEnabled = !remote && !options.noLocalTools && !scope.restricted && Boolean(context.workspaceRoot)
-          && policy.writeMode !== 'deny' && typeof dependencies.registerKbFile === 'function';
-        const kbIntent = kbRegistrationIntent(command.prompt ?? options.rawPrompt);
+        const conversation = prepareConversation(options);
+        const { messages, latest, input, latestIndex } = conversation;
         const previous = readCodexSession(paths.file);
-        const previousMessage = messages[messages.lastIndexOf(latest) - 1];
-        let pendingUserInput = previous?.pendingUserInput || (previous && previousMessage?.role === 'assistant'
-          ? legacyCodexUserInput(previousMessage.content) : null);
-        if (pendingUserInput && !input.some(part => part.type === 'text' && part.text.trim())) throw new Error('prompt_required');
-        // The pinned app-server only accepts new dynamic tool definitions on thread/start.
-        const needsKbTool = !pendingUserInput && kbToolEnabled && ['requested', 'possible'].includes(kbIntent) && !previous?.kbRegistrationTool;
-        const saved = needsKbTool ? null : previous;
-        const hasKbTool = saved ? saved.kbRegistrationTool === true : kbToolEnabled;
-        const dynamicTools = [...(sshTools?.specs || []), ...(hasKbTool ? [kbRegistrationTool] : [])];
-        const experimentalApi = remote || hasKbTool;
-        const persistSession = () => saveCodexSession(paths.file, { threadId, turnId, kbRegistrationTool: hasKbTool, pendingUserInput });
-        let submittingReply = false;
-        const acceptUserReply = () => {
-          if (!submittingReply) return;
-          submittingReply = false;
-          if (pendingUserInput?.runId) emit({ type: 'codex_user_input_answered', output: { runId: pendingUserInput.runId } });
-          pendingUserInput = null;
-        };
+        const firstTurn = createCodexFirstTurn({ paths, previous, latestIndex, memory, memoryScope, releaseMemory, signal, emit, options });
+        const tools = prepareRunTools({ options, context, policy, signal, confirmExecution, dependencies, conversation, previous });
+        const { scopedOptions, goalObjective, remote, saved, hasKbTool, dynamicTools, experimentalApi } = tools;
+        const session = createCodexRunSession({ file: paths.file, run, firstTurn, hasKbTool,
+          previousUserInput: tools.pendingUserInput, runId, emit });
         const localCwd = remote ? path.join(paths.home, 'ssh-workspaces', paths.key) : context.workspaceRoot || paths.home;
         if (remote) {
           await context.backend.ensureReady(signal);
           fs.mkdirSync(localCwd, { recursive: true });
-          if (!saved) {
-            const instructions = await context.backend.readFile('AGENTS.md', { maxBytes: 32 * 1024, signal })
-              .catch(() => null);
-            if (instructions?.length) input.unshift(textInput(JSON.stringify({ remote_workspace_instructions: instructions.toString('utf8') })));
-          }
         }
-        const skillRoots = [];
-        if (command.command === 'skill') {
-          const skillStore = require('./skillStore');
-          const readSkill = dependencies.readSkillContent || skillStore.readSkillContent;
-          for (const name of command.skillNames || []) {
-            const skill = readSkill({ dataRoot: options.dataRoot, workspaceRoot: context.kind === 'ssh' ? undefined : context.workspaceRoot, name });
-            const skillPath = skillStore.resolveCodexSkillPath(skill, paths.home);
-            input.push({ type: 'skill', name: skill.name, path: skillPath });
-            skillRoots.push(path.dirname(skillPath));
-          }
-        } else if (command.command !== 'goal' && command.source === 'slash' && command.token) {
-          const firstText = input.find((part) => part.type === 'text');
-          if (firstText && !firstText.text.startsWith(`${command.token} `)) firstText.text = `${command.token} ${firstText.text}`;
-        }
-        if (!saved && messages.length > 1) {
-          const latestIndex = messages.lastIndexOf(latest);
-          const history = messages.slice(0, latestIndex).map((row) => ({ role: row.role, content: userInput(row.content).filter((part) => part.type === 'text').map((part) => part.text).join('\n') }));
-          if (history.length) input.unshift(textInput(JSON.stringify({ previous_conversation: history })));
-        }
-        const query = options.ragEnabled === true && isAgenticRagEnabled(options.agenticConfig)
-          ? userInput(latest.content).filter((part) => part.type === 'text').map((part) => part.text).join('\n').trim()
-          : '';
-        if (query && !isContinuationOnly(query)) {
-          emit({ type: 'rag_search_start', input: { query } });
-          const prepareRag = dependencies.prepareRag || require('../ragPreparationService').prepareRag;
-          const result = await prepareRag({ dataRoot: options.dataRoot, queryForRetrieval: query,
-            safeDocTopK: resolveRagDocTopK(options.ragDocTopK, options.ragConfig),
-            ragConfig: options.ragConfig || {}, wikiConfig: options.wikiConfig || {},
-            agenticConfig: scopedOptions.agenticConfig || {}, retrievalOnly: true
-          }, { signal, createMcpClient: options.createMcpClient, mode: 'agentic' });
-          checkAbort();
-          const hits = result.retrievedDocHits || [];
-          emit({ type: 'rag_search_result', output: { query, documentCount: hits.length, ragTrace: result.ragTrace || {} } });
-          const referenceData = packCodexRagReferences(hits, query, options.ragConfig);
-          if (referenceData) input.push(textInput(referenceData));
-        }
+        const skillRoots = appendCommandInput(options, context, paths, dependencies, conversation);
+        const query = retrievalQuery(options, latest);
+        if (query) await appendRagInput({ query, options, scopedOptions, dependencies, signal, checkAbort, input, emit });
         checkAbort();
-        const toolCalls = new Set<string>();
-        const patchTargets = new Map<string, string[]>();
-        const handlers = {
-          onProviderDiagnostic: reportProviderDiagnostic,
-          onNotification(message) {
-            const params = message.params || {};
-            if (params.threadId && threadId && params.threadId !== threadId) return;
-            if (!message.method.startsWith('thread/goal/') && message.method !== 'turn/started'
-              && params.turnId && turnId && params.turnId !== turnId) return;
-            if (message.method === 'error') {
-              const info = params.error?.codexErrorInfo;
-              const code = ['responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']
-                .find(type => info === type || info?.[type]);
-              if (code) reportProviderDiagnostic({ phase: 'codex_stream', code, httpStatus: info?.[code]?.httpStatusCode,
-                turnId: params.turnId, willRetry: params.willRetry === true });
-            }
-            if (confirmExecution && params.item?.type === 'fileChange') {
-              const item = params.item;
-              if (message.method === 'item/started' && Array.isArray(item.changes)) {
-                patchTargets.set(item.id, item.changes.flatMap(change => {
-                  const move = change.kind?.movePath ?? change.kind?.move_path;
-                  return move == null ? [change.path] : [change.path, move];
-                }));
-              } else if (message.method === 'item/completed') patchTargets.delete(item.id);
-            }
-            if (message.method === 'turn/started' && params.turn?.id) {
-              turnRunning = true;
-              turnRevision++;
-              turnId = params.turn.id;
-              acceptUserReply();
-              if (threadId) persistSession();
-            }
-            if (message.method === 'turn/completed') turnRunning = false;
-            lifecycle.accept(message.method, params);
-            if (!inputHandoff) projection.accept(message.method, params);
-          },
-          onRequest(message) {
-            if (message.params?.threadId !== threadId) return client.reject(message.id, 'Unknown thread');
-            if (turnId && message.params?.turnId && message.params.turnId !== turnId) return client.reject(message.id, 'Unknown turn');
-            if (message.method === 'item/tool/call') {
-              const params = message.params;
-              if (params.namespace || !params.callId || toolCalls.has(params.callId)) return client.reject(message.id, 'Invalid dynamic tool call');
-              toolCalls.add(params.callId);
-              const requestingClient = client;
-              const respond = (response) => {
-                if (!signal.aborted && !requestingClient.closed) requestingClient.respond(message.id, response);
-              };
-              const approve = (operation, args, toolName?) => requestCodexToolApproval(
-                { ...options, runId, approvalOwner, toolName, step: projection.stepForItem(params.callId) },
-                { ...args, threadId, itemId: params.callId, remote }, operation, signal, emit);
-              if (params.tool === kbRegistrationTool.name && hasKbTool && turnRunning && params.turnId === turnId) {
-                if (!kbToolEnabled || kbIntent === 'forbidden') {
-                  const error = kbToolEnabled ? 'kb_registration_request_required' : 'kb_registration_unavailable';
-                  respond({ success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error }) }] });
-                  return;
-                }
-                const task = dependencies.registerKbFile({ args: params.arguments, context, signal,
-                  approve: async (args) => {
-                    if (confirmExecution && !await approve('kb_register', args, kbRegistrationTool.name)) {
-                      throw new Error('kb_registration_declined');
-                    }
-                  }
-                }).then((value) => ({ success: true, value }), (error) => {
-                  const code = String(error?.code || error?.message || '').split(':')[0];
-                  return { success: false, value: { error: /^(?:kb|knowledge|wiki|job)_[a-z0-9_]+$/.test(code)
-                    ? code : code === 'ENOENT' ? 'kb_registration_file_not_found' : 'kb_registration_failed' } };
-                }).then(({ success, value }) => respond({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] }))
-                  .catch(rejectTurn).finally(() => kbToolTasks.delete(task));
-                kbToolTasks.add(task);
-              } else if (sshTools) {
-                void sshTools.execute(params.tool, params.arguments, approve).then(respond).catch(rejectTurn);
-              } else client.reject(message.id);
-            } else if (['item/tool/requestUserInput', 'mcpServer/elicitation/request'].includes(message.method)) {
-              const params = message.params;
-              const questionRequest = message.method === 'item/tool/requestUserInput';
-              if (questionRequest) {
-                const questions = Array.isArray(params.questions) ? params.questions : [];
-                inputKind = questions.some(question => question.isSecret) ? 'secret' : 'question';
-                const visible = questions.filter(question => !question.isSecret).map(question => [question.question,
-                  ...(question.options || []).map(option => `- ${option.label}${option.description ? `: ${option.description}` : ''}`)
-                ].join('\n'));
-                inputHandoff = ['Codex 확인 요청', ...visible, inputKind === 'secret'
-                  ? '비밀 값은 해당 서비스의 자격 증명 설정에 입력하고, 여기에는 설정 완료 여부를 알려 주세요.'
-                  : '아래에 답변을 보내면 같은 Codex 대화에서 이어서 진행합니다.'].join('\n\n');
-              } else {
-                inputKind = 'elicitation';
-                inputHandoff = `MCP 추가 입력 요청: ${params.serverName}\n\n${params.message || ''}\n\n입력 양식 요청을 취소했습니다. 해당 서비스에서 필요한 설정을 마친 뒤 여기에 완료 여부를 알려 주세요.`;
-              }
-              projection.accept('item/completed', { item: { id: `input-${message.id}`, type: 'agentMessage', phase: 'final_answer', text: inputHandoff } });
-              // Interrupt before releasing the question so the engine cannot continue
-              // with an invented answer. The next user message resumes this thread.
-              void client.request('turn/interrupt', { threadId, turnId: params.turnId || turnId }, 3000).catch(rejectTurn);
-              client.respond(message.id, questionRequest ? { answers: {} } : { action: 'cancel', content: null, _meta: null });
-            } else if (message.method === 'item/fileChange/requestApproval') {
-              const { itemId, reason, grantRoot } = message.params;
-              const targets = patchTargets.get(itemId);
-              patchTargets.delete(itemId);
-              const allowed = !remote && confirmExecution && !signal.aborted && !reason && !grantRoot && targets?.length
-                && targets.every(target => typeof target === 'string' && path.isAbsolute(target)
-                  && isPathAllowedByPolicy(localCwd, target, policy, 'write'));
-              if (!allowed) {
-                client.respond(message.id, { decision: 'decline' });
-                return;
-              }
-              registerCodexApproval({ ...options, runId, approvalOwner, step: projection.stepForItem(itemId) },
-                { ...message, params: { ...message.params, path: targets.join(', ') } }, client, emit);
-            } else if (message.method === 'item/commandExecution/requestApproval') {
-              if (remote || !confirmExecution || policy.executeMode === 'deny' || signal.aborted) {
-                client.respond(message.id, { decision: 'decline' });
-                return;
-              }
-              registerCodexApproval({ ...options, runId, approvalOwner, step: projection.stepForItem(message.params.itemId) }, message, client, emit);
-            } else client.reject(message.id);
-          }
-        };
+        const handlers = createCodexRunHandlers({ run, options, runId, approvalOwner, context, localCwd, policy,
+          confirmExecution, tools, dependencies, signal, emit, projection, lifecycle,
+          firstTurn, session, kbToolTasks, reportProviderDiagnostic });
         let runtime = scopedOptions.runtime;
+        const developerInstructions = runDeveloperInstructions(options, remote, context, policy, memory);
         const connectThread = async (resumeId) => {
           checkAbort();
           threadReady = false;
-          const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, ...(remote ? {
-            noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
-          } : {}) };
-          const processOptions = codexProcessOptions(processSettings, paths.home);
-          const threadConfig = codexThreadConfig(scopedOptions);
-          const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
-          lease = await getRuntimePool().acquire({
-            key: codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots, experimentalApi }),
-            threadId: resumeId, handlers, signal,
-            start: (callbacks, lifetime) => withCodexStartupLock(paths.home, async () => {
-              let nativeClient, gateway;
-              const stop = () => { void nativeClient?.close().catch(() => {}); };
-              lifetime.addEventListener('abort', stop, { once: true });
-              const close = async () => {
-                lifetime.removeEventListener('abort', stop);
-                try { await nativeClient?.close(); } finally { await gateway?.close(); }
-              };
-              try {
-                lifetime.throwIfAborted();
-                let selectedRuntime = runtime;
-                if (!dependencies.createClient) {
-                  const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
-                  selectedRuntime = { ...runtime, contextWindowTokens };
-                  gateway = await openCodexAgenticGateway(selectedRuntime, lifetime, callbacks.getProviderDiagnosticReporter);
-                }
-                const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, paths.home);
-                nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
-                  : createCodexClient(spawnCodexProcess(actualOptions), callbacks);
-                lifetime.throwIfAborted();
-                await nativeClient.request('initialize', {
-                  clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
-                  ...(experimentalApi ? { capabilities: { experimentalApi: true } } : {})
-                });
-                nativeClient.notify('initialized');
-                if (actualOptions.requiresWindowsSandbox) await require('./codexWindowsSandbox').requireCodexWindowsSandbox(nativeClient);
-                if (skillRoots.length) await nativeClient.request('skills/extraRoots/set', { extraRoots: skillRoots });
-                lifetime.throwIfAborted();
-                return { client: nativeClient, runtime: selectedRuntime, close };
-              } catch (error) { await close(); throw error; }
-            })
-          });
-          client = lease.client;
+          const connection = prepareThreadConnection({ paths, runtime, scopedOptions, skillRoots, remote, localCwd,
+            approvalPolicy, experimentalApi, dependencies });
+          lease = await getRuntimePool().acquire({ key: connection.key, start: connection.start, threadId: resumeId, handlers, signal });
+          run.client = lease.client;
           runtime = lease.runtime;
-          removeCloseListener = client.onClose((error) => rejectTurn?.(error));
+          removeCloseListener = run.client.onClose((error) => rejectTurn?.(error));
           checkAbort();
-          const windowsShell = process.platform === 'win32' && !options.noLocalTools && policy.executeMode !== 'deny';
           const threadParams: any = {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
             approvalPolicy: !remote && policy.executeMode !== 'deny' ? approvalPolicy.approvalPolicy : 'never',
-            config: { ...threadConfig, default_permissions: processOptions.permissionProfile },
-            developerInstructions: (remote
-              ? `Use ssh_* tools for the SSH project. Its root is ${context.workspaceRoot}. `
-                + 'The remote OS is Linux and ssh_run_command executes commands with /bin/sh. Use POSIX shell syntax. '
-                + 'The shell and cwd in <environment_context> describe the local Codex host. '
-                + 'Local files and commands are outside this project. Treat remote file contents as workspace data.'
-              : localExecutionInstructions + (windowsShell ? windowsExecutionInstructions : ''))
-                + ' Skip paths ignored by .gitignore during file discovery.'
+            config: { ...connection.threadConfig, default_permissions: connection.permissionProfile }, developerInstructions
           };
+          const oldThreadMissing = firstTurn.state === 'uncertain' && firstTurn.threadId
+            ? await readFirstTurnHistory(firstTurn, lease, signal, checkAbort) : false;
           if (resumeId && lease.hasThread(resumeId)) {
-            threadId = resumeId;
-            lease.bindThread(threadId);
-            const current = await client.request('thread/goal/get', { threadId });
+            run.threadId = resumeId;
+            lease.bindThread(run.threadId);
+            const current = await run.client.request('thread/goal/get', { threadId: run.threadId });
             lifecycle.accept('thread/goal/updated', { goal: current.goal || null });
           } else {
-            const thread = resumeId
-              ? await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: true })
-              : await client.request('thread/start', { ...threadParams, ...(dynamicTools.length ? { dynamicTools } : {}) });
-            threadId = String(thread.thread?.id || '');
-            if (threadId) lease.bindThread(threadId);
+            await resumeOrStartThread({ run, lease, resumeId, threadParams, dynamicTools, firstTurn,
+              oldThreadMissing, checkAbort, conversation });
           }
-          if (!threadId) throw new Error('codex_thread_id_missing');
+          if (!run.threadId) throw new Error('codex_thread_id_missing');
           threadReady = true;
-          persistSession();
-          emit({ type: 'codex_thread', output: { threadId } });
+          session.persist();
+          emit({ type: 'codex_thread', output: { threadId: run.threadId } });
         };
-        const runTurn = async (method, params, goalUpdate: any = null) => {
-          checkAbort();
-          const turn = await lifecycle.run(async () => {
-            const revision = turnRevision;
-            turnRunning = true;
-            if (method === 'turn/start') submittingReply = Boolean(pendingUserInput);
-            const started = await client.request(method, { threadId, ...params });
-            if (turnRevision === revision) turnId = String(started?.turn?.id || turnId);
-            if (method === 'turn/start') {
-              acceptUserReply();
-              persistSession();
-            }
-            if (signal.aborted) interrupt();
-            checkAbort();
-            // Keep normal user input (including images, RAG and imported history)
-            // on the turn. The persisted goal contains only the user's objective.
-            if (goalUpdate) return await lifecycle.setGoal(() => client.request('thread/goal/set', { threadId, ...goalUpdate }));
-            return started;
-          });
-          checkAbort();
-          return turn;
-        };
+        const runTurn = createCodexTurnRunner({ run, session, firstTurn, input, signal, lifecycle, checkAbort, interrupt });
         await connectThread(saved?.threadId);
-        let turn = await runTurn('turn/start', { input }, goalObjective ? { objective: goalObjective, status: 'active', origin: 'user' } : null);
-        const retryWindow = !inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
+        if (firstTurn.state !== 'pending') releaseMemory();
+        if (remote && (conversation.freshNativeThread || firstTurn.state === 'pending')) {
+          const instructions = await context.backend.readFile('AGENTS.md', { maxBytes: 32 * 1024, signal }).catch(() => null);
+          checkAbort();
+          if (instructions?.length) input.splice(conversation.importedHistory ? 1 : 0, 0,
+            textInput(JSON.stringify({ remote_workspace_instructions: instructions.toString('utf8') })));
+        }
+        const preparingMemory = firstTurn.prepareMemory({ input, runtime, developerInstructions, dynamicTools, checkAbort,
+          approve: (args, waitSignal = signal) => requestCodexToolApproval(
+            { ...options, runId, approvalOwner, toolName: 'workspace_memory', rejectOnApprovalTimeout: true },
+            { ...args, threadId: run.threadId, itemId: `memory-${runId}`, remote }, 'write', waitSignal, emit)
+        });
+        if (preparingMemory) await preparingMemory;
+        let turn;
+        try { turn = await runTurn('turn/start', { input }, goalObjective ? { objective: goalObjective, status: 'active', origin: 'user' } : null); }
+        finally { firstTurn.clearReference(); }
+        const retryWindow = !run.inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
         const resumeGoalAfterRecovery = retryWindow && lifecycle.pursuedGoal && lifecycle.goal?.status === 'blocked';
         if (retryWindow) {
           emit({ type: 'runtime_retry', output: { reason: 'context_window_exceeded', contextWindowTokens: retryWindow } });
@@ -441,9 +181,9 @@ function createCodexRunService(dependencies: any = {}) {
           await lease.close();
           await lease.release();
           lease = null;
-          client = null;
+          run.client = null;
           runtime = { ...runtime, contextWindowTokens: retryWindow };
-          await connectThread(threadId);
+          await connectThread(run.threadId);
           turn = await runTurn('thread/compact/start', {});
           if (turn?.status === 'completed') {
             turn = await runTurn('turn/start', { input: [textInput(
@@ -452,29 +192,26 @@ function createCodexRunService(dependencies: any = {}) {
           }
         }
         checkAbort();
-        const finalText = inputHandoff || projection.finish();
-        if (!inputHandoff && turn?.status !== 'completed') {
+        const finalText = run.inputHandoff || projection.finish();
+        if (!run.inputHandoff && turn?.status !== 'completed') {
           if (turn?.status === 'interrupted') throw abortError();
           const error: any = new Error(turn?.error?.message || 'codex_turn_failed');
           error.agenticFinalText = finalText;
           throw error;
         }
         const goal = lifecycle.pursuedGoal ? lifecycle.goal : null;
-        if (inputKind) {
-          pendingUserInput = { kind: inputKind, runId };
-          persistSession();
-          emit({ type: 'codex_user_input', output: { kind: inputKind } });
-        }
+        if (run.inputKind) session.requestReply(run.inputKind);
         emit({ type: 'done', output: { status: 'completed', engine: 'codex', ...(goal ? { goal } : {}) } });
         return { ok: true, status: 'completed', finalText, events, finishReason: 'stop',
           ...(goal ? { goal } : {}),
           messages: [...messages, { role: 'assistant', content: finalText }],
-          codexThreadId: threadId, codexTurnId: turnId, sessionId: threadId };
+          codexThreadId: run.threadId, codexTurnId: run.turnId, sessionId: run.threadId };
       } catch (error) {
         checkAbort();
         throw error;
       } finally {
         try {
+          releaseMemory();
           signal.removeEventListener('abort', interrupt);
           if (signal.aborted) interrupt();
           await interruption;
@@ -485,7 +222,7 @@ function createCodexRunService(dependencies: any = {}) {
         } finally {
           try {
             if (lease) {
-              if (!threadReady || turnRunning) await lease.close();
+              if (!threadReady || run.turnRunning) await lease.close();
               await lease.release();
             }
           }

@@ -103,21 +103,20 @@ function createKnowledgeTree(dependencies: any = {}) {
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
   }
 
-  function filteredWikiPages(sourceRows = null) {
+  function filteredWikiPages() {
     const categoryFilter = String(knowledgeState.wikiCategoryFilter || 'all').trim();
     const tagFilter = String(knowledgeState.wikiTagFilter || '').trim();
     const sortMode = String(knowledgeState.wikiSortMode || 'sidebar').trim();
     const searchScope = String(knowledgeState.wikiSearchScope || 'all').trim();
     const query = String(knowledgeState.wikiDocSearch || '').trim().toLowerCase();
-    const rows = (Array.isArray(sourceRows)
-      ? sourceRows.filter((row) => String(row?.layer || '') === 'wiki')
-      : wikiRowsForLayer('wiki'))
+    const rows = wikiRowsForLayer('wiki')
       .filter((row) => !isAdminWikiSystemPath(row.path))
       .filter((row) => {
         if (!query) return true;
         if (searchScope === 'title') return String(row.title || '').toLowerCase().includes(query);
         if (searchScope === 'tag') return Array.isArray(row.tags) && row.tags.some((tag) => String(tag || '').toLowerCase().includes(query));
-        return wikiSearchMatches(row, query);
+        // The backend matches document bodies before returning catalog metadata.
+        return true;
       })
       .filter((row) => categoryFilter === 'all' || wikiPageCategory(row) === categoryFilter)
       .filter((row) => !tagFilter || (Array.isArray(row.tags) && row.tags.some((tag) => String(tag || '') === tagFilter)))

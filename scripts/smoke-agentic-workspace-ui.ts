@@ -47,8 +47,8 @@ function main() {
   const responsiveCss = read('renderer/styles-v3/90-responsive.css');
   const imageArtifacts = read('src/agentic/imageArtifacts.ts');
   const llmClient = read('src/llmClient.ts');
-  const providerServer = read('src/chatService.ts');
-  const ipc = read('src/ipc.ts');
+  const agenticChat = read('src/chat/agenticCompatibility.ts');
+  const ipc = [read('src/ipc.ts'), read('src/ipc/registerAgenticWorkspaceIpc.ts')].join('\n');
   const preload = read('preload.ts');
   const workspaceHistory = read('src/agentic/workspaceHistory.ts');
   const answerViewerSource = rendererFunctionSource(rendererSources, 'renderAgenticAnswerViewer');
@@ -448,10 +448,10 @@ function main() {
   assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(chatStreamHandlerSource), 'Workspace thinking chunks should be joined with a readable boundary');
   assert(!/appendAgenticRunOutput\(runId,\s*agentic\.reasoning\)/.test(runEventHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
   assert(/command: item.command, cwd: item.cwd/.test(read('src/agentic/codexEvents.ts')), 'Native terminal events retain command and cwd context');
-  assert(/function\s+eventTextField/.test(providerServer), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');
-  assert(/agenticRunIdFromClientRequest\(clientRequestId\)\s*\|\|\s*createAgenticRunId\(\)/.test(providerServer), 'Agentic provider should reuse renderer client request id as run id to avoid duplicate workspace history');
-  assert(!/event\.reasoning\)\s*out\.reasoning\s*=\s*compactLogField\(event\.reasoning/.test(providerServer), 'Agentic provider stream must not trim reasoning deltas before renderer receives them');
-  assert(!/event\.text\)\s*out\.text\s*=\s*compactLogField\(event\.text/.test(providerServer), 'Agentic provider stream must not trim text deltas before renderer receives them');
+  assert(/function\s+eventTextField/.test(agenticChat), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');
+  assert(/agenticRunIdFromClientRequest\(clientRequestId\)\s*\|\|\s*createAgenticRunId\(\)/.test(agenticChat), 'Agentic provider should reuse renderer client request id as run id to avoid duplicate workspace history');
+  assert(!/event\.reasoning\)\s*out\.reasoning\s*=\s*compactLogField\(event\.reasoning/.test(agenticChat), 'Agentic provider stream must not trim reasoning deltas before renderer receives them');
+  assert(!/event\.text\)\s*out\.text\s*=\s*compactLogField\(event\.text/.test(agenticChat), 'Agentic provider stream must not trim text deltas before renderer receives them');
   assert(!/agentic-conversation-meta/.test(viewSource), 'Agentic sidebar should not render the raw thread id');
   assert(!/const\s+conversationId/.test(viewSource), 'Agentic view should not compute a raw thread id for display');
   assert(!/esc\(runId\s*\|\|\s*'pending'\)/.test(runListSource), 'Agentic run list should not render raw run ids');

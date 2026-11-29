@@ -10,10 +10,20 @@ const electronScript = (name) => [
   [path.join(scriptDir, 'run-electron-node.js'), path.join(scriptDir, `${name}.js`)]
 ];
 
+const workspaceMemorySuites = [
+  electronScript('smoke-agentic-workspace-memory-file'),
+  electronScript('smoke-agentic-workspace-memory-summary'),
+  electronScript('smoke-agentic-workspace-memory-budget'),
+  electronScript('smoke-agentic-workspace-memory-service'),
+  electronScript('smoke-agentic-workspace-memory-chat'),
+  electronScript('smoke-agentic-workspace-memory')
+];
+
 const suites = [
   electronScript('smoke-agentic-codex-client'),
   electronScript('smoke-agentic-codex-config'),
   electronScript('smoke-agentic-codex-runtime'),
+  ...workspaceMemorySuites,
   electronScript('smoke-agentic-codex-live'),
   electronScript('smoke-agentic-codex-ssh-local'),
   electronScript('smoke-codex-generation'),
@@ -166,8 +176,7 @@ const suites = [
   nodeScript('smoke-search-semantic-first-bundled-assets'),
   electronScript('smoke-embedding-host-rpc'),
   electronScript('smoke-wiki-vector-e5'),
-  nodeScript('smoke-onnxruntime-webgpu-support'),
-  nodeScript('smoke-embedding-device-probe'),
+  nodeScript('smoke-onnxruntime-cpu-support'),
   electronScript('smoke-wiki-export'),
   electronScript('smoke-wiki-kb-zip'),
   nodeScript('smoke-knowledge-document-parser'),
@@ -204,14 +213,15 @@ function runOne(cmd, args) {
 }
 
 function main() {
-  for (const [cmd, args] of suites) {
+  const selected = process.argv.includes('--workspace-memory') ? workspaceMemorySuites : suites;
+  for (const [cmd, args] of selected) {
     const ok = runOne(cmd, args);
     if (!ok) {
       console.error(`SMOKE FAIL: ${cmd} ${(args as any[]).join(' ')}`);
       process.exit(1);
     }
   }
-  console.log(JSON.stringify({ ok: true, suites: suites.length }));
+  console.log(JSON.stringify({ ok: true, suites: selected.length }));
 }
 
 main();

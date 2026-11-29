@@ -5,37 +5,18 @@ const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
-const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
 const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { prepareUpstreamJsonBody } = require('./ragPromptBudget');
-const { consumeUpstreamLlmResponseForTest, getUpstreamLlmClient } = require('./upstreamLlmClient');
-
-function completionContentText(payload) {
-  const message = payload?.choices?.[0]?.message || {};
-  const parts = assistantPartsFromMessage(message, { preserveWhitespace: true });
-  return parts.content || textFromContent(payload?.output_text || payload?.response || '');
-}
+const {
+  completionContentText, completionReasoningText, completionFinishReason,
+  consumeUpstreamLlmResponseForTest, getUpstreamLlmClient
+} = require('./upstreamLlmClient');
 
 function completionText(payload) {
   const content = completionContentText(payload);
   if (content) return content;
   return completionReasoningText(payload);
-}
-
-function completionReasoningText(payload) {
-  const message = payload?.choices?.[0]?.message || payload?.choices?.[0]?.delta || {};
-  return assistantPartsFromMessage(message, { preserveWhitespace: true }).reasoning;
-}
-
-function completionFinishReason(payload) {
-  return String(
-    payload?.choices?.[0]?.finish_reason ||
-      payload?.choices?.[0]?.finishReason ||
-      payload?.finish_reason ||
-      payload?.finishReason ||
-      ''
-  ).trim();
 }
 
 function isLengthFinishReason(value) {
@@ -129,13 +110,9 @@ async function chatCompletion(options: any = {}): Promise<any> {
       return rest;
     })
   };
-  const prepared = options.disableBodyByteLimit === true
-    ? {
-        json: JSON.stringify(wireBody),
-        bytes: Buffer.byteLength(JSON.stringify(wireBody), 'utf8'),
-        maxBytes: 0
-      }
-    : prepareUpstreamJsonBody(wireBody, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
+  const bodyJson = options.disableBodyByteLimit === true
+    ? JSON.stringify(wireBody)
+    : prepareUpstreamJsonBody(wireBody, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {}).json;
   options.onAttempt?.(url);
   const timeoutCode = options.timeoutCode || 'llm_request_timeout';
   const overallTimeoutCode = options.overallTimeoutCode || (
@@ -152,7 +129,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
       ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
       ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
     },
-    body: JSON.parse(prepared.json),
+    body: JSON.parse(bodyJson),
     signal: options.signal,
     idleTimeoutMs: runtime.timeoutMs,
     firstResponseTimeoutMs: runtime.firstResponseTimeoutMs,

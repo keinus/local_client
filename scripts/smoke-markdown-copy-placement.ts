@@ -26,9 +26,10 @@ function firstBlock(source, startToken, endToken) {
 function main() {
   const rootDir = path.join(__dirname, '..', '..');
   const viewer = fs.readFileSync(path.join(rootDir, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
+  const diagram = fs.readFileSync(path.join(rootDir, 'renderer', 'markdown', 'mermaid-block.tsx'), 'utf8');
   const styles = fs.readFileSync(path.join(rootDir, 'renderer', 'styles.css'), 'utf8');
 
-  const mermaidBlock = functionBody(viewer, 'MermaidBlock');
+  const mermaidBlock = functionBody(diagram, 'MermaidBlock');
   const mermaidToolbar = firstBlock(mermaidBlock, '<div className="markdown-code-toolbar">', '<div className="mermaid-stage">');
   assert(!mermaidToolbar.includes('<CopyButton'), 'Mermaid toolbar should not contain the copy button');
   assert(/<div className="markdown-code-footer">\s*<CopyButton text=\{source\} \/>/s.test(mermaidBlock), 'Mermaid copy button should render in the bottom footer');

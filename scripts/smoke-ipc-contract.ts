@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const strictAssert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const vm = require('node:vm');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -15,6 +17,56 @@ function collect(pattern, text) {
     out.push(m[1]);
   }
   return out;
+}
+
+function checkPreloadBridge(handlers) {
+  const ipcRenderer = new EventEmitter();
+  const invoked = [];
+  ipcRenderer.invoke = (channel) => invoked.push(channel);
+  let bridge;
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  vm.runInNewContext(preload, {
+    exports: {},
+    require(id) {
+      strictAssert.equal(id, 'electron');
+      return { ipcRenderer, contextBridge: {
+        exposeInMainWorld(name, api) {
+          strictAssert.equal(name, 'appApi');
+          bridge = api;
+        }
+      } };
+    }
+  });
+  const events = {
+    onAgenticRunEvent: 'agentic:run-event',
+    onAgenticSshConnectionState: 'agentic:ssh-connection-state',
+    onAgenticSshAuthPrompt: 'agentic:ssh-auth-prompt',
+    onAgenticSshHostVerificationRequired: 'agentic:ssh-host-verification-required',
+    onChatStream: 'provider:chat-stream',
+    onWikiMaterializeStream: 'wiki:materialize-stream',
+    onShutdownProgress: 'app:shutdown-progress',
+    onNavigateBack: 'app:navigate-back'
+  };
+  for (const [method, channel] of Object.entries(events)) {
+    const calls = [];
+    const payload = { channel };
+    const unsubscribe = bridge[method]((...args) => calls.push(args));
+    const otherCalls = [];
+    const unsubscribeOther = bridge[method]((...args) => otherCalls.push(args));
+    ipcRenderer.emit(channel, { sender: 'main' }, payload);
+    unsubscribe();
+    ipcRenderer.emit(channel, { sender: 'main' }, payload);
+    const expectedArgs = method === 'onNavigateBack' ? [] : [payload];
+    strictAssert.deepEqual(calls, [expectedArgs]);
+    strictAssert.deepEqual(otherCalls, [expectedArgs, expectedArgs]);
+    unsubscribeOther();
+    strictAssert.equal(ipcRenderer.listenerCount(channel), 0);
+  }
+  for (const method of Object.keys(bridge)) {
+    if (!Object.hasOwn(events, method)) bridge[method]({});
+  }
+  strictAssert.equal(invoked.length, 177);
+  strictAssert.deepEqual(invoked.sort(), [...handlers.keys()].sort());
 }
 
 async function checkConfigSaveUrlValidation(): Promise<void> {
@@ -246,7 +298,7 @@ async function main() {
   assert(ipcText.includes('resumeBackgroundSearchProjectionDrains'), 'manual vector IPC should resume background drains');
   const appStatusBlock = ipcText.slice(
     ipcText.indexOf("ipcMain.handle('app:get-status'"),
-    ipcText.indexOf("ipcMain.handle('config:get'")
+    ipcText.indexOf('  registerSystemIpc({')
   );
   const wikiStatsBlock = ipcText.slice(
     ipcText.indexOf("ipcMain.handle('wiki:stats'"),
@@ -265,6 +317,10 @@ async function main() {
   );
   const rebuildSearchBlock = ipcText.slice(
     ipcText.indexOf('const rebuildWikiSearchIndexHandler'),
+    ipcText.indexOf('async function claimSearchWorker')
+  );
+  const sharedManagedSearchBlock = ipcText.slice(
+    ipcText.indexOf('async function claimSearchWorker'),
     ipcText.indexOf('const startWikiSearchDrainHandler')
   );
   const managedDrainBlock = ipcText.slice(
@@ -277,13 +333,13 @@ async function main() {
   );
   assert(retrySearchBlock.includes('searchProjectionWorkerCoordinator.run('), 'direct search sync retry should claim the shared worker coordinator');
   assert(rebuildSearchBlock.includes('searchProjectionWorkerCoordinator.run('), 'direct search index rebuild should claim the shared worker coordinator');
-  assert(managedDrainBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search drain should claim the shared worker coordinator');
-  assert(managedRebuildBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search rebuild should claim the shared worker coordinator');
-  assert(managedDrainBlock.includes('startWorker: startWikiSearchProjectionProcess'),
-    'managed search drain should run in the utility process');
+  for (const block of [managedDrainBlock, managedRebuildBlock]) {
+    assert(block.includes('claimSearchWorker('), 'each managed search job must claim the shared coordinator');
+    assert(block.includes('startSearchWorkerJob(coordination,'), 'each managed search job must use the projection process');
+  }
+  assert(sharedManagedSearchBlock.includes('searchProjectionWorkerCoordinator.begin()'), 'managed search jobs must own the coordinator');
+  assert(sharedManagedSearchBlock.includes('startWorker: startWikiSearchProjectionProcess'), 'managed search jobs must run in the utility process');
   assert(managedDrainBlock.includes("mode: 'drain'"), 'Admin drain must continue through every pending projection phase');
-  assert(managedRebuildBlock.includes('startWorker: startWikiSearchProjectionProcess'),
-    'managed search rebuild should run in the utility process');
   assert(ipcText.includes('runWikiSearchProjectionProcess'),
     'direct search maintenance should delegate to the utility process host');
   assert(!ipcText.includes("startWorker('wikiVectorSyncWorker.js'"),
@@ -324,6 +380,7 @@ async function main() {
     historyStore: {},
     ipcMainDelegate: {
       handle(channel, handler) {
+        assert(!applyHandlers.has(channel), `duplicate registered handler: ${channel}`);
         applyHandlers.set(channel, handler);
       }
     },
@@ -332,6 +389,14 @@ async function main() {
       return { ok: true };
     }
   });
+  checkPreloadBridge(applyHandlers);
+  for (const [channel, handler] of applyHandlers) {
+    await strictAssert.rejects(
+      async () => handler({ senderFrame: { url: 'https://example.test/' } }, {}),
+      { message: 'ipc_sender_not_trusted' },
+      channel
+    );
+  }
   const applyHandler = applyHandlers.get('wiki:apply-change-set');
   assert(typeof applyHandler === 'function', 'change-set apply IPC handler missing');
   const documentBody = 'x'.repeat(2 * 1024 * 1024);
@@ -538,6 +603,8 @@ async function main() {
       ok: true,
       handle_count: handles.length,
       invoke_count: invokes.length,
+      event_subscription_count: 8,
+      registered_count: applyHandlers.size,
       trusted_sender_boundary: true,
       config_save_url_validation: true,
       search_projection_coordination: true

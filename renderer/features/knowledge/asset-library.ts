@@ -1,4 +1,5 @@
-const {uploadKnowledgeFile, readableError} = require('./rich-import');
+const { uploadKnowledgeFile } = require('./rich-import-assets');
+const { readableError } = require('./rich-import-errors');
 const { esc } = require('../../shared/format');
 
 function createKnowledgeAssetLibrary(dependencies: any = {}) {

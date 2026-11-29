@@ -260,6 +260,7 @@ function initializeAgenticSessionSchema(db) {
       started_at TEXT NOT NULL,
       completed_at TEXT NOT NULL DEFAULT ''
     );
+    CREATE INDEX IF NOT EXISTS idx_runs_session_scope ON runs(session_id, workspace_id, thread_id);
 
     CREATE TABLE IF NOT EXISTS processes (
       id TEXT PRIMARY KEY,
@@ -428,6 +429,12 @@ function upsertAgenticThread(dataRoot, input: any = {}) {
   }
 }
 
+// Message rows only carry their session ID. A session shared by different workspaces or threads has no reliable transcript owner.
+const UNAMBIGUOUS_SESSION = `NOT EXISTS (
+  SELECT 1 FROM runs other WHERE other.session_id = s.id
+    AND (other.thread_id <> s.thread_id OR (other.workspace_id <> '' AND other.workspace_id <> s.workspace_id))
+)`;
+
 function createAgenticSession(dataRoot, input: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
@@ -437,7 +444,7 @@ function createAgenticSession(dataRoot, input: any = {}) {
     const systemPromptHash = systemPrompt
       ? crypto.createHash('sha256').update(systemPrompt).digest('hex')
       : '';
-    db.prepare(`
+    const insert = db.prepare(`
       INSERT OR IGNORE INTO sessions (
         id, source, workspace_id, thread_id, parent_session_id, model, config_json,
         system_prompt, system_prompt_hash, prompt_snapshot_hash, status, started_at
@@ -446,8 +453,8 @@ function createAgenticSession(dataRoot, input: any = {}) {
         @id, @source, @workspaceId, @threadId, @parentSessionId, @model, @configJson,
         @systemPrompt, @systemPromptHash, @promptSnapshotHash, @status, @startedAt
       )
-    `).run({
-      id,
+    `);
+    const record = {
       source: String(input.source || 'agentic'),
       workspaceId: String(input.workspaceId || input.workspace_id || ''),
       threadId: String(input.threadId || input.thread_id || ''),
@@ -459,8 +466,14 @@ function createAgenticSession(dataRoot, input: any = {}) {
       promptSnapshotHash: String(input.promptSnapshotHash || input.prompt_snapshot_hash || ''),
       status: String(input.status || 'running'),
       startedAt
-    });
-    return id;
+    };
+    const claim = sessionId => insert.run({ ...record, id: sessionId }).changes || db.prepare(`
+      SELECT 1 FROM sessions s WHERE s.id = ? AND s.workspace_id = ? AND s.thread_id = ? AND ${UNAMBIGUOUS_SESSION}
+    `).get(sessionId, record.workspaceId, record.threadId);
+    if (claim(id)) return id;
+    const scopedId = 'session_' + crypto.createHash('sha256').update(JSON.stringify([id, record.workspaceId, record.threadId])).digest('hex');
+    if (claim(scopedId)) return scopedId;
+    throw new Error('agentic_session_scope_conflict');
   } finally {
     db.close();
   }
@@ -685,18 +698,27 @@ function rowToAgenticRun(row, options: any = {}) {
   };
 }
 
+const SCOPED_RUN = `(runs.workspace_id = @workspaceId OR (runs.workspace_id = '' AND EXISTS (
+  SELECT 1 FROM sessions s WHERE s.id = runs.session_id AND s.thread_id = runs.thread_id
+    AND s.workspace_id = @workspaceId AND ${UNAMBIGUOUS_SESSION}
+)))`;
+
 function listAgenticRuns(dataRoot, threadId = '', limit = 20, options: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
     const normalizedThreadId = String(threadId || '').trim();
+    const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
     const safeLimit = Math.max(1, Math.min(100, Number(limit || 20)));
     const includeEvents = options.includeEvents === true || options.include_events === true;
     const columns = includeEvents
       ? '*'
       : 'id, session_id, workspace_id, thread_id, request_id, model, status, final_text, stats_json, started_at, completed_at';
-    const rows = normalizedThreadId
-      ? db.prepare(`SELECT ${columns} FROM runs WHERE thread_id = ? ORDER BY completed_at DESC LIMIT ?`).all(normalizedThreadId, safeLimit)
-      : db.prepare(`SELECT ${columns} FROM runs ORDER BY completed_at DESC LIMIT ?`).all(safeLimit);
+    const filters = [];
+    if (normalizedThreadId) filters.push('thread_id = @threadId');
+    if (workspaceId) filters.push(SCOPED_RUN);
+    const where = filters.length ? 'WHERE ' + filters.join(' AND ') : '';
+    const rows = db.prepare(`SELECT ${columns} FROM runs ${where} ORDER BY completed_at DESC LIMIT @limit`)
+      .all({ threadId: normalizedThreadId, workspaceId, limit: safeLimit });
     return rows.map((row) => rowToAgenticRun(row, { includeEvents }));
   } finally {
     db.close();
@@ -709,25 +731,31 @@ function getAgenticRun(dataRoot, runId, options: any = {}) {
     const id = String(runId || '').trim();
     if (!id) return null;
     const threadId = String(options.threadId || options.thread_id || '').trim();
+    const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
     const includeEvents = options.includeEvents !== false && options.include_events !== false;
-    const row = threadId
-      ? db.prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?').get(id, threadId)
-      : db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+    const filters = ['id = @id'];
+    if (threadId) filters.push('thread_id = @threadId');
+    if (workspaceId) filters.push(SCOPED_RUN);
+    const row = db.prepare('SELECT * FROM runs WHERE ' + filters.join(' AND ')).get({ id, threadId, workspaceId });
     return row ? rowToAgenticRun(row, { includeEvents }) : null;
   } finally {
     db.close();
   }
 }
 
-function listAgenticSessionMessages(dataRoot, sessionId, limit = 200) {
+function listAgenticSessionMessages(dataRoot, sessionId, limit = 200, options: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
+    const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+    const threadId = String(options.threadId || options.thread_id || '').trim();
+    const scope = workspaceId ? `AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = @sessionId
+      AND s.workspace_id = @workspaceId AND s.thread_id = @threadId AND ${UNAMBIGUOUS_SESSION})` : '';
     const rows = db.prepare(`
       SELECT * FROM (
-        SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?
+        SELECT * FROM messages WHERE session_id = @sessionId ${scope} ORDER BY seq DESC LIMIT @limit
       ) recent
       ORDER BY seq ASC
-    `).all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
+    `).all({ sessionId: String(sessionId || ''), workspaceId, threadId, limit: Math.max(1, Math.min(1000, Number(limit || 200))) });
     return rows.map(messageFromRow);
   } finally {
     db.close();

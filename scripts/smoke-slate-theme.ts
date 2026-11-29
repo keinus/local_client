@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { readKnowledgeStyles } = require('./renderer-style-sources');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
@@ -163,7 +164,7 @@ function checkAgenticTheme() {
 
 function checkKnowledgeTheme() {
   const tokens = read('renderer/styles-v3/00-tokens.css');
-  const knowledgeStyles = read('renderer/styles-v3/60-knowledge.css');
+  const knowledgeStyles = readKnowledgeStyles(repoRoot);
   const markdownStyles = read('renderer/styles-v3/80-markdown.css');
   const responsiveStyles = read('renderer/styles-v3/90-responsive.css');
   const view = read('renderer/features/knowledge/view.ts');

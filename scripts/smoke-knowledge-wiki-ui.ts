@@ -6,6 +6,7 @@ const zlib = require('node:zlib');
 const { readRendererSources, rendererSourceText, rendererFilesContaining } = require('./renderer-source-index');
 const { resolveChatSourcePolicy } = require('../src/chatRequestPolicy');
 const { checkKnowledgeSurfaces } = require('./knowledge-surface-smoke');
+const { readKnowledgeStyles } = require('./renderer-style-sources');
 const {
   rendererDeclarationSource,
   rendererDeclarationSources,
@@ -233,25 +234,30 @@ async function main() {
   const knowledgeLayoutText = rendererSourceText(rendererSources, 'renderer/features/knowledge/layout.ts');
   const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
   const bindKnowledgeEventsSource = rendererFunctionSource(rendererSources, 'bindKnowledgeEvents');
+  const catalogEventsSource = rendererSourceText(rendererSources, 'renderer/features/knowledge/catalog-events.ts');
+  const reviewEventsSource = rendererSourceText(rendererSources, 'renderer/features/knowledge/review-events.ts');
+  const editorEventsSource = rendererSourceText(rendererSources, 'renderer/features/knowledge/editor-events.ts');
   const knowledgeControllerText = rendererSourceText(rendererSources, 'renderer/features/knowledge/controller.ts');
   const chatViewText = rendererSourceText(rendererSources, 'renderer/features/chat/view.ts');
   const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
   const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
   const chatMessagesText = rendererSourceText(rendererSources, 'renderer/features/chat/messages-view.ts');
   const chatWikiDraftText = rendererSourceText(rendererSources, 'renderer/features/chat/wiki-draft-modal.ts');
-  const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
+  const ipcText = ['ipc.ts', 'ipc/registerWikiDocumentIpc.ts', 'ipc/registerSearchJobIpc.ts']
+    .map((file) => fs.readFileSync(path.join(repoRoot, 'src', file), 'utf8')).join('\n');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
-  const stylesText = [
-    'styles.css', 'styles-v3/60-knowledge.css'
-  ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', fileName), 'utf8')).join('\n');
+  const knowledgeStylesText = readKnowledgeStyles(repoRoot);
+  const stylesText = [fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8'), knowledgeStylesText].join('\n');
   const chatStylesText = [
     '40-chat.css',
     '80-markdown.css'
   ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', fileName), 'utf8')).join('\n');
   const markdownStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'), 'utf8');
-  const knowledgeStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'), 'utf8');
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
+  const markdownLayoutText = fs.readFileSync(path.join(repoRoot, 'renderer', 'markdown', 'layout.ts'), 'utf8');
+  const markdownCitationLinksText = fs.readFileSync(path.join(repoRoot, 'renderer', 'markdown', 'citation-links.tsx'), 'utf8');
+  const markdownMermaidText = fs.readFileSync(path.join(repoRoot, 'renderer', 'markdown', 'mermaid-block.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
   const navigationSource = rendererSourceText(rendererSources, 'renderer/features/shell/navigation.ts');
   const eventsSource = rendererSourceText(rendererSources, 'renderer/features/shell/events.ts');
@@ -377,7 +383,7 @@ async function main() {
   assert(knowledgeTreeText.includes('buildWikiTree'), 'wiki navigator should build a path-based tree');
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-panel'), 'folder draft panel should expose a focusable click target');
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-name'), 'folder draft name input should be explicitly marked');
-  checkFolderDraftFocusEvent(bindKnowledgeEventsSource);
+  checkFolderDraftFocusEvent(catalogEventsSource);
   assert(knowledgeViewText.includes('restoreInputFocusAfterRender'), 'search inputs should restore focus after rerender');
   assert(navigationSource.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
   assert(navigationSource.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
@@ -416,7 +422,7 @@ async function main() {
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
   assert(chatStylesText.includes('--chat-prose-size: 16px'), 'Chat prose should retain its readable base size');
   assert(chatStylesText.includes('--chat-prose-line-height: 1.72'), 'Chat prose should retain readable line spacing');
-  assert(markdownViewerText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
+  assert(markdownLayoutText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
   assert(bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
       && bindKnowledgeEventsSource.includes("state.wikiDocSearchDraft = event.target.value || '';"),
@@ -583,7 +589,7 @@ async function main() {
   assert(markdownViewerText.includes('renderMarkdown'), 'shared markdown document renderer missing');
   assert(!markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should not restore scroll on click/key activation');
   assert(markdownViewerText.includes('preserveScrollDuring(container'), 'shared markdown renderer should preserve scroll on document rerender');
-  assert(markdownViewerText.includes('event.stopPropagation();'), 'citation clicks should not bubble into modal close handlers');
+  assert(markdownCitationLinksText.includes('event.stopPropagation();'), 'citation clicks should not bubble into modal close handlers');
   const markdownSanitizeStart = markdownViewerText.indexOf('const MARKDOWN_HTML_SANITIZE_SCHEMA');
   const markdownSanitizeEnd = markdownViewerText.indexOf('const REHYPE_PLUGINS', markdownSanitizeStart);
   const markdownSanitizeBlock = markdownViewerText.slice(markdownSanitizeStart, markdownSanitizeEnd);
@@ -598,8 +604,10 @@ async function main() {
     assert(ragTracePreludeBlock.includes(label), `RAG trace prelude should display ${label} timing`);
   }
   const renderMessagesBlock = rendererFunctionSource(rendererSources, 'renderMessages');
-  assert(renderMessagesBlock.includes('${agenticPrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should retain the citation audit alongside agent activity');
-  assert(!renderMessagesBlock.includes('${ragTracePrelude(msg)}'), 'message renderer should not duplicate RAG timing outside the citation audit');
+  const messagePresentationBlock = rendererFunctionSource(rendererSources, 'chatMessagePresentation');
+  assert(renderMessagesBlock.includes('chatMessagePresentation(msg)')
+    && messagePresentationBlock.includes('${agenticPrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should retain the citation audit alongside agent activity');
+  assert(!`${renderMessagesBlock}\n${messagePresentationBlock}`.includes('${ragTracePrelude(msg)}'), 'message renderer should not duplicate RAG timing outside the citation audit');
   const citationAuditPreludeBlock = rendererDeclarationSources(rendererSources, [
     'citationAuditTimingParts',
     'citationAuditPrelude'
@@ -620,7 +628,7 @@ async function main() {
   assert(ragWorkerText.includes('modelProfileWithContextLimit(modelProfile'), 'RAG worker should size budgets from the upstream-reported context limit');
   assert(ragWorkerText.includes("compaction_strategy: 'context_error_retry'"), 'RAG worker should mark context-error retry compaction in trace');
   assert(ragWorkerText.includes('compaction_estimated_input_tokens'), 'RAG worker should report estimated retry input tokens');
-  assert(markdownViewerText.includes('className="mermaid-error"'), 'Mermaid errors should render in the diagram stage');
+  assert(markdownMermaidText.includes('className="mermaid-error"'), 'Mermaid errors should render in the diagram stage');
   assert(markdownBundleText.includes('renderMarkdown'), 'shared markdown document renderer bundle is stale');
   const setKnowledgeDetailHtmlBlock = rendererFunctionSource(rendererSources, 'setKnowledgeDetailHtml');
   const unmountKnowledgeMarkdownBlock = rendererFunctionSource(rendererSources, 'unmountWikiMarkdownHosts');
@@ -654,8 +662,8 @@ async function main() {
   assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should render a Markdown preview');
   assert(knowledgeControllerText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
 
-  assert(bindKnowledgeEventsSource.includes('Promise.resolve(applyWikiChangeSet(id)).then(() => {'), 'data-add apply must synchronize after the existing apply promise settles');
-  assert(bindKnowledgeEventsSource.includes('Promise.resolve(rejectWikiChangeSet(id)).then(() => {'), 'data-add reject must synchronize after the existing reject promise settles');
+  assert(reviewEventsSource.includes('Promise.resolve(applyWikiChangeSet(id)).then(() => {'), 'data-add apply must synchronize after the existing apply promise settles');
+  assert(reviewEventsSource.includes('Promise.resolve(rejectWikiChangeSet(id)).then(() => {'), 'data-add reject must synchronize after the existing reject promise settles');
   assert(legacyChangeSetReviewBlock.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
   assert(changeSetReviewBlock.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
   assert(legacyChangeSetReviewBlock.includes('data-wiki-change-set-include="${'), 'legacy review should retain per-item selection');
@@ -671,7 +679,7 @@ async function main() {
   assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
   assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(knowledgeControllerText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
-  assert(bindKnowledgeEventsSource.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
+  assert(editorEventsSource.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
   assert(rendererFilesContaining(rendererSources, 'savedModelMissing').length > 0, 'Admin model catalog should keep unavailable saved default model visible');
   assert(rendererFilesContaining(rendererSources, '현재 모델 목록에 없습니다').length > 0, 'Admin model catalog should warn when saved default model is unavailable');
 
@@ -718,6 +726,7 @@ async function main() {
   assert(chatMessagesText.includes("startsWith('mcp://')"), 'MCP citation chips should expose a safe metadata view');
   const buildCitationMap = new Function(`${rendererDeclarationSources(rendererSources, [
     'normalizeRagCitationId',
+    'isRagCitationSeparatorText',
     'usedRagCitationIds',
     'wikiPathFromCitation',
     'buildRagCitationMap'

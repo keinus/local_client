@@ -92,7 +92,7 @@ function buildExpression() {
       expect(JSON.stringify(routes) === JSON.stringify(${JSON.stringify([...adminRoutes].sort())}), 'mounted_routes:' + routes.join(','));
       expect(!el('[data-admin-section]') && !el('#adminNavigationToggle'), 'obsolete_admin_navigation');
 
-      const frequent = ['adminBaseUrl', 'adminModelSelect', 'adminRagEnabledDefault', 'adminDocTopKDefault', 'adminAgenticExecutionApproval'];
+      const frequent = ['adminBaseUrl', 'adminModelSelect', 'adminPersonalSystemPrompt', 'adminRagEnabledDefault', 'adminDocTopKDefault', 'adminAgenticExecutionApproval'];
       const homeSettings = all('[data-admin-page-panel="settings"] [data-admin-setting-id]').map(row => row.dataset.adminSettingId);
       expect(JSON.stringify(homeSettings.sort()) === JSON.stringify(frequent.slice().sort()), 'frequent_settings:' + homeSettings.join(','));
       expect(frequent.every(id => visible(el('#' + id))) && visible(el('#openAdminTokenDialog')), 'frequent_controls');

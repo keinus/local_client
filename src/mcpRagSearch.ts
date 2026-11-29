@@ -14,6 +14,7 @@ const DATA_SEARCH_TOOL_NAMES = new Set([
   ...GENERIC_SEARCH_TOOL_NAMES
 ]);
 const DATA_SERVER_NAME_PATTERN = /(?:docs?|documents?|knowledge|reference|rules?|sast|catalog|library|libraries|corpus|data)/i;
+const DUCKDUCKGO_SERVER_ID = 'duckduckgo';
 const MAX_AIRGAP_SELECTED_ROWS_INSPECTED = 16;
 const PRIVATE_AIRGAP_DOCS_SERVER_ID = 'private_airgap_docs';
 const { searchDeadline, SEARCH_BUDGET_MS } = require('./searchBudget');
@@ -266,8 +267,16 @@ function emptyAirgapDiagnostics(mode) {
   return sanitizeAirgapDiagnostics({}, mode);
 }
 
+function allowsDuckDuckGoSearch(server) {
+  return server?.id === DUCKDUCKGO_SERVER_ID
+    && asArray(server.allowTools || server.allow_tools).includes('search');
+}
+
 function genericSearchTool(discovery) {
-  for (const name of GENERIC_SEARCH_TOOL_NAMES) {
+  const names = allowsDuckDuckGoSearch(discovery.server)
+    ? [...GENERIC_SEARCH_TOOL_NAMES, 'search']
+    : GENERIC_SEARCH_TOOL_NAMES;
+  for (const name of names) {
     const tool = findReadOnlyTool(discovery, name);
     if (!tool) continue;
     const schema = toolSchema(tool);
@@ -281,6 +290,7 @@ function genericSearchTool(discovery) {
 
 function serverMayProvideRagData(server) {
   if (server?.ragSearchEnabled === false || server?.rag_search_enabled === false) return false;
+  if (allowsDuckDuckGoSearch(server)) return true;
   const allowTools = asArray(server?.allowTools || server?.allow_tools).map(String).filter(Boolean);
   if (allowTools.length) return allowTools.some((name) => DATA_SEARCH_TOOL_NAMES.has(name));
   return DATA_SERVER_NAME_PATTERN.test(`${String(server?.id || '')} ${String(server?.title || '')}`);
@@ -524,11 +534,39 @@ async function searchAirgapDocs(manager, discovery, query, settings, recordTrace
   }
 }
 
+function duckDuckGoSearchPayload(result, maxHits) {
+  const structured = result.structuredContent?.result;
+  const plainText = asArray(result.content).find(part => part?.type === 'text')?.text;
+  const text = typeof structured === 'string' ? structured : String(plainText || '');
+  const results = [];
+  if (!/^Found \d+ search results:/.test(text)) return { results };
+  const resultLine = /^\d+\. ([^\r\n]+)\r?\n[ \t]+URL: (\S+)\r?\n[ \t]+Summary:[ \t]*([^\r\n]*)/gm;
+  for (const [, title, link, snippet] of text.matchAll(resultLine)) {
+    let url;
+    try {
+      url = new URL(link);
+    } catch {
+      continue;
+    }
+    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) continue;
+    results.push({
+      id: url.href,
+      title: title.trim(),
+      section_path: url.href,
+      content: `URL: ${url.href}\n${snippet.trim()}`.trim()
+    });
+    if (results.length >= maxHits) break;
+  }
+  return { results };
+}
+
 async function searchGenericDataTool(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
   const selected = genericSearchTool(discovery);
   if (!selected) return null;
+  const isDuckDuckGo = selected.tool.name === 'search';
   const args = { [selected.queryArg]: query };
   if (selected.schema.properties.limit) args.limit = Math.min(settings.maxHits, 20);
+  if (isDuckDuckGo && selected.schema.properties.max_results) args.max_results = Math.min(settings.maxHits, 20);
   const result = await manager.callTool(discovery.server.id, selected.tool.name, args);
   recordTrace(discovery.server.id, result);
   if (result?.ok !== true) {
@@ -538,7 +576,7 @@ async function searchGenericDataTool(manager, discovery, query, settings, record
     hits: mcpResultToHits({
       server: discovery.server,
       toolName: selected.tool.name,
-      payload: payloadFromToolResult(result),
+      payload: isDuckDuckGo ? duckDuckGoSearchPayload(result, settings.maxHits) : payloadFromToolResult(result),
       maxCharsPerHit: settings.maxCharsPerHit
     }),
     toolName: selected.tool.name,
@@ -664,15 +702,17 @@ async function searchMcpRagHits(options: any = {}) {
   }
 
   try {
-    const discoveries = await Promise.all(eligibleServers.map(async (server) => {
-      const discovery = await manager.discoverServer(server.id, { probeAll: false });
-      recordProcessTrace(server.id, discovery);
-      return discovery;
-    }));
-    const searched = await Promise.all(discoveries.map(async (discovery) => {
+    const searched = await Promise.all(eligibleServers.map(async (server) => {
+      let discovery;
+      try {
+        discovery = await manager.discoverServer(server.id, { probeAll: false });
+        recordProcessTrace(server.id, discovery);
+      } catch {
+        return { server, toolName: '', hits: [], error: 'mcp_discovery_failed' };
+      }
       if (discovery?.available !== true) {
         return {
-          server: discovery?.server || {},
+          server: discovery?.server || server,
           toolName: '',
           hits: [],
           error: 'mcp_discovery_unavailable'
@@ -706,7 +746,12 @@ async function searchMcpRagHits(options: any = {}) {
         ...(row.error ? { error: row.error } : {})
       });
       if (row.toolName) trace.searched_server_count += 1;
-      if (row.error) trace.errors.push(`${row.server?.id || 'mcp'}:${row.error}`.slice(0, 420));
+      if (row.error) {
+        const error = row.error === 'mcp_discovery_failed'
+          ? row.error
+          : `${row.server?.id || 'mcp'}:${row.error}`.slice(0, 420);
+        if (!trace.errors.includes(error)) trace.errors.push(error);
+      }
     }
     const hits = interleaveServerHits(searched, settings.maxHits);
     trace.retrieved_count = hits.length;

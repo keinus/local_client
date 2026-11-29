@@ -867,10 +867,6 @@ select:focus {
   line-height: var(--chat-prose-line-height, 1.68);
 }
 
-#view-agentic .agentic-live-output .markdown-document {
-  white-space: normal;
-}
-
 .agentic-transcript {
   display: grid;
   gap: 5px;
@@ -2432,7 +2428,23 @@ select:focus {
 }
 
 .message.user .message-attachment figcaption {
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--v3-text);
+}
+
+.message-text-file summary {
+  padding: 8px 10px;
+  color: var(--v3-text);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.message-text-file pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .message-attachment figcaption span {

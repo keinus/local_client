@@ -43,7 +43,7 @@
     "smoke:ipc-contract": "npm run build && node build/scripts/smoke-ipc-contract.js",
     "smoke:electron-security": "npm run build && node build/scripts/smoke-electron-security.js",
     "smoke:main-lifecycle": "npm run build:node && node build/scripts/smoke-main-lifecycle.js",
-    "smoke:graceful-gpu-shutdown": "npm run build && node build/scripts/smoke-graceful-gpu-shutdown.js",
+    "smoke:graceful-embedding-shutdown": "npm run build && node build/scripts/smoke-graceful-embedding-shutdown.js",
     "smoke:help-about-menu": "npm run build && node build/scripts/smoke-help-about-menu.js",
     "smoke:open-source-license-notice": "npm run build && node build/scripts/smoke-open-source-license-notice.js",
     "smoke:markdown-copy-placement": "npm run build:chat-viewer && node build/scripts/smoke-markdown-copy-placement.js",
@@ -241,8 +241,7 @@
     "smoke:rag-memory-no-preflush": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-memory-no-preflush.js",
     "smoke:embedding-host-rpc": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-embedding-host-rpc.js",
     "smoke:wiki-vector-e5": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-e5.js",
-    "smoke:onnxruntime-webgpu-support": "npm run build && node build/scripts/smoke-onnxruntime-webgpu-support.js",
-    "smoke:embedding-device-probe": "npm run build && node build/scripts/smoke-embedding-device-probe.js",
+    "smoke:onnxruntime-cpu-support": "npm run build && node build/scripts/smoke-onnxruntime-cpu-support.js",
     "benchmark:wiki-search-fusion": "npm run build && node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-fusion.js",
     "benchmark:rag-generalization": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/benchmark-rag-generalization.js",
     "benchmark:wiki-search-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/benchmark-wiki-search-runtime.js",
@@ -268,6 +267,7 @@
     "evaluate:knowledge-document": "npm run build:node && npm run build:renderer && node build/scripts/run-electron-node.js build/scripts/evaluate-knowledge-document.js",
     "smoke:agentic-codex-client": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-client.js",
     "smoke:agentic-codex-runtime": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-runtime.js",
+    "smoke:agentic-workspace-memory": "npm run build:node && node build/scripts/smoke-all.js --workspace-memory",
     "smoke:agentic-codex-live": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-live.js",
     "smoke:agentic-codex-ssh": "npm run build:node && node build/scripts/smoke-agentic-codex-ssh-local.js",
     "smoke:agentic-codex-package": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-codex-package.js",
@@ -340,6 +340,8 @@
     "files": [
       "build/**/*",
       "!build/scripts/chat-test-server.js",
+      "!build/resources/private-archive-docs.zip",
+      "!build/resources/private-archive-docs-kb.zip",
       "!node_modules/@openai/codex-win32-x64/**",
       "package.json"
     ],
@@ -363,6 +365,10 @@
           "**/*",
           "!codex-oss/**"
         ]
+      },
+      {
+        "from": "build/resources/private-archive-docs-kb.zip",
+        "to": "private-archive-docs-kb.zip"
       }
     ],
     "beforeBuild": "build/scripts/electron-before-build.js",

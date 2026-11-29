@@ -25,7 +25,6 @@ function main() {
   const backendNames = new Set(backends.map((backend) => String(backend?.name || '')));
 
   assert(String(transformersPkg.version || '').startsWith('4.'), `Transformers.js should be v4+, got ${transformersPkg.version}`);
-  assert(backendNames.has('webgpu'), `onnxruntime-node should expose webgpu backend, got ${JSON.stringify(backends)}`);
   assert(backendNames.has('cpu'), `onnxruntime-node should expose cpu backend, got ${JSON.stringify(backends)}`);
   assert(ortEntry === require.resolve('onnxruntime-node'), `Transformers.js should resolve the top-level onnxruntime-node, got ${ortEntry}`);
 

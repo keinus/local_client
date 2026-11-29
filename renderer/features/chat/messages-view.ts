@@ -1,11 +1,11 @@
 const { createChatComposerState } = require('./composer-state');
 const { createChatWikiDraftModal } = require('./wiki-draft-modal');
+const { attachmentPromptAttr, safeAttachedFileContent } = require('../../shared/attachments');
 const {
   esc,
   escAttr,
   formatTime,
-  formatNumber,
-  formatCharsCompact
+  formatNumber
 } = require('../../shared/format');
 const {
   normalizeRagCitationId,
@@ -348,6 +348,83 @@ function createChatMessagesView({
     return wikiDraftModal.show(message, invoker);
   }
 
+  function userAttachmentPresentation(content, attachments, pendingTexts) {
+    const textFiles = attachments.filter(file => file.kind === 'text');
+    if (!textFiles.length) return { content, attachments };
+    const texts = new Map();
+    let body = content;
+    if (Array.isArray(pendingTexts)) {
+      textFiles.forEach((file, index) => texts.set(file, pendingTexts[index]));
+    } else {
+      // Match only the trailing file blocks in metadata order. Literal markup
+      // in the user's question must stay in the message.
+      const close = '\n</attached_file>';
+      const headers = [...body.matchAll(/(?:^|\n\n)<attached_file name="([^"\n]*)" mime="[^"\n]*"(?: size="(\d+)" chars="(\d+)")?>\n/g)];
+      for (const file of [...textFiles].reverse()) {
+        if (!body.endsWith(close)) break;
+        const end = body.length - close.length;
+        const previousClose = body.lastIndexOf(close, end - 1);
+        const preview = safeAttachedFileContent(file.preview);
+        while (headers.length && headers.at(-1).index > previousClose) {
+          const header = headers.pop();
+          const start = header.index + header[0].length;
+          const matchesName = header[1] === attachmentPromptAttr(file.name);
+          // Saved metadata can contain a sanitized or truncated filename.
+          const matchesSize = preview && Number(header[2]) === file.size && Number(header[3]) === file.textLength;
+          if (!matchesName && !matchesSize) continue;
+          const storedText = body.slice(start, end);
+          if (file.preview && !storedText.startsWith(preview)
+            && !storedText.replaceAll('<\\/attached_file>', '</attached_file>').startsWith(file.preview)) continue;
+          // A stored escape can be a literal backslash. The full preview is the
+          // only case where the original characters can be recovered exactly.
+          texts.set(file, storedText === preview ? file.preview : storedText);
+          body = body.slice(0, header.index);
+          break;
+        }
+        if (!texts.has(file)) break;
+      }
+    }
+    return {
+      content: body,
+      attachments: attachments.map(file => texts.has(file) ? { ...file, text: texts.get(file) } : file)
+    };
+  }
+
+  function chatMessagePresentation(msg) {
+    const role = msg.role === 'user' ? 'user' : 'assistant';
+    if (role === 'user') {
+      const stored = String(msg.content || '');
+      const presentation = userAttachmentPresentation(stored, messageAttachments(msg), msg.pendingAttachmentTexts);
+      return { role, thinking: '', ...presentation, ...(presentation.content === stored ? {} : { copyContent: stored }) };
+    }
+    const thinking = messageThinkingContent(msg);
+    const content = stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking);
+    return { role, thinking, content, attachments: [] };
+  }
+
+  function chatMessageModel(msg, index) {
+    const id = chatMessageKey(msg, index);
+    // History rows are reused during streaming. Do not repeatedly scan their
+    // markdown, thinking and RAG traces for each token of the current answer.
+    const inputs = [id, msg.role, msg.content, msg.created_at, msg.streaming,
+      msg.metadata_json, msg.metadata, msg.rag_trace, msg.attachments, msg.pendingAttachmentTexts,
+      msg.thinking, msg.reasoning, msg.reasoning_content, msg.thinking_content,
+      msg.agentic_events, msg.agentic_trace, msg.citation_audit];
+    const cached = messageModels.get(msg);
+    if (!msg.streaming && cached && inputs.every((value, i) => value === cached.inputs[i])) return cached.model;
+    const ragTrace = messageRagTrace(msg);
+    const presentation = chatMessagePresentation(msg);
+    const model = {
+      id,
+      ...presentation,
+      created_at: msg.created_at,
+      streaming: Boolean(msg.streaming),
+      citations: presentation.role === 'assistant' ? buildRagCitationMap(ragTrace, msg.content) : {}
+    };
+    messageModels.set(msg, { inputs, model });
+    return model;
+  }
+
   function renderMessages(options = {}) {
     const box = document.getElementById('chatMessages');
     if (!box) return;
@@ -369,59 +446,20 @@ function createChatMessagesView({
     } else if (window.ChatMarkdownViewer?.renderConversation) {
       window.ChatMarkdownViewer.renderConversation(box, {
         displayContext: 'chat',
-        messages: combined.map((msg, index) => {
-          const id = chatMessageKey(msg, index);
-          // History rows are reused during streaming. Do not repeatedly scan their
-          // markdown, thinking and RAG traces for each token of the current answer.
-          const inputs = [id, msg.role, msg.content, msg.created_at, msg.streaming,
-            msg.metadata_json, msg.metadata, msg.rag_trace, msg.attachments,
-            msg.thinking, msg.reasoning, msg.reasoning_content, msg.thinking_content,
-            msg.agentic_events, msg.agentic_trace, msg.citation_audit];
-          const cached = messageModels.get(msg);
-          if (!msg.streaming && cached && inputs.every((value, i) => value === cached.inputs[i])) return cached.model;
-          const role = msg.role === 'user' ? 'user' : 'assistant';
-          const ragTrace = messageRagTrace(msg);
-          const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
-          const content = role === 'assistant'
-            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
-            : String(msg.content || '');
-          const model = {
-            id,
-            role,
-            content,
-            thinking,
-            created_at: msg.created_at,
-            streaming: Boolean(msg.streaming),
-            attachments: role === 'user' ? messageAttachments(msg) : [],
-            citations: role === 'assistant' ? buildRagCitationMap(ragTrace, msg.content) : {}
-          };
-          messageModels.set(msg, { inputs, model });
-          return model;
-        }),
+        messages: combined.map(chatMessageModel),
         emptyText: '첫 질문을 보내면 이곳에 대화가 쌓입니다.'
       });
     } else {
       box.innerHTML = combined
         .map((msg) => {
-          const role = msg.role === 'user' ? 'user' : 'assistant';
+          const { role, content, thinking, attachments } = chatMessagePresentation(msg);
           const roleName = role === 'user' ? '나' : 'Assistant';
           const streaming = msg.streaming ? '<span class="message-streaming">streaming</span>' : '';
-          const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
-          const content = role === 'assistant'
-            ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
-            : String(msg.content || '');
-          const attachments = role === 'user' ? messageAttachments(msg) : [];
           const attachmentHtml = attachments.length
             ? `<div class="message-attachments">${attachments.map((attachment) => {
                 if (String(attachment?.kind || '') === 'text') {
                   const label = attachment.name || 'attached text';
-                  const detail = `${attachment.mime || 'text'}${attachment.textLength ? ` · ${formatCharsCompact(attachment.textLength)}` : ''}`;
-                  return `
-                    <figure class="message-attachment text-attachment">
-                      <span class="message-attachment-icon" aria-hidden="true">TXT</span>
-                      <figcaption><span title="${escAttr(label)}">${esc(label)}</span><small>${esc(detail)}</small></figcaption>
-                    </figure>
-                  `;
+                  return `<details class="message-attachment message-text-file"><summary>${esc(label)}</summary><pre>${esc(attachment.text ?? attachment.preview ?? '')}</pre></details>`;
                 }
                 const src = attachment.thumbnailDataUrl || '';
                 if (!src) return '';

@@ -9,6 +9,7 @@ const { registerIpc } = require('./src/ipc');
 const { createChatService } = require('./src/chatService');
 const { installCodexGeneration } = require('./src/codexGeneration');
 const { createSshConnectionController } = require('./src/agentic/ssh/sshConnectionController');
+const { createWorkspaceMemoryService } = require('./src/agentic/workspaceMemoryService');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
@@ -165,7 +166,7 @@ function createBeforeQuitHandler({
       await chatClosePromise;
       await runStep('stopping_mcp', () => closeMcpProcessHostFn());
       await runStep('stopping_search_projection', () => closeWikiSearchProjectionHostFn());
-      await runStep('stopping_gpu', () => closeEmbeddingHostFn({
+      await runStep('stopping_embedding', () => closeEmbeddingHostFn({
         onProgress: (progress) => emitProgress({
           ...progress,
           elapsedMs: Date.now() - startedAt
@@ -722,8 +723,10 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     });
     const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);
     const sshConnections = createSshConnectionController({ dataRoot });
+    const workspaceMemory = createWorkspaceMemoryService(dataRoot);
 
     chatService = createChatService({
+      workspaceMemory,
       getRuntimeState: () => runtimeState,
       dataRoot,
       onLog: logger.log,
@@ -736,6 +739,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     });
 
     ipcLifecycle = registerIpc({
+      workspaceMemory,
       runtimeState,
       chatService,
       dataRoot,

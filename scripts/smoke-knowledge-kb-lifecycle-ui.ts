@@ -7,10 +7,11 @@ const {loadRendererModule}=require('./renderer-module-runtime');
 const {createProductFixture}=require('./smoke-knowledge-product-flow');
 const {closeAllAppDbs}=require('../src/sqliteDb');
 const {hash}=require('../src/knowledge/contracts');
+const {createCaptureStore}=require('../src/knowledge/captureStore');
 
 async function main() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'knowledge-lifecycle-'));
-  let service,editor;
+  let service,editor,captures;
   try {
     const setup=await createProductFixture(root);service=setup.service;
     const {runtime,session:initial,control}=setup;
@@ -26,14 +27,19 @@ async function main() {
       showModal(){this.open=true;},close(){this.open=false;}};
     document.createElement=()=>dialog;
     let rejectPatch=false;
-    const api={knowledgeListImports:async()=>service.list(),knowledgeGetImport:async p=>service.get(p),knowledgeReview:async p=>service.review(p),
+    captures=createCaptureStore(root);
+    const api={knowledgeListImports:async p=>service.list(p),knowledgeGetImport:async p=>service.get(p),knowledgeReview:async p=>service.review(p),
       knowledgePatchDraft:async p=>{if(rejectPatch)throw new Error('knowledge_revision_conflict');return service.patchDraft(p);},knowledgeRecheck:async p=>service.recheck(p,runtime),knowledgeSourcePreview:async p=>service.sourcePreview(p),
       knowledgeCreateWikiDraft:async p=>service.createWikiDraft(p),knowledgePrepareImportSnapshot:async p=>service.prepareImportSnapshot(p),knowledgePlan:async p=>service.plan(p,runtime),
-      knowledgeApply:async p=>service.apply(p),knowledgeCancelImport:async p=>service.cancel(p)};
+      knowledgeApply:async p=>service.apply(p),knowledgeCancelImport:async p=>service.cancel(p),
+      knowledgeCaptureBegin:p=>captures.begin(1,p),knowledgeCaptureAppend:p=>captures.append(1,p),knowledgeCaptureFinish:p=>captures.finish(1,p),
+      knowledgeCreateImport:p=>service.create({...p,capture:captures.get(1,p.captureId,true)}),
+      knowledgeGenerateImport:p=>service.generateImport(p,runtime)};
     const {createKnowledgeRichImport}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/rich-import.ts',{
       window:{appApi:api},document,crypto:require('node:crypto').webcrypto,
       localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}});
-    editor=createKnowledgeRichImport({getAppApi:()=>api,getCollectionPath:()=> 'wiki',slugify:s=>s,refresh:async r=>receipts.push(r)});
+    let collectionPath='wiki';
+    editor=createKnowledgeRichImport({getAppApi:()=>api,getCollectionPath:()=>collectionPath,slugify:s=>s,refresh:async r=>receipts.push(r)});
     const click=(action,extra={})=>handlers.click({target:{closest:selector=>selector==='button'?{dataset:{richAction:action,...extra}}:null}});
     const input=(dataset,value)=>handlers.input({target:{dataset,value,matches:()=>false,removeAttribute(){},closest:()=>null}});
     const until=async(predicate,label)=>{const deadline=Date.now()+10000;while(!predicate()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,10));assert(predicate(),label+': '+dialog.innerHTML.slice(0,500));};
@@ -70,15 +76,39 @@ async function main() {
     assert(dialog.innerHTML.includes('Wiki를 저장했습니다'));
     const history=service.reviewHistory({docId:receipts[0].wikiIds[0]});
     assert.equal(history.entries[0].quality.status,'needs_review');
+    const importFile = (title) => ({title, file: new File([`# ${title}\n\nKeep the lantern maintenance notes.`], title + '.md')});
+    async function saveImport() {
+      const nextReceipt = receipts.length + 1;
+      click('apply');
+      await until(() => receipts.length === nextReceipt, 'reviewed import saves');
+      return receipts.at(-1).paths.map((value) => path.posix.dirname(value));
+    }
+    for (const destination of ['wiki', 'wiki/research']) {
+      collectionPath = destination;
+      await editor.openWiki();
+      click('import-entry');
+      await until(() => dialog.innerHTML.includes('자료에서 Wiki 시작하기'), 'file import opens');
+      await editor.openFiles([importFile('lantern-notes')]);
+      const folders = await saveImport();
+      assert(folders.length && folders.every((folder) => folder === destination),
+        `a single file saves directly under ${destination}, got ${folders.join(', ')}`);
+    }
+    await editor.openFiles([importFile('batch-one'), importFile('batch-two')]);
+    const batchFolder = (await saveImport())[0];
+    assert.match(batchFolder, /^wiki\/research\/import-[^/]+$/);
+    click('next-document');
+    await until(() => dialog.innerHTML.includes('data-rich-field="body"'), 'next batch document opens');
+    const secondFolders = await saveImport();
+    assert(secondFolders.length && secondFolders.every((folder) => folder === batchFolder), 'multiple files share one batch folder');
     const {renderWikiWorkspace}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/wiki-workspace-view.ts');
     const progress=renderWikiWorkspace({esc:String,session:{state:'planning',snapshotId:'s',completedCount:1},busy:true});
     assert(progress.includes('완료한 초안 1개 보관')&&progress.includes('아직 KB에 저장되지 않았습니다.'));
     const {renderGenerationActivity}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/generation-activity-view.ts');
     const activity=renderGenerationActivity({calls:1,startedAt:Date.now(),entries:[{id:'a',status:'running',phase:'검수',prompt:'raw prompt'}]},true);
     assert(activity.includes('data-rich-activity-key="all"')&&!/<details[^>]*data-rich-activity-key="all"[^>]*\bopen\b/.test(activity),'raw request details stay collapsed by default');
-    console.log(JSON.stringify({ok:true,suite:'knowledge-kb-lifecycle-ui',mode:'renderer-handler-integration',checks:['inline validation','error reset','single editor','immediate and persisted quality','per-Wiki navigation','recheck focus','source jump','warning save','history','progress disclosure']}));
+    console.log(JSON.stringify({ok:true,suite:'knowledge-kb-lifecycle-ui',mode:'renderer-handler-integration',checks:['inline validation','error reset','single editor','immediate and persisted quality','per-Wiki navigation','recheck focus','source jump','warning save','history','single-file collection','multi-file grouping','progress disclosure']}));
   } finally {
-    await editor?.close();await service?.shutdown();closeAllAppDbs();
+    await editor?.close();captures?.close();await service?.shutdown();closeAllAppDbs();
     assert(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep+'knowledge-lifecycle-'));
     fs.rmSync(root,{recursive:true,force:true});
   }

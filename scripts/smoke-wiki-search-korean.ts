@@ -7,9 +7,17 @@ const search = require('../src/wikiSearchStore');
 const { searchWikiDocs } = require('../src/wikiStore');
 const { prepareRag } = require('../src/ragPreparationService');
 const { buildWikiSearchChunkRows, buildWikiSearchHeadRow } = require('../src/wikiSearchProjection');
-const { prepareWikiLexicalQuery } = require('../src/wikiSearchQuery');
+const { hasLiteralWikiSearchTerm, prepareWikiLexicalQuery } = require('../src/wikiSearchQuery');
 
 function checkQueryBoundaries() {
+  const literalQueries = ['"renewal window"', '`setTimeout`', 'ArtifactHandle.reset', 'C++17', 'std::vector',
+    'CVE-2026-12345 완화 절차', 'ＣＶＥ－２０２６－１２３４５ 완화 절차', 'C:\\service\\config'];
+  for (const query of literalQueries) {
+    assert(hasLiteralWikiSearchTerm(query), `literal search term missed: ${query}`);
+  }
+  for (const query of ['How do I replace an expiring certificate?', '노드를 어떻게 재시작하나요?']) {
+    assert(!hasLiteralWikiSearchTerm(query), `ordinary question treated as a literal search: ${query}`);
+  }
   for (const query of ['연차 신청', '어린이', 'ArtifactHandle.reset', 'C++17 std::vector::reserve', 'CVE-2026-12345']) {
     assert.equal(prepareWikiLexicalQuery(query).expanded, false, `literal query changed: ${query}`);
   }

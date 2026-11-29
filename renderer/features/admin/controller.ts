@@ -277,13 +277,12 @@ function createAdminController({
     }
   }
 
-  async function setAdminAgenticMcpEnabled(enabled) {
-    if (typeof getAppApi()?.setAgenticMcpEnabled !== 'function') return;
+  async function applyAdminMcpToggle(update, fallbackError) {
     state.adminAgenticMcpBusy = true;
     state.adminAgenticMcpError = '';
     renderAdminMcpUi();
     try {
-      const out = await getAppApi().setAgenticMcpEnabled({ enabled: enabled === true });
+      const out = await update();
       if (out?.configSnapshot) {
         state.configSnapshot = out.configSnapshot;
         state.adminAgenticMcpJsonDraft = '';
@@ -293,11 +292,19 @@ function createAdminController({
       state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
       await refreshAdminAgenticMcp({ force: true });
     } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_toggle_failed');
+      state.adminAgenticMcpError = err?.message || String(err || fallbackError);
     } finally {
       state.adminAgenticMcpBusy = false;
       renderAdminMcpUi();
     }
+  }
+
+  async function setAdminAgenticMcpEnabled(enabled) {
+    if (typeof getAppApi()?.setAgenticMcpEnabled !== 'function') return;
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpEnabled({ enabled: enabled === true }),
+      'agentic_mcp_toggle_failed'
+    );
   }
 
   async function setAdminAgenticMcpServerEnabled(serverId, enabled) {
@@ -305,25 +312,10 @@ function createAdminController({
     const id = String(serverId || '').trim();
     if (!id) return;
     state.adminAgenticMcpSelectedServerId = id;
-    state.adminAgenticMcpBusy = true;
-    state.adminAgenticMcpError = '';
-    renderAdminMcpUi();
-    try {
-      const out = await getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true });
-      if (out?.configSnapshot) {
-        state.configSnapshot = out.configSnapshot;
-        state.adminAgenticMcpJsonDraft = '';
-        state.adminMcpJsonDirty = false;
-        configForm.syncMcpConfig();
-      }
-      state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
-      await refreshAdminAgenticMcp({ force: true });
-    } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_toggle_failed');
-    } finally {
-      state.adminAgenticMcpBusy = false;
-      renderAdminMcpUi();
-    }
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true }),
+      'agentic_mcp_server_toggle_failed'
+    );
   }
 
   async function setAdminAgenticMcpServerRagSearchEnabled(serverId, enabled) {
@@ -331,25 +323,10 @@ function createAdminController({
     const id = String(serverId || '').trim();
     if (!id) return;
     state.adminAgenticMcpSelectedServerId = id;
-    state.adminAgenticMcpBusy = true;
-    state.adminAgenticMcpError = '';
-    renderAdminMcpUi();
-    try {
-      const out = await getAppApi().setAgenticMcpServerRagSearchEnabled({ serverId: id, enabled: enabled === true });
-      if (out?.configSnapshot) {
-        state.configSnapshot = out.configSnapshot;
-        state.adminAgenticMcpJsonDraft = '';
-        state.adminMcpJsonDirty = false;
-        configForm.syncMcpConfig();
-      }
-      state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
-      await refreshAdminAgenticMcp({ force: true });
-    } catch (err) {
-      state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_rag_search_toggle_failed');
-    } finally {
-      state.adminAgenticMcpBusy = false;
-      renderAdminMcpUi();
-    }
+    await applyAdminMcpToggle(
+      () => getAppApi().setAgenticMcpServerRagSearchEnabled({ serverId: id, enabled: enabled === true }),
+      'agentic_mcp_server_rag_search_toggle_failed'
+    );
   }
 
   async function removeAdminAgenticMcpServer(serverId) {
@@ -833,12 +810,6 @@ function createAdminController({
     renderAdminUi();
     try {
       const config = readConfigForm();
-      if (
-        String(config?.wiki?.embeddingProvider || '').trim() === 'local_transformers'
-        && String(config?.wiki?.embeddingDevice || '').trim().toLowerCase() === 'webgpu'
-      ) {
-        showAdminNotice('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.', 'neutral');
-      }
       const upstreamConnection = configForm.getDraftConnectionRequest()
         ? { token: document.getElementById('adminDraftUpstreamToken').value.trim() }
         : undefined;
@@ -855,21 +826,12 @@ function createAdminController({
       state.adminMcpJsonDirty = false;
       syncConfigForm({ keepEditModel: true });
       setInfo('opsRawConfig', state.configSnapshot);
-      const probe = state.configSnapshot?.embeddingDeviceProbe || {};
-      const restartSuffix = state.configSnapshot.restartRequired ? ' 일부 항목은 재시작 후 적용됩니다.' : '';
-      if (probe.probed && String(probe.runtimeDevice || '').toLowerCase() === 'cpu') {
-        const reason = probe.fallbackReason ? ` 사유: ${probe.fallbackReason}` : '';
-        showAdminNotice(`WebGPU 임베딩 테스트가 CPU로 대체되어 설정값을 cpu로 저장했습니다.${reason}${restartSuffix}`, 'warning');
-      } else if (probe.probed && String(probe.runtimeDevice || '').toLowerCase() === 'webgpu') {
-        showAdminNotice(`WebGPU 임베딩 테스트에 성공해 설정값을 webgpu로 저장했습니다.${restartSuffix}`, state.configSnapshot.restartRequired ? 'warning' : 'good');
-      } else {
-        showAdminNotice(
-          state.configSnapshot.restartRequired
-            ? '설정을 저장했습니다. upstream 연결값은 즉시 반영됐고, 일부 항목은 재시작 후 적용됩니다.'
-            : '설정을 저장했습니다. upstream 연결값이 즉시 반영되었습니다.',
-          state.configSnapshot.restartRequired ? 'warning' : 'good'
-        );
-      }
+      showAdminNotice(
+        state.configSnapshot.restartRequired
+          ? '설정을 저장했습니다. upstream 연결값은 즉시 반영됐고, 일부 항목은 재시작 후 적용됩니다.'
+          : '설정을 저장했습니다. upstream 연결값이 즉시 반영되었습니다.',
+        state.configSnapshot.restartRequired ? 'warning' : 'good'
+      );
       const followups = await Promise.allSettled([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels(), refreshAdminModelCatalog(buildModelCatalogRequestFromForm())]);
       if (followups.some(result => result.status === 'rejected') || state.adminModelOptionsError) showAdminNotice('설정은 저장됐지만 연결 상태를 갱신하지 못했습니다. 모델 목록을 새로고침하거나 연결 상태를 다시 확인하세요.', 'warning');
       return true;

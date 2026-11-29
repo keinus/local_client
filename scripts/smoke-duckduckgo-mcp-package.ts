@@ -42,6 +42,9 @@ function runUnitChecks() {
   const upstreamFixture = [
     'from mcp.server.fastmcp import FastMCP, Context',
     '',
+    'class DuckDuckGoSearcher:',
+    '    BASE_URL = "https://html.duckduckgo.com/html"',
+    '',
     '@mcp.tool()',
     'async def search():',
     '    return "search"',
@@ -51,6 +54,10 @@ function runUnitChecks() {
     '    return "fetch"'
   ].join('\n');
   const patched = patchDuckDuckGoServer(upstreamFixture);
+  assert(
+    /^    BASE_URL = "https:\/\/html\.duckduckgo\.com\/html\/"$/m.test(patched),
+    'packaged search must POST to the DuckDuckGo HTML form action'
+  );
   assert(
     patched.includes('from mcp.types import ToolAnnotations'),
     'patch must import ToolAnnotations'

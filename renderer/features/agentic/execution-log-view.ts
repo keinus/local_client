@@ -108,6 +108,20 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     }
   }
 
+  function logStatus(ctx) {
+    if (ctx.rows.size) {
+      const more = ctx.nextCursor == null ? '' : ' · 다음 기록 있음';
+      return `불러온 호출 ${ctx.rows.size}개${more} · 요청과 응답을 기록 순서대로 표시합니다.`;
+    }
+    if (ctx.live) return '첫 요청이 기록되기를 기다리는 중입니다.';
+    if (ctx.native) {
+      const activity = ctx.hasActivity ? '도구 호출 원문이 없습니다. 실행 활동은 아래 런타임 기록에서 확인하세요.'
+        : '저장된 도구 호출이 없습니다. 답변은 대화 탭에서 확인하세요.';
+      return `${activity} Codex 모델 요청·응답 원문은 저장하지 않습니다.`;
+    }
+    return '저장된 요청·응답 원문이 없습니다. 이 기능 적용 전 기록은 아래 런타임 기록에서 남아 있는 내용을 확인하세요.';
+  }
+
   async function loadDetail(ctx, row, node) {
     const body = node.querySelector('[data-agentic-record-body]');
     const version = `${row.status}:${row.completedAt}`;
@@ -166,9 +180,7 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
       ctx.nextCursor = next;
       ctx.lastLoadedSeq = Math.max(0, ...[...ctx.rows.values()].map((entry) => entry.row.seq));
       ctx.node.querySelector('[data-agentic-log-more]').hidden = next == null;
-      status.textContent = ctx.rows.size ? `불러온 호출 ${ctx.rows.size}개${next == null ? '' : ' · 다음 기록 있음'} · 요청과 응답을 기록 순서대로 표시합니다.`
-        : ctx.live ? '첫 요청이 기록되기를 기다리는 중입니다.'
-        : '저장된 요청·응답 원문이 없습니다. 이 기능 적용 전 기록은 아래 런타임 기록에서 남아 있는 내용을 확인하세요.';
+      status.textContent = logStatus(ctx);
       ctx.loaded = true;
       ctx.loadError = false;
     } catch (error) {
@@ -195,7 +207,7 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
     }
   }
 
-  function sync(run, preserved = null, legacyRows = []) {
+  function sync(run, preserved = null, legacyRows = [], completion = null) {
     const placeholder = document.querySelector('[data-agentic-full-log]');
     if (!placeholder) return;
     const scope = scopeFor(run);
@@ -235,8 +247,12 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
       }
     }
     const ctx = current;
-    const statusChanged = ctx.runStatus !== run?.status;
+    const native = completion?.engine === 'codex';
+    const hasActivity = legacyRows.length > 0;
+    const statusChanged = ctx.runStatus !== run?.status || ctx.native !== native || ctx.hasActivity !== hasActivity;
     ctx.runStatus = run?.status;
+    ctx.native = native;
+    ctx.hasActivity = hasActivity;
     ctx.live = ['running', 'waiting_approval'].includes(run?.status);
     const wasVisible = ctx.visible;
     ctx.visible = state.agenticCenterView === 'logs';

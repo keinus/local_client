@@ -165,7 +165,13 @@ async function checkIncomingApproval(h, base, workspace, run) {
   return approval;
 }
 
+function waitForLayout(c, screen) {
+  return until(c, `return innerWidth === args.width && innerHeight === args.height
+    && q('[data-agentic-layout]')?.dataset.agenticLayout === args.mode;`, screen);
+}
+
 async function verifyLayout(c, screen, running = false) {
+  await waitForLayout(c, screen);
   const m = await read(c, `const title = q('.agentic-run-title h2');
   const action = q('#startAgenticRunBtn');
   return {
@@ -229,10 +235,12 @@ async function verifyEditing(c) {
   }
   await c.send('Input.imeSetComposition', { text: '검', selectionStart: 1, selectionEnd: 1 });
   await viewport(c, screens[0].width, screens[0].height);
+  await until(c, 'return innerWidth === args.width && innerHeight === args.height;', screens[0]);
   assert(await read(c, `return window.__prototypeEditor === q('#agenticTaskPrompt') && q('#agenticTaskPrompt').dataset.composing === 'true';`),
     'Resizing during Korean IME composition replaced the editor or interrupted composition');
   await c.send('Input.insertText', { text: '검토' });
   await until(c, `return window.__agenticSmokeRender.snapshot().draft.text.includes('검토') && !q('#agenticTaskPrompt').dataset.composing;`);
+  await waitForLayout(c, screens[0]);
 }
 
 function liveRun(id, status) {
@@ -406,8 +414,7 @@ async function main() {
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await click(c, '[data-view="agentic"]');
     await viewport(c, screens[0].width, screens[0].height);
-    const mode = await c.evaluate('document.querySelector("[data-agentic-layout]")?.dataset.agenticLayout');
-    assert(mode === 'ultrawide', `3440×1440 should open the ultrawide Agentic workspace, received ${mode || 'no layout'}`);
+    await waitForLayout(c, screens[0]);
     assert(await read(c, `return all('[data-agentic-workspace-picker]').filter(rect).length === 1
       && !rect(q('[data-agentic-composer]')) && !rect(q('[data-agentic-center-tabs]')) && !rect(q('[data-agentic-phase-card]'));`),
     'A clean profile must offer one workspace picker without run progress or editing controls');

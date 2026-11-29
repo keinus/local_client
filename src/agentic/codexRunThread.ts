@@ -1,0 +1,153 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { codexProcessOptions, codexThreadConfig } = require('./codexConfig');
+const { codexRuntimeKey } = require('./codexRuntimePool');
+const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
+const { createCodexClient } = require('./codexClient');
+const { discoverCodexContextWindow } = require('./codexContext');
+const { openCodexAgenticGateway } = require('../codexResponsesGateway');
+const { userInput, textInput } = require('./codexRunInput');
+
+function prepareThreadConnection({ paths, runtime, scopedOptions, skillRoots, remote, localCwd, approvalPolicy, experimentalApi, dependencies }) {
+  const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, ...(remote ? {
+    noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
+  } : {}) };
+  const processOptions = codexProcessOptions(processSettings, paths.home);
+  const threadConfig = codexThreadConfig(scopedOptions);
+  const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
+  const key = codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots, experimentalApi });
+  const start = (callbacks, lifetime) => withCodexStartupLock(paths.home, async () => {
+    let nativeClient, gateway;
+    const stop = () => { void nativeClient?.close().catch(() => {}); };
+    lifetime.addEventListener('abort', stop, { once: true });
+    const close = async () => {
+      lifetime.removeEventListener('abort', stop);
+      try { await nativeClient?.close(); } finally { await gateway?.close(); }
+    };
+    try {
+      lifetime.throwIfAborted();
+      let selectedRuntime = runtime;
+      if (!dependencies.createClient) {
+        const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
+        selectedRuntime = { ...runtime, contextWindowTokens };
+        gateway = await openCodexAgenticGateway(selectedRuntime, lifetime, callbacks.getProviderDiagnosticReporter,
+          { getWorkspaceMemoryReference: callbacks.getWorkspaceMemoryReference });
+      }
+      const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, paths.home);
+      nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
+        : createCodexClient(spawnCodexProcess(actualOptions), callbacks);
+      lifetime.throwIfAborted();
+      await nativeClient.request('initialize', {
+        clientInfo: { name: 'privatearchive', title: 'PrivateArchive', version: require(packagePath).version },
+        ...(experimentalApi ? { capabilities: { experimentalApi: true } } : {})
+      });
+      nativeClient.notify('initialized');
+      if (actualOptions.requiresWindowsSandbox) await require('./codexWindowsSandbox').requireCodexWindowsSandbox(nativeClient);
+      if (skillRoots.length) await nativeClient.request('skills/extraRoots/set', { extraRoots: skillRoots });
+      lifetime.throwIfAborted();
+      return { client: nativeClient, runtime: selectedRuntime, close };
+    } catch (error) { await close(); throw error; }
+  });
+  return { key, start, threadConfig, permissionProfile: processOptions.permissionProfile };
+}
+
+async function readFirstTurnHistory(firstTurn, lease, signal, checkAbort) {
+  // Read before resume: the pinned server can read persisted turns while the thread is unloaded.
+  let oldThreadMissing = false;
+  const remaining = Math.min(30000, (firstTurn.deadline ?? Infinity) - Date.now());
+  if (remaining > 0) {
+    const closeOnAbort = () => { void lease.close().catch(() => {}); };
+    signal.addEventListener('abort', closeOnAbort, { once: true });
+    try {
+      const history = await lease.client.request('thread/read', { threadId: firstTurn.threadId, includeTurns: true }, remaining);
+      if (Array.isArray(history?.thread?.turns)) firstTurn.state = history.thread.turns.length ? 'accepted' : 'pending';
+    } catch (error) {
+      oldThreadMissing = error.code === -32600 && error.message === `thread not loaded: ${firstTurn.threadId}`;
+    }
+    finally { signal.removeEventListener('abort', closeOnAbort); }
+    checkAbort();
+  }
+  return oldThreadMissing;
+}
+
+async function resumeOrStartThread({ run, lease, resumeId, threadParams, dynamicTools, firstTurn, oldThreadMissing, checkAbort, conversation }) {
+  const { messages, latestIndex, input } = conversation;
+  const client = lease.client;
+  const includeTurns = firstTurn.state === 'uncertain' && resumeId === firstTurn.threadId;
+  let thread;
+  if (resumeId) {
+    try { thread = await client.request('thread/resume', { ...threadParams, threadId: resumeId, excludeTurns: !includeTurns }); }
+    catch (error) {
+      checkAbort();
+      if (error.code !== -32600 || error.message !== `no rollout found for thread id ${resumeId}`) throw error;
+      // A crash before a rollout exists leaves no native history to resume on this user retry.
+      if (firstTurn.state === 'uncertain' && oldThreadMissing && resumeId === firstTurn.threadId) {
+        const answered = messages.slice(0, latestIndex).some(row => row.role === 'assistant'
+          && userInput(row.content).some(part => part.type === 'text' && part.text.trim()));
+        firstTurn.state = answered ? 'accepted' : 'pending';
+      } else if (firstTurn.state !== 'pending') throw error;
+    }
+  }
+  if (includeTurns && Array.isArray(thread?.thread?.turns)) firstTurn.state = thread.thread.turns.length ? 'accepted' : 'pending';
+  if (!thread) {
+    thread = await client.request('thread/start', { ...threadParams, ...(dynamicTools.length ? { dynamicTools } : {}) });
+    conversation.freshNativeThread = true;
+    if (!conversation.importedHistory && latestIndex > 0) {
+      const history = messages.slice(0, latestIndex).map(row => ({ role: row.role,
+        content: userInput(row.content).filter(part => part.type === 'text').map(part => part.text).join('\n') }));
+      input.unshift(textInput(JSON.stringify({ previous_conversation: history })));
+      conversation.importedHistory = true;
+    }
+  }
+  run.threadId = String(thread.thread?.id || '');
+  if (run.threadId) lease.bindThread(run.threadId);
+}
+
+function createCodexTurnRunner({ run, session, firstTurn, input, signal, lifecycle, checkAbort, interrupt }) {
+  return async (method, params, goalUpdate: any = null) => {
+    checkAbort();
+    const turn = await lifecycle.run(async () => {
+      const revision = run.turnRevision;
+      run.turnRunning = true;
+      const sendingFirst = method === 'turn/start' && firstTurn.state === 'pending';
+      if (method === 'turn/start') {
+        session.submitReply();
+        if (sendingFirst) {
+          firstTurn.state = 'uncertain';
+          firstTurn.threadId = run.threadId;
+          session.persist();
+          if (firstTurn.unavailable && firstTurn.reference && input.at(-1)?.text === firstTurn.reference.text) {
+            input.pop();
+            firstTurn.clearReference();
+          }
+        }
+      }
+      let started;
+      try { started = await run.client.request(method, { threadId: run.threadId, ...params }); }
+      catch (error) {
+        // JSON-RPC invalid request/method/params is a rejection. Transport loss leaves acceptance uncertain.
+        if (sendingFirst && firstTurn.state === 'uncertain' && [-32600, -32601, -32602].includes(error.code)) {
+          firstTurn.state = 'pending';
+          session.persist();
+        }
+        throw error;
+      }
+      if (run.turnRevision === revision) run.turnId = String(started?.turn?.id || run.turnId);
+      if (method === 'turn/start') {
+        if (started?.turn?.id) firstTurn.state = 'accepted';
+        session.acceptReply();
+        session.persist();
+      }
+      if (signal.aborted) interrupt();
+      checkAbort();
+      // Keep normal user input (including images, RAG and imported history)
+      // on the turn. The persisted goal contains only the user's objective.
+      if (goalUpdate) return await lifecycle.setGoal(() => run.client.request('thread/goal/set', { threadId: run.threadId, ...goalUpdate }));
+      return started;
+    });
+    checkAbort();
+    return turn;
+  };
+}
+
+module.exports = { createCodexTurnRunner, prepareThreadConnection, readFirstTurnHistory, resumeOrStartThread };

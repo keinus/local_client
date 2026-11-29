@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.30`
+- 현재 버전: `0.7.34`
 - 문서 기준일: `2026-11-18`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -107,6 +107,7 @@ Chat에서 질문을 입력합니다. 기본 설정은 RAG가 켜져 있으며, 
 Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담당합니다.
 
 - 모델 선택, 모델 새로고침, stream on/off
+- **환경 설정 → 채팅 지침 → 개인 시스템 프롬프트**에서 답변 말투나 형식 등 개인 지침을 저장합니다. `chat.personalSystemPrompt`는 최대 4,000자이며, 저장 후 일반 채팅과 자료 검색 채팅의 다음 응답부터 기본 지침에 추가됩니다. 기본 지침만 사용하려면 입력란을 비운 뒤 저장하세요.
 - RAG on/off, 통합 근거 Top-K 조정
 - `표준 · 25개`, `넓게 · 30개`, `좁게 · 8개` preset
 - PNG/JPEG/WEBP 이미지와 텍스트·코드 파일 첨부, 클립보드 붙여넣기
@@ -209,7 +210,7 @@ ANN + BM25 + n-gram candidates
 -> citation context
 ```
 
-기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 벡터 1위가 BM25에서도 발견되면 원래 순서를 유지합니다. BM25 근거가 없는 1위에 대해서만 `cosine distance - denseLexicalWeight / BM25 순위`로 가까운 후보 하나를 앞에 옮깁니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 기존 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 보정은 최대 해당 거리 차이 안에서만 작동하고 나머지 후보의 상대 순서는 보존합니다. 원시 BM25 점수를 벡터 점수에 더하거나 추가 모델을 호출하지 않습니다.
+기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 일반 질의에서 BM25 1위가 벡터 후보에도 있으면, 코사인 거리 차이가 `denseLexicalWeight` 이내인 후보만 앞지를 수 있습니다. 인용구·식별자가 있는 질의와 BM25 1위가 이동하지 않은 경우에는 기존 방식대로 벡터 선두에 BM25 근거가 없을 때만 `cosine distance - denseLexicalWeight / BM25 순위`를 적용합니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 한 문서만 이동하고 나머지 후보의 상대 순서와 출처별 할당량은 유지합니다.
 
 ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
 
@@ -247,9 +248,9 @@ Private Docs 검색에는 앱의 공통 1900ms 검색 예산과 새 패키지 �
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. 도구 관리 → MCP 서버에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 Intel을 포함한 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. 로컬 임베딩은 배포에 포함된 Q8 ONNX 모델을 CPU에서 실행합니다. 기존 장치·정밀도 설정은 `cpu`와 `q8`로 정규화합니다.
 
-Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 기본 16개에서 시작하되 CPU 8개/WebGPU 32개와 16,384 token 상한 안에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
+Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 설정된 token 상한과 CPU 최대 8개 내에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
 
 색인은 기본적으로 두 단계입니다. 먼저 BM25/n-gram/graph/head를 commit해 문서를 즉시 검색 가능하게 만들고, vector mask만 durable queue에 남겨 같은 utility process가 이어서 채웁니다. embedding text와 model/dimensions/dtype/chunk-policy fingerprint가 같은 벡터는 LanceDB cache에서 재사용합니다. Full rebuild는 새 shadow generation에 append-only로 기록한 뒤 FTS·scalar·label-list index와 head/revision/hash를 검증해 먼저 전환하고, ANN은 후속 vector 단계가 완료된 뒤 사용할 수 있습니다. ANN을 사용할 수 없어도 LanceDB BM25/exact/n-gram 검색은 계속 동작합니다. 기본 모드에서는 유효 벡터 출발점이 없으면 graph 확장을 생략합니다.
 
@@ -448,7 +449,7 @@ npm run smoke:mcp-process-manager
 npm run smoke:mcp-rag
 npm run smoke:wiki-search-rebuild-process
 npm run smoke:long-prompt-rendering
-npm run smoke:graceful-gpu-shutdown
+npm run smoke:graceful-embedding-shutdown
 npm run smoke:help-about-menu
 npm run smoke:open-source-license-notice
 ```
@@ -512,7 +513,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, search projection queue/reindex 이유, active generation과 WebGPU fallback 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 복구가 아니라 `전체 재색인`을 실행하세요. 기본 균형 모드는 UI 응답성을 우선하고 처리량 모드는 GPU·디스크 사용량을 높입니다. 작업은 별도 utility process에서 실행되며 중단된 shadow generation은 SQLite checkpoint에서 재개됩니다. 완료 전 검색은 마지막으로 검증된 active LanceDB generation을 계속 사용합니다.
+`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, search projection queue/reindex 이유, active generation과 임베딩 런타임 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 복구가 아니라 `전체 재색인`을 실행하세요. 기본 균형 모드는 UI 응답성을 우선하고 처리량 모드는 CPU·디스크 사용량을 높입니다. 작업은 별도 utility process에서 실행되며 중단된 shadow generation은 SQLite checkpoint에서 재개됩니다. 완료 전 검색은 마지막으로 검증된 active LanceDB generation을 계속 사용합니다.
 
 ### 검색 순서 품질을 확인하고 싶습니다
 

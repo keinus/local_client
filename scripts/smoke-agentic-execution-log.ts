@@ -6,6 +6,7 @@ const { readExecutionLog, writeExecutionRecord } = require('../src/agentic/execu
 const { createCodexEventProjection } = require('../src/agentic/codexEvents');
 const { recordToolExecutionEvent } = require('../src/agentic/executionLog');
 const { compactAgenticEventsForStorage } = require('../src/agentic/sessionDb');
+const { completionForRun } = require('../src/agentic/completionStatus');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
 const longText = '한글 원문과 줄바꿈\n'.repeat(16000) + 'FULL_CONTENT_END';
@@ -52,7 +53,42 @@ async function main() {
     assert.equal(ids.length, 405, 'all middle records must be reachable across pages');
     assert.equal(new Set(ids).size, 405);
 
-    const { renderExecutionRecord } = loadRendererModule(path.resolve(__dirname, '..', '..'), 'renderer/features/agentic/execution-log-view.ts');
+    const newShell = () => {
+      const nodes = new Map();
+      return { querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, { addEventListener() {} });
+        return nodes.get(selector);
+      } };
+    };
+    let shell = newShell();
+    const document = { querySelector: selector => selector === '[data-agentic-full-log]' ? shell : null };
+    const { renderExecutionRecord, createAgenticExecutionLogView } = loadRendererModule(
+      path.resolve(__dirname, '..', '..'), 'renderer/features/agentic/execution-log-view.ts', { document });
+    const state = { agenticCenterView: 'logs' };
+    const view = createAgenticExecutionLogView({ state, getAppApi: () => ({ getAgenticExecutionLog: () => ({ records: [], nextCursor: null }) }) });
+    const run = { runId: 'text-only', status: 'completed', completionEvidence: { engine: 'codex' } };
+    const message = () => shell.querySelector('[data-agentic-log-status]').textContent;
+    const sync = (record, activity = []) => view.sync(record, null, activity, completionForRun(record));
+    sync(run);
+    await Promise.resolve();
+    assert.ok(message().includes('도구 호출') && message().includes('대화 탭') && !message().includes('이 기능 적용 전'), message());
+    state.agenticCenterView = 'conversation';
+    sync(run);
+    state.agenticCenterView = 'logs';
+    sync(run);
+    await Promise.resolve();
+    assert.ok(message().includes('Codex') && !message().includes('이 기능 적용 전'), message());
+    sync(run, [{ kind: 'tool' }]);
+    await Promise.resolve();
+    assert.ok(message().includes('런타임 기록') && !message().includes('이 기능 적용 전'), message());
+    shell = newShell();
+    sync({ runId: 'continued-turn', status: 'completed', agenticEvents: [{ type: 'done', output: { engine: 'codex' } }] });
+    await Promise.resolve();
+    assert.ok(message().includes('대화 탭') && !message().includes('이 기능 적용 전'), message());
+    shell = newShell();
+    sync({ runId: 'legacy-empty', status: 'completed' });
+    await Promise.resolve();
+    assert.ok(message().includes('이 기능 적용 전'), message());
     const esc = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const html = renderExecutionRecord(detail, esc);
     assert(html.includes('시스템 지침') && html.includes('사용자'));

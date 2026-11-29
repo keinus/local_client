@@ -48,6 +48,7 @@ function mergeHotReloadableConfig(appliedConfig, savedConfig) {
   return {
     ...current,
     apiPaths: saved.apiPaths || current.apiPaths,
+    chat: saved.chat || current.chat,
     rag: saved.rag,
     agentic: saved.agentic || current.agentic,
     upstream: saved.upstream,

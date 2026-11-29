@@ -115,7 +115,107 @@ function discovery(server) {
   };
 }
 
+async function verifyDuckDuckGoRag() {
+  const query = 'Python programming language official website';
+  const server = {
+    id: 'duckduckgo',
+    title: 'DuckDuckGo Web Search',
+    enabled: true,
+    autoApproveReadOnly: true,
+    ragSearchEnabled: true,
+    allowTools: ['search', 'fetch_content']
+  };
+  const searchTool = {
+    name: 'search',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, max_results: { type: 'integer' }, region: { type: 'string' } },
+      required: ['query']
+    },
+    annotations: { ...READ_ONLY, idempotentHint: true, openWorldHint: true }
+  };
+  const formatted = [
+    'Found 3 search results:', '',
+    '1. Welcome to Python.org', '   URL: https://www.python.org/', '   Summary: The Python Software Foundation.', '',
+    '2. Invalid source', '   URL: javascript:demo', '   Summary: Invalid result.', '',
+    '3. Python documentation', '   URL: https://docs.python.org/', '   Summary: Language reference.'
+  ].join('\n');
+  const calls = [];
+  const discoveries = [];
+  const run = (servers, result, tool = searchTool) => searchMcpRagHits({
+    query,
+    agenticConfig: { mcp: { enabled: true, servers } },
+    ragConfig: { mcpSearchMaxHits: 2 },
+    createManager: () => ({
+      async discoverServer(id) {
+        discoveries.push(id);
+        const server = servers.find(row => row.id === id);
+        return { server, available: true, tools: [tool, { ...tool, name: 'fetch_content' }] };
+      },
+      async callTool(id, tool, args) {
+        calls.push({ id, tool, args });
+        return result;
+      },
+      close() {}
+    })
+  });
+  const lookalike = { ...server, id: 'generic_web_search' };
+  const structured = await run([server, lookalike], { ok: true, structuredContent: { result: formatted } });
+  assert.deepStrictEqual(structured.hits.map(hit => hit.section_path),
+    ['https://www.python.org/', 'https://docs.python.org/'], 'DuckDuckGo should provide one RAG source per valid result');
+  assert.equal(structured.hits[0].title, 'DuckDuckGo Web Search · Welcome to Python.org');
+  assert(structured.hits[0].text.includes('The Python Software Foundation.'), 'the live result snippet should be retained as evidence');
+  assert(structured.hits.every(hit => hit.source_uri.startsWith('mcp://duckduckgo/search/') && hit.mcp_tool_name === 'search'));
+  assert.deepStrictEqual(discoveries, ['duckduckgo'], 'a generic search label must not authorize another server');
+  assert.deepStrictEqual(calls, [{ id: 'duckduckgo', tool: 'search', args: { query, max_results: 2 } }]);
+
+  const plainText = await run([server], { ok: true, content: [{ type: 'text', text: formatted }] });
+  assert.deepStrictEqual(plainText.hits, structured.hits, 'text-only MCP responses have the same sources');
+  const empty = await run([server], { ok: true, structuredContent: { result: 'No results were found for your search query.' } });
+  assert.equal(empty.hits.length, 0, 'provider notices are not evidence');
+  calls.length = 0;
+  for (const blocked of [
+    { ...server, ragSearchEnabled: false },
+    { ...server, allowTools: ['fetch_content'] },
+    { ...server, autoApproveReadOnly: false }
+  ]) {
+    assert.equal((await run([blocked], {})).hits.length, 0);
+  }
+  const writable = { ...searchTool, annotations: { ...searchTool.annotations, readOnlyHint: false } };
+  assert.equal((await run([server], {}, writable)).hits.length, 0);
+  assert.deepStrictEqual(calls, [], 'automatic web search still requires RAG opt-in, allowlist, and read-only approval');
+
+  const docs = { ...server, id: 'internal_docs', title: 'Internal Docs', allowTools: ['search_docs'] };
+  for (const discoveryMode of ['rejected', 'slow']) {
+    const combined = await searchMcpRagHits({
+      query,
+      agenticConfig: { mcp: { enabled: true, servers: [server, docs] } },
+      ragConfig: { mcpSearchTimeoutMs: 100 },
+      createMcpClient: ({ signal }) => ({
+        async discoverServer(id) {
+          if (id === docs.id) {
+            return { server: docs, available: true, tools: [{ ...searchTool, name: 'search_docs' }] };
+          }
+          if (discoveryMode === 'slow') {
+            await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+          }
+          throw new Error('DuckDuckGo discovery unavailable');
+        },
+        async callTool(id) {
+          assert.equal(id, docs.id);
+          return textResult({ results: [{ id: 'guide', title: 'Python Guide', content: 'Local evidence.' }] });
+        },
+        close() {}
+      })
+    });
+    assert.deepStrictEqual(combined.hits.map(hit => hit.mcp_server_id), [docs.id],
+      `existing MCP sources must survive ${discoveryMode} DuckDuckGo discovery`);
+    assert(combined.trace.errors.includes('mcp_discovery_failed'));
+  }
+}
+
 async function main() {
+  await verifyDuckDuckGoRag();
   const calls = [];
   const discoveries = [];
   const managed = {

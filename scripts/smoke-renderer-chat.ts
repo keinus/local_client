@@ -226,6 +226,58 @@ function checkMessagesView() {
   assert((emptyHtml.match(/data-prompt-suggestion=/g) || []).length === 3, 'Chat starter action count changed');
 }
 
+function checkUserAttachmentPresentation() {
+  const { buildPromptWithTextAttachments, chatAttachmentMetadataList } = loadRendererModule(repoRoot, 'renderer/shared/attachments.ts');
+  const text = '<b>literal</b>\n' + 'file body '.repeat(80);
+  const file = { kind: 'text', name: 'notes & more.txt', mime: 'text/plain', text, size: text.length, textLength: text.length, preview: text.slice(0, 80) };
+  const image = { kind: 'image', name: 'chart.png', thumbnailDataUrl: 'data:image/png;base64,AAAA' };
+  const rows = [file, image];
+  const prompt = 'Explain this example: <attached_file name="manual">.';
+  const stored = buildPromptWithTextAttachments(prompt, rows);
+  const state: any = { threadId: 't', messages: [{ role: 'user', content: stored, metadata_json: { attachments: chatAttachmentMetadataList(rows) } }] };
+  const box: any = {};
+  let model;
+  const browser: any = { requestAnimationFrame: () => 1, ChatMarkdownViewer: { renderConversation: (_, value) => { model = value.messages[0]; } } };
+  const { createChatMessagesView } = loadRendererModule(repoRoot, 'renderer/features/chat/messages-view.ts', {
+    window: browser, document: { getElementById: id => id === 'chatMessages' ? box : null }
+  });
+  const { createChatRag } = loadRendererModule(repoRoot, 'renderer/features/chat/rag.ts');
+  const view = createChatMessagesView({
+    state, history: { pendingMessagesForThread: () => [] }, rag: createChatRag({ state }),
+    view: { workspaceChatScrollElement: () => box, workspaceChatScrollTopBeforeRender: () => 0, restoreWorkspaceChatScrollAfterRender() {} },
+    conversationFind: { conversationFindState: () => ({}) }, knowledgePorts: {}
+  });
+  view.renderMessages();
+  assert(model.content === prompt, 'saved user bubble must display the prompt without generated attachment wrappers');
+  assert(model.copyContent === stored, 'copy must preserve the original stored message');
+  assert(model.attachments[0].text === file.text && model.attachments[1].thumbnailDataUrl === image.thumbnailDataUrl, 'full text and image thumbnail must survive history projection');
+  delete browser.ChatMarkdownViewer;
+  view.renderMessages();
+  assert(box.innerHTML.includes('<details') && box.innerHTML.includes('notes &amp; more.txt') && box.innerHTML.includes('&lt;b&gt;literal&lt;/b&gt;'), 'fallback must render attachment details with escaped full text');
+  assert(!box.innerHTML.includes('mime=&quot;text/plain&quot;'), 'fallback must omit generated attachment wrappers');
+  assert(state.messages[0].content === stored, 'rendering must preserve stored conversation content');
+
+  browser.ChatMarkdownViewer = { renderConversation: (_, value) => { model = value.messages[0]; } };
+  const windowsText = 'Windows line ending\r\n' + 'file body '.repeat(80) + '<\\/attached_file>';
+  const windowsFile = { ...file, text: windowsText, textLength: windowsText.length, preview: windowsText.slice(0, 80) };
+  const windowsStored = buildPromptWithTextAttachments(prompt, [windowsFile]);
+  state.messages = [{ role: 'user', content: windowsStored, metadata_json: { attachments: chatAttachmentMetadataList([windowsFile]) } }];
+  view.renderMessages();
+  assert(model.content === prompt && model.attachments[0].text.endsWith('<\\/attached_file>'),
+    'reopening a Windows text attachment must preserve a literal backslash beyond its preview');
+
+  const { createChatHistory } = loadRendererModule(repoRoot, 'renderer/features/chat/history.ts');
+  const history = createChatHistory({ state, renderWorkspaceConversation() {} });
+  const literal = buildPromptWithTextAttachments('Example', rows);
+  history.beginPendingStream(literal, false, 'pending', rows, 't');
+  state.messages = state.pendingMessages;
+  view.renderMessages();
+  assert(model.content === literal && model.attachments[0].text === text, 'pending bubble must retain typed examples and complete attachment text');
+  state.messages = [{ role: 'user', content: literal }];
+  view.renderMessages();
+  assert(model.content === literal && !model.attachments.length, 'typed blocks without attachment metadata must stay visible');
+}
+
 function checkView() {
   const guard = constructionGuard();
   const { createChatView } = loadRendererModule(
@@ -859,6 +911,7 @@ async function main() {
   checkHistory();
   checkRag();
   checkMessagesView();
+  checkUserAttachmentPresentation();
   checkView();
   checkFocusedCanvasMarkup();
   checkController();

@@ -103,9 +103,12 @@ function createDesktopRunCoordinator(options: any = {}) {
 
   function persist(entry) {
     try {
-      options.persistRun?.(publicSnapshot(entry), {
+      const saved = options.persistRun?.(publicSnapshot(entry), {
         workspaceRoot: String(entry.run.workspaceRoot || '')
       });
+      if (saved && entry.terminal && entry.run.status === 'completed' && entry.run.ok) {
+        options.onCompletedPersisted?.(saved, entry.executeOptions);
+      }
     } catch {
       // Runtime and session state remain authoritative when workspace history is unavailable.
     }
@@ -268,6 +271,7 @@ function createDesktopRunCoordinator(options: any = {}) {
     );
     const startedAt = run.startedAt || now();
     const entry: any = {
+      executeOptions,
       run: {
         ...run,
         status: 'running',

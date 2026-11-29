@@ -50,7 +50,7 @@ function withTimeout(promise, timeoutMs, label) {
 
 async function main() {
   const port = await findFreePort();
-  const portableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-graceful-gpu-shutdown-'));
+  const portableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-graceful-embedding-shutdown-'));
   const env = {
     ...process.env,
     PORTABLE_EXECUTABLE_DIR: portableDir,
@@ -66,7 +66,7 @@ async function main() {
   config.wiki.embeddingProvider = 'local_transformers';
   config.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
   config.wiki.embeddingDimensions = 384;
-  config.wiki.embeddingDevice = 'webgpu';
+  config.wiki.embeddingDevice = 'cpu';
   config.wiki.embeddingDtype = 'q8';
   config.wiki.embeddingTimeoutMs = 120000;
   config.wiki.databaseMode = 'file';
@@ -105,15 +105,15 @@ async function main() {
     const warmResult: any = await withTimeout(
       client.evaluate(`window.appApi.wikiPrewarmEmbedding({ force: true, timeoutMs: 120000 })`),
       130000,
-      'webgpu_prewarm'
+      'cpu_embedding_prewarm'
     );
-    assert(warmResult?.ok === true && warmResult?.warmed === true, `WebGPU prewarm should succeed before shutdown: ${JSON.stringify(warmResult)}`);
-    assert(warmResult?.runtimeStatus?.runtimeDevice === 'webgpu', `shutdown smoke must exercise WebGPU: ${JSON.stringify(warmResult)}`);
+    assert(warmResult?.ok === true && warmResult?.warmed === true, `CPU Q8 prewarm should succeed before shutdown: ${JSON.stringify(warmResult)}`);
+    assert(warmResult?.runtimeStatus?.runtimeDevice === 'cpu', `shutdown smoke must exercise CPU embedding: ${JSON.stringify(warmResult)}`);
     const started: any = await withTimeout(client.evaluate(`(() => {
-      window.__gpuShutdownSmoke = { startedAt: Date.now(), error: '' };
+      window.__embeddingShutdownSmoke = { startedAt: Date.now(), error: '' };
       window.appApi.wikiPrewarmEmbedding({ force: true, timeoutMs: 120000 })
-        .then((result) => { window.__gpuShutdownSmoke.result = result; })
-        .catch((error) => { window.__gpuShutdownSmoke.error = String(error?.message || error || ''); });
+        .then((result) => { window.__embeddingShutdownSmoke.result = result; })
+        .catch((error) => { window.__embeddingShutdownSmoke.error = String(error?.message || error || ''); });
       setTimeout(() => { void window.appApi.requestShutdown(); }, 0);
       return {
         api: typeof window.appApi?.wikiPrewarmEmbedding,
@@ -145,7 +145,7 @@ async function main() {
       fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'));
     }
     const result: any = await exitPromise;
-    assert(result.code === 0, `Electron parent must exit cleanly after isolated WebGPU cleanup: ${JSON.stringify(result)}\n${stderr}`);
+    assert(result.code === 0, `Electron parent must exit cleanly after embedding cleanup: ${JSON.stringify(result)}\n${stderr}`);
     console.log(JSON.stringify({
       ok: true,
       packaged: Boolean(packagedExecutable),

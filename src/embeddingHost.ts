@@ -609,7 +609,7 @@ function closeEmbeddingHost(options: any = {}) {
     let forced = false;
     if (activeRequest) {
       emitShutdownProgress(onProgress, {
-        phase: 'waiting_for_gpu',
+        phase: 'waiting_for_embedding',
         canceledQueued,
         active: true
       });
@@ -629,7 +629,7 @@ function closeEmbeddingHost(options: any = {}) {
 
     hostState = 'stopping';
     emitShutdownProgress(onProgress, {
-      phase: 'stopping_gpu',
+      phase: 'stopping_embedding',
       canceledQueued,
       active: false,
       forced

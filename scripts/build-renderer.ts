@@ -5,20 +5,7 @@ const zlib = require('node:zlib');
 const esbuild = require('esbuild');
 const { buildChatMarkdown } = require('./build-chat-markdown');
 
-const RENDERER_STYLE_FILES = [
-  '00-tokens.css',
-  '10-base.css',
-  '20-primitives.css',
-  '30-shell.css',
-  '40-chat.css',
-  '50-agentic.css',
-  '60-knowledge.css',
-  '70-admin.css',
-  '80-markdown.css',
-  '90-responsive.css',
-  '95-conversations.css',
-  '96-agentic-prototype.css'
-];
+const { RENDERER_STYLE_FILES } = require('./renderer-style-sources');
 
 async function findRepoRoot(startDir) {
   let dir = startDir;

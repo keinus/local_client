@@ -22,6 +22,7 @@ const ADMIN_SETTING_FIELDS = Object.freeze([
   field('adminUpstreamModelCatalogPath', 'settings/model', '모델 목록 경로', ['Upstream models', 'endpoint', 'path', 'upstream models endpoint']),
   field('adminUpstreamChatCompletionsPath', 'settings/model', '채팅 완료 경로', ['Upstream chat', 'endpoint', 'path', 'upstream chat completions']),
   field('adminUpstreamTimeoutMs', 'settings/model', 'API 응답 제한시간', ['timeout', 'idle', 'timeout 시간 초과']),
+  field('adminPersonalSystemPrompt', 'settings', '개인 시스템 프롬프트', ['채팅 지침', '사용자 프롬프트', '맞춤 지침', 'system prompt', 'custom instructions']),
   field('adminRagEnabledDefault', 'settings', '새 채팅에서 내 자료 검색', ['RAG 기본 사용', '검색', '근거']),
   field('adminRagMcpSearchEnabled', 'settings/search', 'MCP 검색 결과도 포함', ['MCP 데이터 근거 사용', '검색', '근거']),
   field('adminDocTopKDefault', 'settings', '답변에 넣을 최대 근거 수', ['Top-K', '문서', '개수', '문서 개수 통합 Top-K']),
