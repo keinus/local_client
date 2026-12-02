@@ -673,7 +673,7 @@ const phase6ExportContracts = [
   ['renderer/features/agentic/git.ts', ['createAgenticGit']],
   ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
   ['renderer/features/agentic/follow-ups.ts', ['currentAgenticFollowUpQueue', 'applyAgenticFollowUpSnapshot', 'activeAgenticFollowUpScope']],
-  ['renderer/features/agentic/user-input.ts', ['pendingAgenticUserInput', 'renderAgenticUserInput']],
+  ['renderer/features/agentic/user-input.ts', ['pendingAgenticUserInput', 'rememberAgenticUserInput', 'renderAgenticUserInput']],
   ['renderer/features/agentic/run-workspace-view.ts', ['createAgenticRunWorkspaceView']],
   ['renderer/features/agentic/history-view.ts', ['createAgenticHistoryView']],
   ['renderer/features/agentic/view.ts', ['createAgenticView']],
@@ -714,7 +714,7 @@ const phase6FactoryContracts = [
     members: [
       'scheduleMessagesRender', 'flushMessagesRender', 'renderRunMessagesFromState', 'renderMessages',
       'unmountMessages', 'detachMessagesForViewRender', 'appendLiveOutput', 'appendLiveThinking',
-      'discardLiveAttempt', 'patchStructuredEventGroup', 'resetOutputScrollState', 'outputScrollElement',
+      'discardLiveAttempt', 'patchStructuredEventGroup', 'resetOutputScrollState', 'captureThreadScroll', 'restoreThreadScroll', 'outputScrollElement',
       'revealFindMatches', 'handleLazyDetailsToggle', 'bindOutputScroll', 'snapshotRenderCounters',
       'jumpToResult', 'restoreMessagesAfterViewRender'
     ]
@@ -732,7 +732,7 @@ const phase6FactoryContracts = [
     factoryName: 'createAgenticWorkspace',
     members: [
       'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
-      'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun',
+      'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun', 'workspaceHasActiveRun',
       'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun', 'agenticTodoPanelRun',
       'applyAgenticWorkspaceSelection', 'refreshAgenticRuns', 'startNewAgenticConversation',
       'searchHistory', 'showMoreHistory', 'retryHistory',
@@ -744,7 +744,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/run-workspace-view.ts',
     factoryName: 'createAgenticRunWorkspaceView',
     members: [
-      'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation',
+      'agenticTodoProgress', 'agenticRunPresentation', 'agenticApprovalPresentation', 'renderAgenticReviewSummary',
       'renderAgenticRunHeader', 'renderAgenticCenterTabs', 'renderAgenticActivityView',
       'renderAgenticTodoInspector', 'agenticCommandLogRows', 'agenticVerificationRows', 'agenticVerificationSummary',
       'renderAgenticActivityTree', 'renderAgenticCommandLog', 'renderAgenticVerificationView',
@@ -796,16 +796,16 @@ const phase6FactoryContracts = [
 ];
 
 const phase6DependencyContracts = [
-  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand', './user-input']],
+  ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand', '../../shared/agentic-events', './user-input']],
   ['renderer/features/agentic/transcript-view.ts', []],
   ['renderer/features/agentic/git.ts', []],
-  ['renderer/features/agentic/workspace.ts', ['./follow-ups']],
-  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus']],
+  ['renderer/features/agentic/workspace.ts', ['../../../src/agentic/runStatus', './follow-ups']],
+  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus', './user-input']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './failure-recovery', './layout', './follow-ups', './user-input']],
   ['renderer/features/agentic/run-controller.ts', ['../../../src/agentic/runStatus', './failure-recovery', './follow-ups']],
-  ['renderer/features/agentic/events.ts', ['./layout']],
+  ['renderer/features/agentic/events.ts', ['./layout', './user-input']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
     './events', './execution-log-view', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
@@ -1919,7 +1919,7 @@ function assertPhase6DependencyDirection(sources) {
           .includes(relativePath) && normalized === 'src/agentic/completionStatus';
         const isSharedCommandResults = relativePath === 'renderer/features/agentic/run-workspace-view.ts'
           && normalized === 'src/agentic/codexCommandResults';
-        const isSharedRunStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/run-controller.ts']
+        const isSharedRunStatus = ['renderer/features/agentic/transcript.ts', 'renderer/features/agentic/run-controller.ts', 'renderer/features/agentic/workspace.ts']
           .includes(relativePath) && normalized === 'src/agentic/runStatus';
         return !normalized.startsWith('renderer/features/agentic/')
           && !normalized.startsWith('renderer/shared/')

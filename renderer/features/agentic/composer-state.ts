@@ -5,6 +5,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
   const keyFor = (workspaceId = state.agenticWorkspaceId, threadId = state.agenticThreadId) => JSON.stringify([String(workspaceId || ''), String(threadId || '')]);
   const activeThreads = new Map();
   const loadedWorkspaces = new Set();
+  const pendingReads = new Set<{ workspaceId: string, accepted: any[] }>();
   const storedAttachments = new Map();
   const storageStates = new Map();
   const latestWrites = new Map();
@@ -50,18 +51,18 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
   }
 
   function persist(draft) {
-    const { workspaceId, threadId, text, attachments } = draft;
+    const { workspaceId, threadId, text, attachments, model } = draft;
     if (!workspaceId || !threadId) return;
     const key = keyFor(workspaceId, threadId);
     if (key === activeKey) rememberThread(draft, true);
     // Ordered revisions let the main process clear earlier writes from this renderer even if an acknowledgement is late.
     const token = `${writer}/${String(++draftNumber).padStart(16, '0')}`;
     draft.token = token;
-    const empty = !text && !attachments.length;
+    const empty = !text && !attachments.length && !model;
     // Only send attachment bodies until the main process has saved this exact list.
     // Accepting an in-flight follow-up can remove the saved list before this new revision writes.
-    const includeAttachments = state.agenticFollowUpSubmission?.key === key || storedAttachments.get(key) !== attachments;
-    const payload = { workspaceId, threadId, text, token, empty,
+    const includeAttachments = draft.followUpSubmission || state.agenticFollowUpSubmission?.key === key || storedAttachments.get(key) !== attachments;
+    const payload = { workspaceId, threadId, text, model, token, empty,
       ...(includeAttachments ? { attachments } : {}) };
     void write(key, payload, () => {
       draft.savedToken = empty ? '' : token;
@@ -71,18 +72,21 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
 
   async function loadWorkspace(workspaceId) {
     if (!loadedWorkspaces.has(workspaceId) && getAppApi) {
+      const read = { workspaceId, accepted: [] };
+      pendingReads.add(read);
       try {
         const { activeThreadId, drafts } = await getAppApi().readAgenticDrafts({ workspaceId });
         if (!loadedWorkspaces.has(workspaceId)) {
           for (const row of drafts) {
             const key = keyFor(workspaceId, row.threadId);
             const draft = entry(key);
-            if (draft.revision) continue;
-            Object.assign(draft, { text: row.text, token: row.token, savedToken: row.token, attachments: row.attachments, updatedAt: row.updatedAt,
+            if (draft.revision || read.accepted.some(event => matchesSubmittedDraft(row, event))) continue;
+            Object.assign(draft, { text: row.text, model: row.model || '', token: row.token, savedToken: row.token, attachments: row.attachments, updatedAt: row.updatedAt,
               selectionStart: row.text.length, selectionEnd: row.text.length });
             if (key === activeKey) {
               state.agenticTaskDraft = draft.text;
               state.agenticAttachments = draft.attachments;
+              state.agenticModel = draft.model;
             }
             storedAttachments.set(key, draft.attachments);
             storageStates.set(key, '초안 저장됨');
@@ -94,6 +98,8 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
       } catch {
         report('read:' + workspaceId, '저장된 초안을 불러오지 못했습니다. 프로젝트를 다시 열어 주세요.');
         return activeThreads.get(workspaceId) || null;
+      } finally {
+        pendingReads.delete(read);
       }
     }
     return activeThreads.get(workspaceId) || '';
@@ -104,7 +110,8 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     if (!Object.prototype.hasOwnProperty.call(rows, key)) {
       const [workspaceId, threadId] = JSON.parse(key);
       Object.defineProperty(rows, key, { enumerable: true, configurable: true, writable: true, value: {
-        workspaceId, threadId, text: '', attachments: [], revision: 0, generation: 0, updatedAt: 0,
+        workspaceId, threadId, text: '', attachments: [], model: '', revision: 0, generation: 0, updatedAt: 0,
+        attachmentPendingCount: 0, followUpSubmission: null,
         selectionStart: 0, selectionEnd: 0, selectionDirection: 'none', scrollTop: 0
       } });
     }
@@ -140,6 +147,9 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
       const draft = entry(key);
       state.agenticTaskDraft = draft.text;
       state.agenticAttachments = draft.attachments;
+      state.agenticModel = draft.model;
+      state.agenticAttachmentPendingCount = draft.attachmentPendingCount;
+      state.agenticFollowUpSubmission = draft.followUpSubmission;
       activeKey = key;
       state.agenticAttachmentPanelOpen = false;
       state.agenticComposerNotice = '';
@@ -166,6 +176,29 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     return captureProjection(activeKey);
   }
 
+  function setModel(value) {
+    const draft = sync();
+    const model = String(value || '').trim();
+    state.agenticModel = model;
+    if (draft.model === model) return;
+    draft.model = model;
+    draft.revision += 1;
+    draft.updatedAt = now();
+    persist(draft);
+  }
+
+  function changeAttachmentPending(key, delta) {
+    const draft = entry(key);
+    draft.attachmentPendingCount = Math.max(0, draft.attachmentPendingCount + delta);
+    if (key === activeKey) state.agenticAttachmentPendingCount = draft.attachmentPendingCount;
+  }
+
+  function setFollowUpSubmission(key, submission) {
+    const draft = entry(key);
+    draft.followUpSubmission = submission;
+    if (key === activeKey) state.agenticFollowUpSubmission = submission;
+  }
+
   function activate(threadId, workspaceId = state.agenticWorkspaceId) {
     sync();
     state.agenticWorkspaceId = workspaceId;
@@ -175,7 +208,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
 
   function snapshot() {
     const draft = sync();
-    return Object.freeze({ key: activeKey, revision: draft.revision, draftToken: draft.token, savedDraftToken: draft.savedToken, text: draft.text,
+    return Object.freeze({ key: activeKey, revision: draft.revision, draftToken: draft.token, savedDraftToken: draft.savedToken, text: draft.text, model: draft.model,
       attachments: Object.freeze(draft.attachments.map((row) => Object.freeze({ ...row }))) });
   }
 
@@ -183,7 +216,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     sync();
     const draft = entry(submission.key);
     if (draft.revision !== submission.revision) return false;
-    Object.assign(draft, { text: '', attachments: [], selectionStart: 0, selectionEnd: 0, selectionDirection: 'none', scrollTop: 0 });
+    Object.assign(draft, { text: '', attachments: [], model: '', selectionStart: 0, selectionEnd: 0, selectionDirection: 'none', scrollTop: 0 });
     draft.revision += 1;
     draft.generation += 1;
     if (activeKey === submission.key) {
@@ -197,6 +230,22 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     return true;
   }
 
+  function matchesSubmittedDraft(draft, { threadId, draftToken, savedDraftToken }) {
+    if (draft.threadId !== threadId || !draft.token || !draftToken) return false;
+    const firstWriterRevision = draftToken.replace(/\/\d{16}$/, '/');
+    return draft.token === savedDraftToken || (draft.token >= firstWriterRevision && draft.token <= draftToken);
+  }
+
+  function acceptStoredDraft(event) {
+    for (const read of pendingReads) {
+      if (read.workspaceId === event.workspaceId) read.accepted.push(event);
+    }
+    const key = keyFor(event.workspaceId, event.threadId);
+    const draft = state.agenticDraftsByContext?.[key];
+    if (!draft || draft.revision || draft.attachmentPendingCount || !matchesSubmittedDraft(draft, event)) return false;
+    return clearSubmitted({ key, revision: draft.revision });
+  }
+
   function beginAttachment() {
     const draft = sync();
     return { key: activeKey, generation: draft.generation };
@@ -207,6 +256,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     const draft = entry(submission.key);
     if (draft.revision !== submission.revision + 1 || draft.text || draft.attachments.length) return false;
     draft.text = submission.text;
+    draft.model = submission.model || '';
     draft.attachments = submission.attachments.map((row) => ({ ...row }));
     draft.revision += 1;
     draft.updatedAt = now();
@@ -214,6 +264,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     if (activeKey === submission.key) {
       state.agenticTaskDraft = draft.text;
       state.agenticAttachments = draft.attachments;
+      if (draft.model) state.agenticModel = draft.model;
     }
     return true;
   }
@@ -240,11 +291,12 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
   function listDrafts() {
     sync();
     return Object.values(state.agenticDraftsByContext || {}).filter((draft: any) => (
-      draft.workspaceId === String(state.agenticWorkspaceId || '') && (draft.text.length || draft.attachments.length)
+      draft.workspaceId === String(state.agenticWorkspaceId || '') && (draft.text.length || draft.attachments.length || draft.model || draft.attachmentPendingCount)
     ));
   }
 
-  return { keyFor, sync, capturePrompt, setText, activate, loadWorkspace, storageStatus, snapshot, clearSubmitted, restoreSubmitted, beginAttachment, addAttachment, removeAttachment, listDrafts };
+  return { keyFor, sync, capturePrompt, setText, setModel, activate, loadWorkspace, storageStatus, snapshot, clearSubmitted, restoreSubmitted, acceptStoredDraft,
+    beginAttachment, addAttachment, removeAttachment, changeAttachmentPending, setFollowUpSubmission, listDrafts };
 }
 
 module.exports = { createAgenticComposerState };

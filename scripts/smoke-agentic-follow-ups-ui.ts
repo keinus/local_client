@@ -107,8 +107,25 @@ async function main() {
     await waitFor(client, `Boolean(document.querySelector('${question}'))`);
     await waitFor(client, `document.querySelector('[data-agentic-composer-status]')?.textContent.includes('답변 대기 중')`);
     await input(client, prompt, '질문과 별개로 남길 초안');
-    await client.evaluate(`document.querySelector(${JSON.stringify(pathField)}).value = 'B'; true;`);
+    await client.evaluate(`(() => {
+      const field = document.querySelector(${JSON.stringify(pathField)});
+      field.value = 'B';
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
     await input(client, detailField, '별도 조건');
+    const planRun = await client.evaluate(`document.querySelector('${question}').dataset.runId`);
+    await viewport(client, 1440, 900);
+    await click(client, '#newAgenticConversationBtn');
+    await waitFor(client, `!document.querySelector('${question}') && document.activeElement?.id === 'agenticTaskPrompt'`);
+    await click(client, `#agenticTaskInbox [data-agentic-run-id="${planRun}"]`);
+    await waitFor(client, `document.querySelector('${question}')?.dataset.runId === ${JSON.stringify(planRun)}`);
+    const restored = await client.evaluate(`[
+      document.querySelector(${JSON.stringify(pathField)}).value,
+      document.querySelector(${JSON.stringify(detailField)}).value,
+      document.querySelector('${prompt}').value
+    ]`);
+    assert(restored[0] === 'B' && restored[1] === '별도 조건' && restored[2] === '질문과 별개로 남길 초안',
+      'switching conversations must restore both question fields and the separate composer draft: ' + JSON.stringify(restored));
     await viewport(client, 850, 720);
     assert(await client.evaluate(`document.querySelector(${JSON.stringify(detailField)}).value === '별도 조건'`), 'layout updates must keep unsent answers');
     assert(await client.evaluate('document.querySelector(\'[data-agentic-follow-up-submit="steer"]\').disabled'));

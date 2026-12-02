@@ -71,6 +71,8 @@ const suites = [
   electronScript('smoke-agentic-drafts'),
   nodeScript('smoke-agentic-usability-ui'),
   nodeScript('smoke-agentic-follow-ups-ui'),
+  nodeScript('smoke-agentic-concurrent-actions'),
+  electronScript('smoke-agentic-multi-conversation'),
   nodeScript('smoke-agentic-prototype'),
   nodeScript('smoke-chat-usability-ui'),
   nodeScript('smoke-chat-wiki-draft-ui'),

@@ -32,10 +32,14 @@ function replyCodexItem(res, item, incompleteReason = '', inputTokens = 20) {
   res.end();
 }
 
-async function startCodexResponseServer(handler = null) {
+async function startCodexResponseServer(handler = null, models = []) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     try {
+      if (models.length && req.method === 'GET' && req.url.endsWith('/models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data: models }));
+        return;
+      }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       if (!req.url.endsWith('/responses')) { res.writeHead(404).end(); return; }

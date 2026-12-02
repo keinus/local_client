@@ -1,5 +1,6 @@
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 const { codexCommandResults } = require('../../../src/agentic/codexCommandResults');
+const { pendingAgenticUserInput } = require('./user-input');
 
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
   const { state, transcript, esc, escAttr, formatNumber, executionLogView } = dependencies;
@@ -11,6 +12,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   } = transcript;
   const commandCache = new WeakMap();
   const commandLabels = { passed: '성공', failed: '실패', pending: '결과 대기', unknown: '결과 미확인', not_run: '미실행' };
+  const conversationLabels = {
+    running: '진행 중', needs_reply: '답변 필요', waiting_approval: '승인 필요',
+    completed: '완료', succeeded: '완료', success: '완료',
+    failed: '실패', error: '실패', canceled: '중지됨', cancelled: '중지됨', rejected: '중지됨'
+  };
 
   function runCommands(run, events = agenticRunEventList(run)) {
     const status = run?.status || '';
@@ -61,8 +67,12 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const endMs = active ? Number(nowMs) : new Date(runLastUpdatedAt(run)).getTime();
     const events = agenticRunEventList(run);
     const failedCommands = events.length ? runCommands(run, events).filter(row => row.status === 'failed').length : run?.failedCommandCount;
+    const status = String(activity.status || 'idle');
+    const conversationStatus = activity.source === 'codex_user_input_requested' ? 'needs_reply' : status;
     return {
-      status: String(activity.status || 'idle'),
+      status,
+      conversationStatus,
+      conversationLabel: conversationLabels[conversationStatus] || String(activity.runLabel || '대기'),
       activitySource: String(activity.source || ''),
       statusLabel: String(activity.runLabel || '대기'),
       failedCommandLabel: failedCommands > 0 ? `명령 실패 ${formatNumber(failedCommands)}건` : '',
@@ -71,6 +81,40 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       elapsedLabel: endMs >= startedMs ? elapsedLabel(endMs - startedMs) : '—',
       live: active
     };
+  }
+
+  function renderAgenticReviewSummary(run, approvals = [], presentation = agenticRunPresentation(run)) {
+    if (!run) return '';
+    const { conversationStatus: status, conversationLabel: label } = presentation;
+    const todo = presentation.live && agenticTodoProgress(run).todos.find(item => item.status === 'in_progress');
+    const task = todo ? agenticTodoSummary(todo, 120) : status === 'running' ? presentation.activityLabel : '';
+    let reason = '';
+    if (status === 'needs_reply') {
+      const request = pendingAgenticUserInput(agenticRunEventList(run));
+      const kind = completionForRun(run)?.userInput?.kind;
+      reason = request?.questions[0]?.question || ({
+        secret: '외부 서비스의 자격 증명 설정을 기다립니다.',
+        elicitation: '외부 서비스의 설정 완료 여부를 기다립니다.'
+      })[kind] || '이 대화에서 후속 답변을 기다립니다.';
+    } else if (status === 'waiting_approval') {
+      const approval = approvals[0];
+      if (approval?.resumeRequired) reason = '승인한 작업을 계속할 수 있습니다.';
+      else if (approval) {
+        const { purpose, command } = agenticApprovalPresentation(approval);
+        reason = `${purpose} · ${command}`;
+      } else {
+        reason = state.agenticApprovalsLoaded && !state.agenticApprovalsRefreshing
+          ? '대기 중인 승인 요청이 없습니다.' : '승인 요청 세부 정보를 불러오는 중입니다.';
+      }
+    }
+    const outcome = status === 'completed' && presentation.activityLabel !== label ? presentation.activityLabel : '';
+    return `
+      <section class="agentic-review-summary" data-agentic-review-summary aria-label="선택한 대화의 실행 상태">
+        <div><span>실행 상태</span><strong class="pill ${escAttr(presentation.tone)}" data-agentic-review-status>${esc(label)}</strong></div>
+        ${task ? `<p><span>현재 작업</span><strong data-agentic-review-task title="${escAttr(task)}">${esc(task)}</strong></p>` : ''}
+        ${reason ? `<p><span>대기 이유</span><strong data-agentic-review-reason title="${escAttr(reason)}">${esc(reason)}</strong></p>` : ''}
+        ${outcome ? `<p><span>결과</span><strong>${esc(outcome)}</strong></p>` : ''}
+      </section>`;
   }
 
   function agenticApprovalPresentation(row) {
@@ -117,7 +161,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function renderAgenticRunHeader(context: any = {}) {
     const run = context.run && typeof context.run === 'object' ? context.run : null;
     const presentation = agenticRunPresentation(run);
-    const title = String(context.runTitle || run?.prompt || run?.task || '새 Agentic 작업').trim();
+    const title = String(context.runTitle || run?.prompt || run?.task || '새 대화').trim();
     const project = String(context.workspaceName || '').trim();
     const branch = String(context.branch || '').trim();
     const statusLabel = `<span class="pill ${escAttr(presentation.tone)}" data-agentic-run-status-label data-agentic-run-status="${escAttr(presentation.status)}">${esc(presentation.statusLabel)}</span>`;
@@ -130,8 +174,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
             ${context.workspaceKind ? `<span class="agentic-workspace-kind">${context.workspaceKind === 'ssh' ? 'SSH' : '로컬'}</span>` : ''}
           </div>` : ''}
           <div class="agentic-run-toolbar">
-            <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">작업 기록</button>
-            <button type="button" class="secondary slim-btn" data-agentic-new-task ${context.newTaskDisabled ? 'disabled' : ''}>새 작업</button>
+            <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}">대화 목록</button>
             <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" ${run ? '' : 'hidden'}>작업 검토</button>
           </div>
         </div>
@@ -439,6 +482,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   return {
     agenticTodoProgress,
     agenticRunPresentation,
+    renderAgenticReviewSummary,
     agenticApprovalPresentation,
     renderAgenticRunHeader,
     renderAgenticCenterTabs,

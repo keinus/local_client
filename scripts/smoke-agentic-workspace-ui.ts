@@ -213,7 +213,7 @@ function main() {
   assert(/const\s+pendingRun\s*=\s*\{[\s\S]*?\bmodel:\s*agenticModel/.test(startRunSource), 'pending Agentic run should retain its model');
   assert(/appApi\.startAgenticRun\(\{[\s\S]*?\bmodel:\s*agenticModel/.test(startRunSource), 'Agentic start payload should include its selected model');
   assert(/const\s+targetModel\s*=/.test(decideApprovalSource) && /\bmodel:\s*targetModel/.test(decideApprovalSource), 'approval continuation should preserve the target run model');
-  assert(/targetThreadId\s*\?\s*state\.agenticModel\s*:\s*''/.test(decideApprovalSource), 'approval without a loaded target thread must not borrow the current conversation model');
+  assert(/targetThreadId\s*===\s*state\.agenticThreadId\s*\?\s*state\.agenticModel\s*:\s*''/.test(decideApprovalSource), 'approval can use the composer model only when its owner is the selected conversation');
   assert(/previousModelOptions/.test(modelsSource) && /state\.modelOptions\s*=\s*previousModelOptions/.test(modelsSource), 'Agentic-capable model choices should survive catalog refresh failure');
   assert(/agentic_thread_model_mismatch/.test(startRunSource) && /await\s+refreshAgenticRuns/.test(startRunSource), 'Agentic model mismatch should discard the rejected pending lock and reload the canonical model');
   assert(/agentic-model-control/.test(agenticCss), 'Agentic model selector styling missing');

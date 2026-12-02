@@ -39,6 +39,7 @@ function checkPreloadBridge(handlers) {
   });
   const events = {
     onAgenticRunEvent: 'agentic:run-event',
+    onAgenticDraftAccepted: 'agentic:draft-accepted',
     onAgenticFollowUpState: 'agentic:follow-up-state',
     onAgenticSshConnectionState: 'agentic:ssh-connection-state',
     onAgenticSshAuthPrompt: 'agentic:ssh-auth-prompt',

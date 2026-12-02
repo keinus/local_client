@@ -121,6 +121,8 @@ function createAgenticSmokeHook(dependencies: any = {}) {
           const item = row && typeof row === 'object' ? row : {};
           const itemRunId = agenticRunIdValue(item, `agentic_smoke_run_${index}`);
           const itemThreadId = String(item.threadId || item.thread_id || threadId).trim();
+          const status = item.status || 'running';
+          const live = status === 'running' || (status === 'waiting_approval' && input.running === true && itemRunId === activeRunId);
           const normalized = {
             runId: itemRunId,
             threadId: itemThreadId,
@@ -128,7 +130,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             workspaceId: item.workspaceId || item.workspace_id || state.agenticWorkspaceId,
             model: item.model || '',
             ...(Array.isArray(item.attachments) ? { attachments: item.attachments } : {}),
-            status: item.status || 'running',
+            status,
             taskStatus: item.taskStatus,
             completionEvidence: item.completionEvidence,
             stats: item.stats,
@@ -147,7 +149,7 @@ function createAgenticSmokeHook(dependencies: any = {}) {
             errorLog: Array.isArray(item.errorLog || item.error_log) ? [...(item.errorLog || item.error_log)] : [],
             agenticEvents: Array.isArray(item.agenticEvents || item.events) ? [...(item.agenticEvents || item.events)] : [],
             startedAt: item.startedAt || item.createdAt || new Date().toISOString(),
-            completedAt: item.completedAt || item.updatedAt || item.startedAt || item.createdAt || new Date().toISOString()
+            completedAt: item.completedAt || item.completed_at || (live ? '' : item.updatedAt || item.startedAt || item.createdAt || new Date().toISOString())
           };
           return mergeAgenticRunPreservingLocal(normalized, localRunById.get(itemRunId));
         });

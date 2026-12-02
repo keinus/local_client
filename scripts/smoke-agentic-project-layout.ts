@@ -107,11 +107,15 @@ async function main() {
     assert(samples.sameBox && samples.sameHost && Math.max(...samples.positions) - Math.min(...samples.positions) <= 1, 'Short streaming output moved: ' + JSON.stringify(samples));
     checks.push('Short streaming output stays within 1px through 16 deltas and four shell refreshes');
     await seed();
-    await click(c, '[data-agentic-new-task]');
+    if (await c.evaluate("document.getElementById('agenticTaskInbox').inert")) await click(c, '#agenticTaskInboxToggle');
+    await click(c, '#newAgenticConversationBtn');
     await waitFor(c, 'document.querySelector("[data-agentic-ready-state]")');
-    assert(await c.evaluate(`document.querySelector('[data-agentic-project-name]').textContent==='local_client' && document.getElementById('agenticTaskPrompt').value===''`), 'New task must retain the selected project and clear the submitted task draft');
+    assert(await c.evaluate(`document.querySelector('[data-agentic-project-name]').textContent==='local_client'
+      && document.getElementById('agenticTaskPrompt').value===''
+      && document.querySelector('[data-agentic-draft-thread-id][aria-current="true"]').textContent.includes('새 대화')`),
+    'A new conversation must immediately appear as the selected row with an empty composer in the same project');
     await h.capture('new-task');
-    checks.push('Header new-task action retains the project and exposes the ready state');
+    checks.push('Sidebar new conversation action creates a selected row and retains the project');
     const errors = await c.evaluate('window.__usabilityErrors');
     assert(errors.length === 0, 'Renderer errors: ' + JSON.stringify(errors));
     console.log(JSON.stringify({ ok: true, checks, output: h.outputDir }));

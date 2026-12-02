@@ -77,6 +77,10 @@ const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
   {
     sourcePath: 'renderer/features/agentic/run-controller.ts',
     targetPath: 'src/agentic/runStatus.ts'
+  },
+  {
+    sourcePath: 'renderer/features/agentic/workspace.ts',
+    targetPath: 'src/agentic/runStatus.ts'
   }
 ];
 

@@ -1,6 +1,7 @@
 const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 const { mergeRunStatus } = require('../../../src/agentic/runStatus');
+const { agenticEventIpcSequence } = require('../../shared/agentic-events');
 const { pendingAgenticUserInput } = require('./user-input');
 
 type TranscriptEvent = {
@@ -337,11 +338,56 @@ function createAgenticTranscript(dependencies: any = {}) {
     };
   }
 
-  function mergeAgenticRunPreservingLocal(refreshed, local) {
+  function allRequestedApprovalsResolved(events) {
+    const pending = new Set();
+    let resolved = false;
+    for (const event of events) {
+      const id = event.output?.approvalId || event.output?.approval_id;
+      if (!id) continue;
+      if (agenticEventRequiresApproval(event)) pending.add(id);
+      else if (event.type === 'approval_resolved' && pending.delete(id)) resolved = true;
+    }
+    return resolved && !pending.size;
+  }
+
+  function sparseSnapshotSuffix(remote, local, remoteEvents, localEvents, observedEvents) {
+    const start = Number(local.receivedFromSequence || 0);
+    const through = Number(remote.lastSequence || remote.last_sequence || 0);
+    if (!start || !through) return null;
+    const observed = observedEvents || (start > through ? localEvents : null);
+    if (!observed) return null;
+    const suffix = observed.filter(event => agenticEventIpcSequence(event) > through);
+    const available = new Set([...remoteEvents, ...suffix].map(agenticEventIpcSequence));
+    // A partial archive may lack events already seen here. Keep the local history in that case.
+    return [...localEvents, ...observed].every(event => {
+      const sequence = agenticEventIpcSequence(event);
+      return sequence > 0 && available.has(sequence);
+    }) ? suffix : null;
+  }
+
+  function replaySnapshotText(events, output = undefined, thinking = undefined) {
+    for (const event of events) {
+      if (event?.type === 'model_attempt_superseded') {
+        const end = event.output || {};
+        if (output !== undefined && Number.isFinite(end.liveOutputChars)) output = output.slice(0, Math.max(0, end.liveOutputChars));
+        if (thinking !== undefined && Number.isFinite(end.liveThinkingChars)) thinking = thinking.slice(0, Math.max(0, end.liveThinkingChars));
+      } else if (['text_delta', 'step_text_delta', 'section_delta'].includes(event?.type)) {
+        output = (output ?? '') + String(event.text || event.delta || '');
+      } else if (event?.reasoning || event?.type === 'reasoning_delta') {
+        thinking = (thinking ?? '') + String(event.reasoning || event.reasoning_delta || event.reasoning_content || event.delta || '');
+      }
+    }
+    return { output, thinking };
+  }
+
+  function mergeAgenticRunPreservingLocal(refreshed, local, observedEvents = null) {
     if (!local || typeof local !== 'object') return refreshed;
     const remote = refreshed && typeof refreshed === 'object' ? refreshed : {};
     const localEvents = agenticRunEventList(local);
     const remoteEvents = agenticRunEventList(remote);
+    const suffix = sparseSnapshotSuffix(remote, local, remoteEvents, localEvents, observedEvents);
+    const mergedEvents = suffix ? mergeAgenticEventListsPreservingLocal([], [...remoteEvents, ...suffix])
+      : mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents);
     const liveOutput = String(local.liveOutput || local.live_output || '').trim();
     const liveThinking = String(local.liveThinking || local.live_thinking || local.thinking || local.reasoning || '').trim();
     const remoteLiveOutput = String(remote.liveOutput || remote.live_output || '').trim();
@@ -356,7 +402,9 @@ function createAgenticTranscript(dependencies: any = {}) {
     const localStatus = String(local.status || '').trim().toLowerCase();
     const remoteStatus = String(remote.status || '').trim().toLowerCase();
     const terminalStatuses = new Set(['completed', 'failed', 'cancelled', 'canceled', 'rejected', 'waiting_approval']);
-    if (terminalStatuses.has(localStatus) && !terminalStatuses.has(remoteStatus)) {
+    const resumed = localStatus === 'waiting_approval' && remoteStatus === 'running' && !(local.completedAt || local.completed_at) &&
+      remoteEvents.some(event => event?.type === 'approval_resolved') && allRequestedApprovalsResolved(mergedEvents);
+    if (terminalStatuses.has(localStatus) && !terminalStatuses.has(remoteStatus) && !resumed) {
       Object.assign(merged, mergeRunStatus({}, local));
       merged.completedAt = local.completedAt || local.completed_at || merged.completedAt;
     }
@@ -368,7 +416,6 @@ function createAgenticTranscript(dependencies: any = {}) {
       merged.workspaceId = local.workspaceId || local.workspace_id;
       merged.workspace_id = local.workspace_id || local.workspaceId;
     }
-    const mergedEvents = mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents);
     if (mergedEvents.length) {
       merged.agenticEvents = mergedEvents;
       delete merged.events;
@@ -389,6 +436,14 @@ function createAgenticTranscript(dependencies: any = {}) {
         local.liveThinking || local.live_thinking || local.thinking || local.reasoning || ''
       );
       merged.live_thinking = merged.liveThinking;
+    }
+    if (suffix) {
+      const output = remote.liveOutput ?? remote.live_output;
+      const thinking = remote.liveThinking ?? remote.live_thinking ?? remote.thinking ?? remote.reasoning;
+      const archived = output == null || thinking == null ? replaySnapshotText(remoteEvents) : null;
+      const replayed = replaySnapshotText(suffix, output ?? archived?.output, thinking ?? archived?.thinking);
+      if (replayed.output !== undefined) merged.liveOutput = merged.live_output = replayed.output;
+      if (replayed.thinking !== undefined) merged.liveThinking = merged.live_thinking = replayed.thinking;
     }
     if (remoteFinalText || localFinalText) {
       merged.finalText = preferredAgenticFinalText(remote.finalText || remote.final_text || remote.answer || remote.result || '', local.finalText || local.final_text || '');

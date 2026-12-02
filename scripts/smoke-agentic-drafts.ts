@@ -15,7 +15,7 @@ function openEditor(api: any = null) {
     state, composerState: composer, getAppApi: () => api, render() {}, resetOutputScrollState() {},
     transcript: { agenticRunIdValue: (run) => run?.runId || '', agenticRunThreadId: (run) => run?.threadId || '',
       agenticRunWorkspaceId: (run) => run?.workspaceId || '', mergeAgenticRunPreservingLocal: (run) => run },
-    modelService: { defaultAgenticModelId: () => 'model', agenticCapableModelRecords: () => [{ id: 'model' }] },
+    modelService: { defaultAgenticModelId: () => 'model', agenticCapableModelRecords: () => [{ id: 'model' }, { id: 'second-model' }] },
     refreshApprovals: async () => {}, refreshGit: async () => {}, agenticEventIpcSequence: () => 0,
     storage: { loadStoredAgenticWorkspaceId: () => 'project-a', saveStoredAgenticWorkspaceId() {}, saveStoredAgenticThreadId() {} }
   });
@@ -80,8 +80,39 @@ async function checkStorageFailuresAndRaces() {
   assert.equal(state.agenticTaskDraft, '최신 입력', 'late read replaced a different project');
 }
 
+async function checkReloadDuringSubmission() {
+  const workspaceId = 'reload';
+  const threadId = 'a';
+  const token = 'writer/0000000000000001';
+  const stored = { activeThreadId: threadId, drafts: [
+    { threadId, token, text: '이미 보낸 질문', attachments: [] },
+    { threadId: 'b', token: 'sibling', text: '다른 대화의 초안', attachments: [] }
+  ] };
+  const accepted = { workspaceId, threadId, draftToken: 'writer/0000000000000002', savedDraftToken: '' };
+  const api = { readAgenticDrafts: async () => stored, saveAgenticDraft: async () => {} };
+  const editor = openEditor(api);
+  await editor.workspace.applyAgenticWorkspaceSelection({ id: workspaceId });
+  editor.composer.activate('b');
+  editor.composer.acceptStoredDraft(accepted);
+  assert.equal(editor.state.agenticTaskDraft, '다른 대화의 초안');
+  editor.composer.activate(threadId);
+  assert.equal(editor.state.agenticTaskDraft, '', 'acceptance after a reload must clear the matching restored revision');
+  editor.composer.setText('새로 쓴 질문');
+  editor.composer.acceptStoredDraft(accepted);
+  assert.equal(editor.state.agenticTaskDraft, '새로 쓴 질문', 'late acceptance must keep a newer local edit');
+  let finishRead;
+  const loading = openEditor({ ...api, readAgenticDrafts: () => new Promise(resolve => { finishRead = resolve; }) });
+  const pending = loading.workspace.applyAgenticWorkspaceSelection({ id: workspaceId });
+  loading.composer.acceptStoredDraft(accepted);
+  finishRead(stored);
+  await pending;
+  assert.equal(loading.state.agenticTaskDraft, '', 'an overlapping store read must not restore an already submitted revision');
+}
+
 async function checkPortableDrafts() {
-  const { createAgenticDraftStore } = require('../src/agentic/draftStore');
+  const { createAgenticDraftStore, createWorkspaceAgenticDraftStore } = require('../src/agentic/draftStore');
+  const { openAgenticWorkspaceHistory } = require('../src/agentic/workspaceHistory');
+  const { openAgenticSessionDb } = require('../src/agentic/sessionDb');
   const { buildUserMessageContent } = loadRendererModule(root, 'renderer/shared/attachments.ts');
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-draft-smoke-'));
   let store = createAgenticDraftStore(dataRoot);
@@ -93,11 +124,46 @@ async function checkPortableDrafts() {
     saveAgenticDraft: async (input) => store.save(input)
   };
   try {
+    // A pre-model portable database can still migrate directly to workspace history.
+    const legacy = openAgenticSessionDb(dataRoot);
+    legacy.exec(`CREATE TABLE agentic_drafts (workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL, token TEXT NOT NULL,
+      prompt TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, thread_id));
+      CREATE TABLE agentic_draft_selection (workspace_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL);
+      CREATE TABLE agentic_draft_attachments (workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, thread_id), FOREIGN KEY (workspace_id, thread_id) REFERENCES agentic_drafts ON DELETE CASCADE);
+      INSERT INTO agentic_drafts VALUES ('legacy', 'old-thread', 'old-token', '이전 초안', 1);
+      INSERT INTO agentic_draft_selection VALUES ('legacy', 'old-thread');`);
+    legacy.close();
+    const repo = path.join(dataRoot, 'workspace');
+    fs.mkdirSync(repo);
+    const openHistory = id => openAgenticWorkspaceHistory({ id, root: repo });
+    const files = createWorkspaceAgenticDraftStore(dataRoot, openHistory);
+    const migrated = await files.read('legacy');
+    assert.equal(migrated.drafts[0].text, '이전 초안');
+    await files.save({ workspaceId: 'legacy', threadId: 'old-thread', token: 'model-update', model: 'second-model', text: '이전 초안' });
+    const reopened = createWorkspaceAgenticDraftStore(dataRoot, openHistory);
+    assert.equal((await reopened.read('legacy')).drafts[0].model, 'second-model', 'workspace draft model must survive a restart');
+    const fileApi = {
+      readAgenticDrafts: ({ workspaceId }) => reopened.read(workspaceId),
+      saveAgenticDraft: input => reopened.save(input)
+    };
+    const fileEditor = openEditor(fileApi);
+    await fileEditor.workspace.applyAgenticWorkspaceSelection({ id: 'legacy' });
+    fileEditor.composer.activate('model-only');
+    fileEditor.composer.setModel('second-model');
+    await reopened.drain();
+    const restored = openEditor(fileApi);
+    await restored.workspace.applyAgenticWorkspaceSelection({ id: 'legacy' });
+    assert.equal(restored.state.agenticThreadId, 'model-only');
+    assert.equal(restored.state.agenticTaskDraft, '');
+    assert.equal(restored.state.agenticModel, 'second-model', 'an unsent model choice must restore even before typing a prompt');
     assert.deepEqual(store.read('project-a'), { activeThreadId: '', drafts: [] }, 'a fresh portable data directory starts empty');
     let editor = openEditor(api);
     await editor.workspace.restoreAgenticWorkspaceSelection();
     editor.workspace.startNewAgenticConversation();
     const taskId = editor.state.agenticThreadId;
+    editor.composer.setModel('second-model');
+    assert.equal(editor.composer.listDrafts().find(row => row.threadId === taskId)?.model, 'second-model', 'an explicit model choice belongs to its unsent conversation');
     const longText = '줄바꿈을 보존합니다.\n'.repeat(14000);
     editor.composer.setText(longText);
     const op = editor.composer.beginAttachment();
@@ -107,12 +173,14 @@ async function checkPortableDrafts() {
     editor.composer.addAttachment(op, { clientId: 'img', kind: 'image', id: 'deadbeef', name: 'picture.png', mime: 'image/png', path: 'attachments/chat/picture.png', dataUrl: image, thumbnailDataUrl: image });
     await editor.workspace.applyAgenticWorkspaceSelection({ id: 'project-b' });
     editor.composer.activate(taskId);
+    assert.notEqual(editor.state.agenticModel, 'second-model', 'model leaked to a different project with the same thread ID');
     editor.composer.setText('같은 대화 ID의 다른 프로젝트');
     store.close();
     store = createAgenticDraftStore(dataRoot);
     editor = openEditor(api);
     await editor.workspace.restoreAgenticWorkspaceSelection();
     assert.equal(editor.state.agenticThreadId, taskId, 'startup selected unrelated history over the active unsent task');
+    assert.equal(editor.state.agenticModel, 'second-model', 'startup lost the model for a restored unsent draft');
     assert.equal(editor.state.agenticTaskDraft.length, longText.length, 'the full prompt must survive a process restart');
     assert.equal(editor.state.agenticTaskDraft === longText, true);
     const followUp = editor.composer.snapshot();
@@ -129,8 +197,10 @@ async function checkPortableDrafts() {
     const saved = editor.composer.snapshot();
 
     editor.composer.clearSubmitted(saved);
+    assert(!editor.composer.listDrafts().some(row => row.threadId === taskId), 'a sent model-only shell lingered in draft history');
     assert.equal(store.read('project-a').drafts.length, 1, 'optimistic dispatch must keep the draft until the main process accepts');
     assert.equal(editor.composer.restoreSubmitted(saved), true, 'pre-accept failure restores the original prompt and both attachments');
+    assert.equal(editor.composer.listDrafts().find(row => row.threadId === taskId)?.model, 'second-model', 'a failed submission lost the chosen draft model');
     const next = editor.composer.snapshot();
     editor.composer.clearSubmitted(next);
     editor.composer.setText('수락을 기다리는 동안 새로 입력한 글');
@@ -188,6 +258,7 @@ async function checkPortableDrafts() {
 }
 
 async function main() {
+  await checkReloadDuringSubmission();
   await checkWorkspaceReopen();
   await checkStorageFailuresAndRaces();
   await checkPortableDrafts();
@@ -195,12 +266,19 @@ async function main() {
   const composer = createAgenticComposerState({ state });
   composer.setText('작업 A 초안');
   const operation = composer.beginAttachment();
+  const pending = { key: operation.key, action: 'steer' };
+  composer.changeAttachmentPending(operation.key, 1);
+  composer.setFollowUpSubmission(operation.key, pending);
   composer.activate('task-b');
   assert.equal(state.agenticTaskDraft, '');
+  assert.equal(state.agenticAttachmentPendingCount, 0);
+  assert.equal(state.agenticFollowUpSubmission, null);
   composer.setText('작업 B 초안');
   assert.equal(composer.addAttachment(operation, { clientId: 'one', kind: 'text', name: 'a.txt', text: 'A' }), true);
   assert.equal(state.agenticAttachments.length, 0, 'late attachment crossed task boundary');
   composer.activate('task-a');
+  assert.equal(state.agenticAttachmentPendingCount, 1);
+  assert.equal(state.agenticFollowUpSubmission, pending);
   assert.equal(state.agenticTaskDraft, '작업 A 초안');
   assert.equal(state.agenticAttachments.length, 1);
   const original = composer.snapshot();
@@ -208,6 +286,15 @@ async function main() {
   assert.equal(composer.clearSubmitted(original), false, 'old send cleared newer draft');
   const submitted = composer.snapshot();
   composer.activate('task-b');
+  const b = composer.keyFor();
+  composer.changeAttachmentPending(b, 1);
+  composer.setFollowUpSubmission(b, { key: b, action: 'queue' });
+  composer.changeAttachmentPending(operation.key, -1);
+  composer.setFollowUpSubmission(operation.key, null);
+  assert.equal(state.agenticAttachmentPendingCount, 1, 'completion of A attachment must not release B attachment');
+  assert.equal(state.agenticFollowUpSubmission.key, b, 'completion of A follow-up must not release B submission');
+  composer.changeAttachmentPending(b, -1);
+  composer.setFollowUpSubmission(b, null);
   assert.equal(composer.clearSubmitted(submitted), true);
   assert.equal(state.agenticTaskDraft, '작업 B 초안');
   assert.equal(composer.addAttachment(operation, { clientId: 'late', name: 'late.txt', kind: 'text' }), false, 'cleared draft accepted stale attachment');
@@ -239,15 +326,22 @@ async function main() {
   assert.equal(state.agenticTaskDraft, '');
   workspace.selectRun('run-b');
   assert.equal(state.agenticTaskDraft, '작업 B 초안');
+  state.agenticRuns[1].status = 'running';
   state.agenticRunning = true;
   workspace.selectRun('run-a');
   assert.equal(state.agenticSelectedRunId, 'run-a');
-  assert.equal(state.agenticRunId, 'run-b');
-  assert.equal(state.agenticThreadId, 'task-b', 'preview moved the running task target');
+  assert.equal(state.agenticRunId, 'run-a');
+  assert.equal(state.agenticThreadId, 'task-a', 'opening another task must move the active composer');
+  assert.equal(state.agenticTaskDraft, '');
+  assert.equal(state.agenticRunning, false, 'a background run must leave the focused conversation writable');
+  workspace.selectRun('run-b');
+  assert.equal(state.agenticRunning, true);
   assert.equal(state.agenticTaskDraft, '작업 B 초안');
-  state.agenticRunning = false;
   workspace.startNewAgenticConversation();
   const newId = state.agenticThreadId;
+  assert.notEqual(newId, 'task-b', 'a new conversation must open while B is running');
+  workspace.startNewAgenticConversation();
+  assert.equal(state.agenticThreadId, newId, 'repeated creation must reuse an untouched empty conversation');
   assert.equal(state.agenticTaskDraft, '');
   assert(composer.listDrafts().some((row) => row.threadId === 'task-b'));
   composer.setText('아직 실행하지 않은 작업');
@@ -255,7 +349,8 @@ async function main() {
   assert(workspace.selectDraft(newId));
   assert.equal(state.agenticTaskDraft, '아직 실행하지 않은 작업');
   assert.equal(state.agenticRunId, '');
-  console.log(JSON.stringify({ ok: true, checks: ['task/workspace isolation', 'late attachment ownership', 'submission revision', 'history execution target', 'running preview',
-    'draft-only history', 'SQLite restart with long text and both attachment types', 'project and archived task reopening', 'failed storage and out-of-order replies', 'accepted draft cleanup'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['task/workspace isolation', 'late attachment ownership', 'submission revision', 'history execution target', 'background execution while switching',
+    'draft-only history', 'blank conversation reuse', 'model choice across workspace and SQLite restarts', 'legacy draft migration', 'long text and both attachment types',
+    'project and archived task reopening', 'failed storage and out-of-order replies', 'accepted draft cleanup across a renderer reload'] }));
 }
 main().catch((error) => { console.error('SMOKE FAIL: ' + error.stack); process.exitCode = 1; });

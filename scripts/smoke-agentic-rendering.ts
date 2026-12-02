@@ -2602,7 +2602,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
   const opened = snapshot.openHistory;
-  const expectedWidth = historyDocked ? Math.min(230, Math.max(180, width * .12)) : Math.min(280, geometry.shell.width * .88);
+  const expectedWidth = historyDocked ? Math.min(280, Math.max(180, width * .16)) : Math.min(280, geometry.shell.width * .88);
   assert(Math.abs(opened.history.width - expectedWidth) <= 1,
     `history width mismatch at ${width}px: ${opened.history.width}, expected ${expectedWidth}`);
   assert(Math.abs(opened.history.left - geometry.shell.left) <= 1

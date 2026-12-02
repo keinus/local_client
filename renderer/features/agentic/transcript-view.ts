@@ -67,6 +67,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   let agenticOutputMutationObserver: MutationObserver | null = null;
   let agenticScrollMutationGuardToken = 0;
   let agenticScrollMutationGuardActive = false;
+  const threadScrollTops = new Map<string, number>();
+  let renderedThreadScrollKey = '';
+  let pendingThreadScrollTop: number | undefined;
 
   let agenticLazyCodeByKey = new Map();
   const renderedMarkdownContent = new WeakMap();
@@ -1206,6 +1209,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticMessages() {
     const box = document.getElementById('agenticMessages');
     if (!box) return;
+    renderedThreadScrollKey = threadScrollKey();
     if (agenticLivePostMutationFrame) {
       window.cancelAnimationFrame(agenticLivePostMutationFrame);
       agenticLivePostMutationFrame = 0;
@@ -1285,6 +1289,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function markAgenticUserScrollIntent(durationMs = 1200) {
+    pendingThreadScrollTop = undefined;
     agenticScrollMutationGuardToken += 1;
     agenticScrollMutationGuardActive = false;
     // Input arrives before the scroll event. Release pending output restores
@@ -1316,7 +1321,9 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function syncAgenticOutputScrollAfterRender(el, pinned) {
-    if (!el) return;
+    if (!el || el.clientHeight === 0) return;
+    if (pinned) pendingThreadScrollTop = undefined;
+    if (pendingThreadScrollTop !== undefined) return;
     state.agenticPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
     state.agenticScrollTop = Number(el.scrollTop || 0);
     syncAgenticJumpToLatestButton();
@@ -1365,9 +1372,34 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     button.classList.toggle('hidden', pinned);
   }
 
-  function resetAgenticOutputScrollState() {
-    state.agenticPinnedToBottom = true;
-    state.agenticScrollTop = 0;
+  function threadScrollKey() {
+    return state.agenticWorkspaceId && state.agenticThreadId
+      ? JSON.stringify([state.agenticWorkspaceId, state.agenticThreadId]) : '';
+  }
+
+  function captureThreadScroll() {
+    const key = threadScrollKey();
+    if (!key) return;
+    if (state.agenticPinnedToBottom) {
+      threadScrollTops.delete(key);
+      return;
+    }
+    const box = document.getElementById('agenticMessages');
+    // The outgoing box can still be empty between a thread switch and its restore frame.
+    const useBox = box?.clientHeight > 0 && !agenticScrollMutationGuardActive && (!renderedThreadScrollKey || renderedThreadScrollKey === key);
+    threadScrollTops.set(key, pendingThreadScrollTop ?? Number((useBox ? box.scrollTop : state.agenticScrollTop) || 0));
+  }
+
+  function restoreThreadScroll() {
+    resetAgenticOutputScrollState(threadScrollTops.get(threadScrollKey()));
+  }
+
+  function resetAgenticOutputScrollState(scrollTop?: number) {
+    pendingThreadScrollTop = scrollTop;
+    agenticScrollMutationGuardToken += 1;
+    agenticScrollMutationGuardActive = false;
+    state.agenticPinnedToBottom = scrollTop === undefined;
+    state.agenticScrollTop = scrollTop ?? 0;
     state.agenticScrollRestoreToken += 1;
     state.agenticUserScrollToken += 1;
     state.agenticUserScrollIntentUntil = 0;
@@ -1379,10 +1411,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function rememberAgenticOutputScroll(scrollEl) {
-    if (!scrollEl) return;
+    if (!scrollEl || scrollEl.isConnected === false || scrollEl.clientHeight === 0) return;
     const programmatic = isAgenticProgrammaticScroll(scrollEl);
     const explicitUserScroll = !programmatic && hasAgenticUserScrollIntent();
-    if (agenticScrollMutationGuardActive && !explicitUserScroll) return;
+    if ((agenticScrollMutationGuardActive || pendingThreadScrollTop !== undefined) && !explicitUserScroll) return;
     if (explicitUserScroll) {
       state.agenticScrollRestoreToken += 1;
       state.agenticUserScrollToken += 1;
@@ -1396,10 +1428,20 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     syncAgenticJumpToLatestButton();
   }
 
+  function restoreReaderScroll(el, top) {
+    if (el.clientHeight === 0) return;
+    const targetTop = Math.max(0, Math.min(top, scrollMaxTop(el)));
+    markAgenticProgrammaticScroll(el, targetTop);
+    restoreScrollablePosition(el, targetTop);
+    // Markdown can grow after the shell has mounted. Keep the saved position until it fits.
+    if (targetTop === pendingThreadScrollTop) pendingThreadScrollTop = undefined;
+    syncAgenticOutputScrollAfterRender(el, false);
+  }
+
   function restoreAgenticOutputAfterMutation(scrollEl, options = {}) {
     if (!scrollEl) return;
     const shouldStickToBottom = Boolean(options.shouldStickToBottom);
-    const previousScrollTop = Number(options.previousScrollTop || 0);
+    const previousScrollTop = pendingThreadScrollTop ?? Number(options.previousScrollTop || 0);
     const scheduledUserScrollToken = state.agenticUserScrollToken;
     const frameCount = Math.max(1, Math.min(12, Number(options.frameCount || 2)));
     const scrollMutationGuardToken = Number(options.scrollMutationGuardToken || beginAgenticScrollMutationGuard());
@@ -1408,6 +1450,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     state.agenticScrollRestoreToken = restoreToken;
     if (shouldStickToBottom && state.agenticUserScrollToken === scheduledUserScrollToken) {
       pinAgenticOutputToBottom(scrollEl);
+    } else if (pendingThreadScrollTop !== undefined) {
+      restoreReaderScroll(scrollEl, pendingThreadScrollTop);
     }
     afterConversationRender(() => {
       restorePass += 1;
@@ -1427,9 +1471,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       if (shouldStickToBottom) {
         pinAgenticOutputToBottom(target);
       } else {
-        markAgenticProgrammaticScroll(target, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(target))));
-        restoreScrollablePosition(target, previousScrollTop);
-        syncAgenticOutputScrollAfterRender(target, false);
+        restoreReaderScroll(target, previousScrollTop);
       }
       if (restorePass >= frameCount) endAgenticScrollMutationGuard(scrollMutationGuardToken);
     }, frameCount);
@@ -1497,7 +1539,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     jumpButton?.addEventListener('click', () => scrollAgenticOutputToBottom(scrollEl));
     if (typeof MutationObserver !== 'undefined') {
       agenticOutputMutationObserver = new MutationObserver(() => {
-        if (!state.agenticPinnedToBottom) return;
+        if (!state.agenticPinnedToBottom && pendingThreadScrollTop === undefined) return;
         scheduleAgenticLivePostMutation();
       });
       agenticOutputMutationObserver.observe(scrollEl, {
@@ -1622,6 +1664,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       if (!target) return;
       if (state.agenticPinnedToBottom) {
         pinAgenticOutputToBottom(target);
+      } else if (pendingThreadScrollTop !== undefined) {
+        restoreReaderScroll(target, pendingThreadScrollTop);
       }
       syncAgenticJumpToLatestButton();
       const find = conversationFindState('agentic');
@@ -1736,10 +1780,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       pinAgenticOutputToBottom(box);
       return;
     }
-    const targetTop = Math.max(0, Math.min(previousScrollTop, scrollMaxTop(box)));
-    markAgenticProgrammaticScroll(box, targetTop);
-    restoreScrollablePosition(box, targetTop);
-    syncAgenticOutputScrollAfterRender(box, false);
+    restoreReaderScroll(box, pendingThreadScrollTop ?? previousScrollTop);
   }
 
   function snapshotRenderCounters() {
@@ -1765,6 +1806,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     patchStructuredEventGroup: patchAgenticStructuredEventGroup,
     discardLiveAttempt: discardAgenticLiveAttempt,
     resetOutputScrollState: resetAgenticOutputScrollState,
+    captureThreadScroll,
+    restoreThreadScroll,
     jumpToResult,
     outputScrollElement: agenticOutputScrollElement,
     revealFindMatches: revealAgenticLazyFindMatches,

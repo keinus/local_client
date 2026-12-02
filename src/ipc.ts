@@ -1326,12 +1326,15 @@ function registerIpc({
       if (!runs.some(run => run.runId === active.runId)) runs.unshift(active);
     }
     const hasMore = !historyIndex && (page.hasMore || runs.length > limit);
+    const additionalActiveRuns = !historyIndex && runs.length > limit
+      ? runs.slice(limit).filter(run => activeById.has(run.runId)) : [];
     if (!historyIndex) runs = runs.slice(0, limit);
     runs = runs.map(run => {
       if (run.status !== 'running' || activeById.has(run.runId)) return run;
       return historyIndex ? { ...run, status: 'failed' } : interruptedWorkspaceRun(run, run.updatedAt || run.completedAt);
     });
-    return { ok: true, hasMore, runs, ...(!historyIndex ? { followUps: desktopAgenticFollowUps.snapshot(workspaceId) } : {}) };
+    return { ok: true, hasMore, runs, ...(additionalActiveRuns.length ? { additionalActiveRuns } : {}),
+      ...(!historyIndex ? { followUps: desktopAgenticFollowUps.snapshot(workspaceId) } : {}) };
   });
 
   ipcMain.handle('agentic:get-execution-log', async (_event, payload) => {
@@ -1376,9 +1379,12 @@ function registerIpc({
   });
 
   async function clearAcceptedAgenticDraft(p, { workspaceId, threadId }, acceptance) {
-    if (!p.draftToken) return;
+    const draftToken = asString(p, 'draftToken', '', 160);
+    if (!draftToken) return;
+    const savedDraftToken = asString(p, 'savedDraftToken', '', 160);
     try {
-      await agenticDrafts.accept(workspaceId, threadId, asString(p, 'draftToken', '', 160), asString(p, 'savedDraftToken', '', 160));
+      await agenticDrafts.accept(workspaceId, threadId, draftToken, savedDraftToken);
+      publishDesktopAgenticEvent('agentic:draft-accepted', { workspaceId, threadId, draftToken, savedDraftToken });
     } catch {
       acceptance.draftClearFailed = true;
     }

@@ -116,19 +116,26 @@ async function main() {
     assert((await snapshot()).text === '실행 전 보관할 새 작업 초안', 'Draft-only history did not restore input');
     checks.push('History target switches with its own draft; new tasks retain draft-only history');
 
-    await seed({...fixture,running:true,runs:fixture.runs.map((r)=>r.runId===fixture.activeRunId?{...r,status:'running',finalText:''}:r)});
+    const liveA = { ...fixture.runs[0], runId: 'audit-live-a', status: 'running', startedAt: new Date().toISOString(),
+      completedAt: '', finalText: '', agenticEvents: [] };
+    await seed({ ...fixture, activeRunId: liveA.runId, selectedRunId: liveA.runId, runs: [liveA, ...fixture.runs] });
     await openHistory();
     await click(c,'[data-agentic-run-id="audit-run-b"]');
-    const preview = await snapshot();
-    assert(preview.threadId === 'audit-thread-a' && preview.activeRunId === 'audit-run-a' && preview.selectedRunId === 'audit-run-b', 'Running preview changed execution target');
-    assert(await c.evaluate(`(() => {
+    const selected = await snapshot();
+    assert(selected.threadId === 'audit-thread-b' && selected.activeRunId === 'audit-run-b' && selected.selectedRunId === 'audit-run-b',
+      'A conversation selected during another run must own the composer and its actions');
+    const conversationActions = await c.evaluate(`(() => {
       const action = document.getElementById('startAgenticRunBtn');
-      return !!document.querySelector('[data-agentic-return-active]') && action?.textContent.trim() === '중지' && !action.disabled;
-    })()`), 'A historical preview must keep Stop available for the active run');
-    assert(await c.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), 'Running history preview must lock continue');
-    await h.capture('running-history-reference');
-    await click(c,'[data-agentic-return-active]');
-    checks.push('History reference during execution preserves active target and labels the composer');
+      return { label: action?.textContent.trim(), canContinue: !document.querySelector('[data-agentic-continue-run]').disabled,
+        backgroundStatus: document.querySelector('[data-agentic-run-id="audit-live-a"]').dataset.agenticHistoryStatus };
+    })()`);
+    assert(conversationActions.label === '실행' && conversationActions.canContinue && conversationActions.backgroundStatus === 'running',
+      'The selected conversation must be able to continue while the original run stays active: ' + JSON.stringify(conversationActions));
+    await h.capture('background-conversation');
+    await openHistory();
+    await click(c,'[data-agentic-run-id="audit-live-a"]');
+    assert(await c.evaluate("document.getElementById('startAgenticRunBtn').textContent.trim()==='중지'"), 'Returning to the running conversation must expose Stop');
+    checks.push('Selection during a background run switches the composer and restores Stop on return');
 
     await seed();
     await input(c,'#agenticTaskPrompt','Undo 검사 ');

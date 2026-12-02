@@ -7,7 +7,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
     runIdValue,
     runTitle,
     runTimeLabel,
-    runPresentation
+    runPresentation,
+    defaultAgenticModelId
   } = dependencies;
 
   function filterAgenticHistoryRuns(runs: any[] = [], query = '') {
@@ -15,31 +16,38 @@ function createAgenticHistoryView(dependencies: any = {}) {
     if (!needle) return runs;
     return runs.filter((run) => {
       const presentation = runPresentation(run, undefined, runs);
-      const haystack = `${runTitle(run)} ${presentation.statusLabel} ${presentation.failedCommandLabel || ''}`.toLocaleLowerCase('ko-KR');
+      const haystack = [runTitle(run), presentation.conversationLabel, presentation.statusLabel, presentation.failedCommandLabel].join(' ').toLocaleLowerCase('ko-KR');
       return haystack.includes(needle);
     });
   }
 
   const runThreadId = run => String(run.threadId || run.thread_id || '').trim();
-  const runTimestamp = run => run.updatedAt || run.updated_at || run.completedAt || run.completed_at
-    || run.startedAt || run.started_at || run.createdAt || run.created_at || '';
-  const runStart = run => run.startedAt || run.started_at || run.createdAt || run.created_at || runTimestamp(run);
+  const runStart = run => run.startedAt || run.started_at || run.createdAt || run.created_at
+    || run.completedAt || run.completed_at || run.updatedAt || run.updated_at || '';
 
   function groupHistoryConversations(runs) {
     const conversations = new Map();
     for (const run of runs) {
       const threadId = runThreadId(run);
       const key = threadId ? `thread:${threadId}` : `run:${runIdValue(run)}`;
+      const started = new Date(runStart(run)).getTime() || 0;
       const conversation = conversations.get(key);
       if (!conversation) {
-        conversations.set(key, { threadId, first: run, latest: run, runs: [run] });
+        conversations.set(key, { threadId, first: run, firstStart: started, latest: run, latestStart: started, runs: [run] });
         continue;
       }
       conversation.runs.push(run);
-      if (runStart(run) <= runStart(conversation.first)) conversation.first = run;
-      if (runTimestamp(run) > runTimestamp(conversation.latest)) conversation.latest = run;
+      if (started < conversation.firstStart || (started === conversation.firstStart && runIdValue(run) < runIdValue(conversation.first))) {
+        conversation.first = run;
+        conversation.firstStart = started;
+      }
+      if (started > conversation.latestStart || (started === conversation.latestStart && runIdValue(run) > runIdValue(conversation.latest))) {
+        conversation.latest = run;
+        conversation.latestStart = started;
+      }
     }
-    return [...conversations.values()].sort((a, b) => String(runTimestamp(b.latest)).localeCompare(String(runTimestamp(a.latest))));
+    return [...conversations.values()].sort((a, b) =>
+      b.latestStart - a.latestStart || runIdValue(b.latest).localeCompare(runIdValue(a.latest)));
   }
 
   function renderAgenticWorkspaceActions(hasWorkspace, anchor = 'canvas') {
@@ -99,21 +107,31 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticHistoryList() {
-    const drafts = composerState?.listDrafts() || [];
+    const drafts = [...(composerState?.listDrafts() || [])];
     const recent = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const index = state.agenticHistoryIndex;
     let allRuns = recent;
     if (index) {
       const byId = new Map(recent.map(run => [runIdValue(run), run]));
       const indexedIds = new Set(index.map(row => runIdValue(row)));
-      allRuns = [...recent.filter(run => !indexedIds.has(runIdValue(run))), ...index.map(row => byId.get(runIdValue(row)) || row)];
+      allRuns = [...recent.filter(run => !indexedIds.has(runIdValue(run))), ...index.map(row => {
+        const live = byId.get(runIdValue(row));
+        return live ? { ...row, ...live, model: live.model || row.model, prompt: live.prompt || live.task || row.prompt } : row;
+      })];
+    }
+    const emptyThreadId = state.agenticEmptyThreadId;
+    if (state.agenticWorkspaceId && emptyThreadId && !drafts.some(draft => draft.threadId === emptyThreadId)
+        && !allRuns.some(run => runThreadId(run) === emptyThreadId)) {
+      drafts.unshift({ threadId: emptyThreadId, text: '', attachments: [] });
     }
     const query = String(state.agenticTaskSearchQuery || '').trim().toLocaleLowerCase('ko-KR');
     const matchingRunIds = query ? new Set(filterAgenticHistoryRuns(allRuns, query).map(run => runIdValue(run))) : null;
     const matches = groupHistoryConversations(allRuns)
       .filter(conversation => !matchingRunIds || conversation.runs.some(run => matchingRunIds.has(runIdValue(run))));
     const matchingThreads = new Set(matches.map(conversation => conversation.threadId));
-    const draftOnly = drafts.filter(draft => !matchingThreads.has(draft.threadId) && (!query || draft.text.toLocaleLowerCase('ko-KR').includes(query)));
+    const draftTitle = draft => draft.text.trim().split('\n')[0].slice(0, 100) || (draft.attachments.length ? '첨부한 새 대화' : '새 대화');
+    const draftOnly = drafts.filter(draft => !matchingThreads.has(draft.threadId) &&
+      (!query || (draft.text || draftTitle(draft)).toLocaleLowerCase('ko-KR').includes(query)));
     const limit = state.agenticHistoryLimit || 100;
     const conversations = matches.slice(0, limit);
     const needsIndex = query || limit > 100;
@@ -122,18 +140,18 @@ function createAgenticHistoryView(dependencies: any = {}) {
     const more = matches.length > limit || (!index && state.agenticHistoryHasMore && !query);
     let footer = '';
     if (pending) {
-      const label = pending === 'detail' ? '선택한 작업을 여는 중…' : '프로젝트 작업 기록을 불러오는 중…';
+      const label = pending === 'detail' ? '선택한 대화를 여는 중…' : '프로젝트 대화를 불러오는 중…';
       footer = `<p class="empty-note" role="status">${label}</p>`;
     } else if (error) {
-      const label = error.kind === 'detail' ? '선택한 작업을 열지 못했습니다.' : '작업 기록을 불러오지 못했습니다.';
+      const label = error.kind === 'detail' ? '선택한 대화를 열지 못했습니다.' : '대화 목록을 불러오지 못했습니다.';
       footer = `<p class="empty-note" role="status">${label}</p><button type="button" class="secondary slim-btn" data-agentic-history-retry>다시 시도</button>`;
     } else if (more) {
-      footer = '<button type="button" class="secondary slim-btn" data-agentic-history-more>작업 더 보기</button>';
+      footer = '<button type="button" class="secondary slim-btn" data-agentic-history-more>대화 더 보기</button>';
     }
     if (!conversations.length && !draftOnly.length && !footer) {
       return query
-        ? '<p class="empty-note agentic-history-empty">일치하는 작업이 없습니다.</p>'
-        : '<p class="empty-note agentic-history-empty">아직 작업 히스토리가 없습니다.</p>';
+        ? '<p class="empty-note agentic-history-empty">일치하는 대화가 없습니다.</p>'
+        : '<p class="empty-note agentic-history-empty">아직 대화가 없습니다.</p>';
     }
     const today = new Date();
     const todayStart = today.setHours(0, 0, 0, 0);
@@ -151,13 +169,15 @@ function createAgenticHistoryView(dependencies: any = {}) {
     );
     for (const draft of draftOnly) {
       const selected = !state.agenticSelectedRunId && draft.threadId === state.agenticThreadId;
-      const title = draft.text.trim().split('\n')[0].slice(0, 100) || '첨부한 새 작업';
+      const title = draftTitle(draft);
+      const model = draft.model || (selected && state.agenticModel) || defaultAgenticModelId?.() || '모델 미선택';
       groups.get('작성 중').push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}" data-agentic-history-status="draft"
-          data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''}${state.agenticRunning ? ' disabled' : ''}>
+          data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''}>
           <span class="agentic-history-dot" aria-hidden="true"></span>
           <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong></span>
-          <span class="agentic-run-item-meta"><span class="pill">초안</span>${draft.attachments.length ? `<span>첨부 ${draft.attachments.length}개</span>` : ''}</span>
+          <span class="agentic-run-item-meta"><span class="agentic-history-model" title="${escAttr(model)}">${esc(model)}</span><span class="pill" data-agentic-history-label>초안</span></span>
+          ${draft.attachments.length ? `<span class="agentic-history-detail">첨부 ${draft.attachments.length}개</span>` : ''}
         </button>`);
     }
     const selectedRunId = String(state.agenticSelectedRunId || '');
@@ -165,25 +185,31 @@ function createAgenticHistoryView(dependencies: any = {}) {
       const runId = runIdValue(run);
       const selected = Boolean(selectedRunId) && runs.some(row => runIdValue(row) === selectedRunId);
       const presentation = runPresentation(run, undefined, allRuns);
-      const timestamp = runTimestamp(run) || undefined;
+      const status = presentation.conversationStatus || presentation.status;
+      const label = presentation.conversationLabel || presentation.statusLabel;
+      const outcome = status === 'completed' ? presentation.activityLabel || presentation.statusLabel
+        : status === 'rejected' ? presentation.statusLabel : '';
+      const detail = outcome && outcome !== label && outcome !== '작업 완료' ? outcome : '';
+      const model = run.model || runs.find(turn => turn.model)?.model || '모델 미상';
+      const timestamp = runStart(run) || undefined;
       const date = new Date(timestamp);
       const day = new Date(date).setHours(0, 0, 0, 0);
       const group = historyGroup(day);
       const title = runTitle(first);
       const shortTime = group === '오늘' || group === '어제'
         ? date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
-        : runTimeLabel(timestamp);
+        : date.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
       groups.get(group).push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}"
-          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(presentation.status)}"${selected ? ' aria-current="true"' : ''}>
+          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''}>
           <span class="agentic-history-dot" aria-hidden="true"></span>
-          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong></span>
-          <span class="agentic-run-item-meta">
-            ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(shortTime)}</time>` : ''}
-            <span class="pill ${escAttr(presentation.tone)}">${esc(presentation.statusLabel)}</span>
-            <span class="pill danger" data-agentic-history-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel || '')}</span>
-            ${drafts.some((draft) => draft.threadId === threadId) ? '<span class="pill">초안 있음</span>' : ''}
-          </span>
+          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong>
+            ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(runTimeLabel(timestamp))}">${esc(shortTime)}</time>` : ''}</span>
+          <span class="agentic-run-item-meta"><span class="agentic-history-model" title="${escAttr(model)}">${esc(model)}</span>
+            <span class="pill ${escAttr(presentation.tone)}" data-agentic-history-label>${esc(label)}</span></span>
+          ${detail ? `<span class="agentic-history-detail" title="${escAttr(detail)}">${esc(detail)}</span>` : ''}
+          <span class="agentic-history-detail" data-agentic-history-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel || '')}</span>
+          ${drafts.some((draft) => draft.threadId === threadId) ? '<span class="agentic-history-detail">초안 있음</span>' : ''}
         </button>
       `);
     }
@@ -203,23 +229,23 @@ function createAgenticHistoryView(dependencies: any = {}) {
       : '';
     return `
       <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
-        data-agentic-task-inbox aria-label="작업 히스토리" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
+        data-agentic-task-inbox aria-label="프로젝트 대화 목록" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
         <header class="agentic-history-brand">
           <img src="assets/app-icon.png" width="38" height="38" alt="">
           <div><strong>개인 기록</strong><small lang="en">Private Archive</small></div>
-          <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="작업 히스토리 닫기" title="작업 기록 닫기"><span aria-hidden="true">×</span></button>
+          <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span aria-hidden="true">×</span></button>
         </header>
+        ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}</div>` : ''}
         <div class="agentic-task-inbox-head">
           <div class="agentic-task-inbox-actions">
-            <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.newTaskDisabled ? ' disabled' : ''}>새 작업</button>
+            <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.hasWorkspace ? '' : ' disabled'}>새 대화</button>
           </div>
         </div>
         <label class="agentic-history-search">
-          <span class="sr-only">현재 프로젝트의 작업 제목 또는 상태 검색</span>
-          <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="프로젝트 작업 검색" data-agentic-task-search />
+          <span class="sr-only">현재 프로젝트의 대화 제목 또는 상태 검색</span>
+          <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="대화 검색" data-agentic-task-search />
         </label>
-        <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="저장된 작업">${renderAgenticHistoryList()}</nav>
-        ${workspaceControl ? `<footer class="agentic-history-workspace">${workspaceControl}</footer>` : ''}
+        <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="대화">${renderAgenticHistoryList()}</nav>
       </aside>
     `;
   }

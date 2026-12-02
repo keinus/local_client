@@ -153,13 +153,19 @@ async function checkIncomingApproval(h, base, workspace, run) {
   await input(c, promptSelector, pendingDraft);
   await click(c, `#agenticTaskInbox [data-agentic-run-id="${fixture.runs[1].runId}"]`);
   await click(c, '#agenticCenterTab-changes');
+  const otherDraft = '이 대화에서 검토할 별도 변경';
+  await input(c, promptSelector, otherDraft);
   assert(await read(c, `return !q('[data-agentic-show-approvals]') && !q('#agenticChangesPanel').hidden;`),
     'A running job without requests must not show an approval shortcut');
   const approval = await registerApproval(h, workspace, run);
-  await until(c, `return all('[data-agentic-show-approvals]').some(rect);`);
+  const ownerRow = `#agenticTaskInbox [data-agentic-run-id="${run.runId}"]`;
+  await until(c, `return q(args.ownerRow)?.dataset.agenticHistoryStatus === 'waiting_approval';`, { ownerRow });
   const draft = await c.evaluate('window.__agenticSmokeRender.snapshot().draft');
-  assert(draft.activeRunId === run.runId && draft.selectedRunId === fixture.runs[1].runId && draft.text === pendingDraft
-    && await read(c, `return !q('#agenticChangesPanel').hidden;`), 'Incoming approval interrupted the historical review or draft: ' + JSON.stringify(draft));
+  assert(draft.activeRunId === fixture.runs[1].runId && draft.selectedRunId === fixture.runs[1].runId && draft.text === otherDraft
+    && await read(c, `return !q('#agenticChangesPanel').hidden && !q('[data-agentic-show-approvals]')
+      && document.activeElement === q('#agenticTaskPrompt');`), 'A background approval interrupted the selected conversation or editor: ' + JSON.stringify(draft));
+  await click(c, ownerRow);
+  assert((await c.evaluate('window.__agenticSmokeRender.snapshot().draft.text')) === pendingDraft, 'Switching back must restore the approval owner’s draft');
   await click(c, '[data-agentic-show-approvals]');
   await until(c, `return q('[data-agentic-approval-id="' + args.id + '"]')?.contains(document.activeElement);`, { id: approval.row.id });
   return approval;
@@ -186,6 +192,7 @@ async function verifyLayout(c, screen, running = false) {
     runDate: Boolean(q('[data-agentic-run-header] time:not([data-agentic-elapsed])')),
     phaseCard: Boolean(q('[data-agentic-phase-card]')),
     reviewTabs: rect(q('.agentic-review-tabs')),
+    reviewSummary: rect(q('[data-agentic-review-summary]')),
     project: q('.agentic-run-project')?.textContent.trim(),
     identity: q('.agentic-run-identity')?.innerText.trim(),
     historyActions: q('.agentic-task-inbox-head')?.textContent.trim()
@@ -201,13 +208,14 @@ async function verifyLayout(c, screen, running = false) {
   const composerGap = m.composer.top - m.stage.bottom;
   assert(composerGap >= -1 && composerGap <= 20,
     'The conversation must reach the composer with only its regular margin: ' + details);
-  assert(m.project && m.identity.startsWith(m.project) && m.historyActions === '새 작업',
+  assert(m.project && m.identity.startsWith(m.project) && m.historyActions === '새 대화',
     'The project must lead the header and the history must omit the Agentic label: ' + details);
   if (['desktop', 'wide', 'ultrawide'].includes(screen.mode)) {
     assert(m.history && m.inspector && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
-    assert(m.history.width >= 180 && m.history.width <= 232 && m.inspector.width >= 248 && m.inspector.width <= 305
-      && m.reviewTabs && m.reviewTabs.top - m.inspector.top < 90, 'Side panels must leave room for the conversation: ' + details);
+    assert(m.history.width >= 180 && m.history.width <= 280 && m.inspector.width >= 248 && m.inspector.width <= 305
+      && m.reviewSummary && m.reviewSummary.top - m.inspector.top < 90
+      && m.reviewTabs && m.reviewTabs.top >= m.reviewSummary.bottom, 'The selected run summary should precede the inspector tabs: ' + details);
     assert(screen.diff === 'dock' ? m.dock && m.inspector.right <= m.dock.left + 1 : !m.dock, 'Unexpected diff column: ' + details);
   } else {
     assert(!m.history && !m.inspector && !m.dock, 'Collapsed panes cover the single conversation column: ' + details);
@@ -318,7 +326,7 @@ async function captureScreen(h, screen) {
 
 async function checkFile(c, screen, file) {
   const heading = await read(c, `return q(args.review + ' .agentic-review-git-head strong')?.innerText;`, { review });
-  assert(/변경\s*파일\s*3/.test(heading), screen.name + ' changed-file heading: ' + heading);
+  assert(/프로젝트 전체 Git 변경\s*3/.test(heading), screen.name + ' project-wide changed-file heading: ' + heading);
   await click(c, `${review} [data-agentic-review-file="${file.path}"]`);
   const target = screen.diff === 'dock' ? dock : screen.diff === 'center' ? '#agenticChangesPanel' : review;
   const pre = target + ' pre.agentic-git-diff';
@@ -385,8 +393,10 @@ async function checkApproval(h, run, approval) {
   await click(c, `#agenticTaskInbox [data-agentic-run-id="${fixture.runs[1].runId}"]`);
   await click(c, '#agenticCenterTab-changes');
   assert(await read(c, `const draft = window.__agenticSmokeRender.snapshot().draft;
-    return draft.selectedRunId === args.historyId && draft.activeRunId === args.activeId;`,
-  { historyId: fixture.runs[1].runId, activeId: run.runId }), 'Reviewing history changed the active approval owner');
+    return draft.selectedRunId === args.historyId && draft.activeRunId === args.historyId && !q('[data-agentic-show-approvals]');`,
+  { historyId: fixture.runs[1].runId }), 'The selected conversation exposed an approval belonging to a background run');
+  await click(c, '#agenticTaskInboxToggle');
+  await click(c, `#agenticTaskInbox [data-agentic-run-id="${run.runId}"]`);
   await click(c, '[data-agentic-show-approvals]');
   const card = `#agenticMessages [data-agentic-approval-id="${approval.row.id}"]`;
   await until(c, `return q(args.card)?.contains(document.activeElement) && rect(q(args.card))

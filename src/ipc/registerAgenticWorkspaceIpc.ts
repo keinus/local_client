@@ -228,6 +228,10 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
   ipcMain.handle('agentic:reconnect-workspace', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (p.reuseConnection === true && ['connected', 'connecting', 'reconnecting'].includes(sshConnections.status(workspaceId).state)) {
+      const session = await sshConnections.ensureWorkspaceSession(workspaceId);
+      return { ok: true, connection: session.snapshot() };
+    }
     return { ok: true, connection: await sshConnections.reconnect(workspaceId) };
   });
 

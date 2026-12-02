@@ -1,4 +1,4 @@
-const { mergeRunStatus } = require('../../../src/agentic/runStatus');
+const { mergeRunStatus, ownsActiveExecution } = require('../../../src/agentic/runStatus');
 const { failedAgenticInput, recoverAgenticAttachments } = require('./failure-recovery');
 const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope, applyAgenticFollowUpSnapshot } = require('./follow-ups');
 
@@ -79,14 +79,29 @@ function createAgenticRunController(dependencies: any = {}) {
   } = events;
   const recoveringRuns = new Set();
   let liveGitRefreshTimer: ReturnType<typeof setTimeout>;
-  let startingRun: { id: string; request: Promise<any> };
+  const startingRuns = new Map<string, Promise<any>>();
+  const eventsDuringHydration = new Map<string, any[]>();
+
+  function runById(id) {
+    return state.agenticRuns?.find(run => agenticRunIdValue(run) === id);
+  }
+
+  function renderRunUpdate(workspaceId, threadId, runId = '') {
+    if (workspaceId !== state.agenticWorkspaceId) return;
+    if (threadId === state.agenticThreadId) {
+      renderAgenticView({ preserveMessages: true, ...(runId ? { refreshRunId: runId } : {}) });
+    } else {
+      view.renderHistoryListMount?.();
+    }
+  }
 
   function retainOpenConversationRuns(runs) {
     if (runs.length <= 100) return runs;
     const selectedId = state.agenticSelectedRunId;
     const selectedRun = runs.find(run => agenticRunIdValue(run) === selectedId);
     const threads = new Set([state.agenticThreadId, agenticRunThreadId(selectedRun)].filter(Boolean));
-    return runs.filter((run, index) => index < 100 || agenticRunIdValue(run) === selectedId || threads.has(agenticRunThreadId(run)));
+    return runs.filter((run, index) => index < 100 || agenticRunIdValue(run) === selectedId || threads.has(agenticRunThreadId(run))
+      || ['running', 'waiting_approval', 'queued', 'pending'].includes(run.status) || run.cancelPending || run.approvalResumePendingId);
   }
 
   function agenticFollowUpScope() {
@@ -102,7 +117,7 @@ function createAgenticRunController(dependencies: any = {}) {
   function scheduleLiveGitRefresh(workspaceId) {
     clearTimeout(liveGitRefreshTimer);
     liveGitRefreshTimer = setTimeout(() => {
-      if (state.agenticWorkspaceId === workspaceId) void refreshAgenticGit({ render: true, background: true });
+      if (state.agenticWorkspaceId === workspaceId) void refreshAgenticGit({ background: true });
     }, 180);
   }
 
@@ -118,6 +133,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
     const operation = composerState?.beginAttachment();
+    const inCurrentComposer = () => !operation || operation.key === composerState.keyFor();
     const current = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
     const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
     if (!room) {
@@ -131,7 +147,8 @@ function createAgenticRunController(dependencies: any = {}) {
     }
     let added = 0;
     const errors = [];
-    state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0)) + 1;
+    if (operation) composerState.changeAttachmentPending(operation.key, 1);
+    else state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0)) + 1;
     renderAgenticAttachmentPreview();
     try {
       for (const file of files.slice(0, room)) {
@@ -168,21 +185,25 @@ function createAgenticRunController(dependencies: any = {}) {
             }
           }
           added += 1;
-          renderAgenticAttachmentPreview();
+          if (inCurrentComposer()) renderAgenticAttachmentPreview();
           await nextPaintFrame();
         } catch (err) {
           errors.push(err.message || '첨부에 실패했습니다.');
         }
       }
     } finally {
-      state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0) - 1);
-      renderAgenticAttachmentPreview();
+      if (operation) composerState.changeAttachmentPending(operation.key, -1);
+      else state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0) - 1);
+      if (inCurrentComposer()) renderAgenticAttachmentPreview();
     }
     if (files.length > room) {
       errors.push(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`);
     }
     if (added || errors.length) {
-      if (operation && operation.key !== composerState.keyFor()) return;
+      if (!inCurrentComposer()) {
+        if (added) view.renderHistoryListMount?.();
+        return;
+      }
       state.agenticComposerNotice = errors.join(' ');
       state.agenticRunEvents = [
         ...state.agenticRunEvents,
@@ -210,10 +231,12 @@ function createAgenticRunController(dependencies: any = {}) {
     const parsed = agenticCommandFromPrompt(current);
     const body = String(parsed ? parsed.prompt : current).trimStart();
     const next = body ? `${token} ${body}` : `${token} `;
+    const draftKey = composerState?.keyFor();
     state.agenticTaskDraft = next;
     state.agenticCommandMenuOpen = false;
     renderAgenticView();
     setTimeout(() => {
+      if (draftKey !== composerState?.keyFor()) return;
       const nextPromptEl: any = document.getElementById('agenticTaskPrompt');
       if (!nextPromptEl) return;
       nextPromptEl.focus();
@@ -238,7 +261,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const id = String(runId || '').trim();
     const chunk = String(text || '');
     if (!id || !chunk) return;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const run = runById(id);
     const previous = String(run?.liveOutput || '');
     updateAgenticRun(id, {
       liveOutput: `${previous}${chunk}`,
@@ -250,7 +273,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const id = String(runId || '').trim();
     const chunk = String(text || '');
     if (!id || !chunk) return;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const run = runById(id);
     const previous = String(run?.liveThinking || run?.thinking || run?.reasoning || '');
     updateAgenticRun(id, {
       liveThinking: appendAgenticReasoningChunk(previous, chunk),
@@ -261,7 +284,8 @@ function createAgenticRunController(dependencies: any = {}) {
   function appendAgenticRunEvent(runId, event) {
     const id = String(runId || '').trim();
     if (!id || !event || typeof event !== 'object') return;
-    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const run = runById(id);
+    if (!run) return;
     const events = mergeAgenticRunEventList(
       Array.isArray(run?.agenticEvents) ? run.agenticEvents : Array.isArray(run?.events) ? run.events : [],
       event
@@ -270,6 +294,7 @@ function createAgenticRunController(dependencies: any = {}) {
       agenticEvents: events,
       updatedAt: new Date().toISOString()
     });
+    if (state.agenticRunId === id) state.agenticRunEvents = [...(state.agenticRunEvents || []), event].slice(-120);
   }
 
   function appendAgenticFinalReplayChunk(runId, text) {
@@ -301,12 +326,24 @@ function createAgenticRunController(dependencies: any = {}) {
     state.agenticFinalReplayChunksByRunId = buffers;
   }
 
-  function currentAgenticRunIdForApproval() {
-    const active = activeAgenticRun();
-    return String(agenticRunIdValue(active) || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  function recordedApprovalRunId(id) {
+    const owner = state.agenticRuns?.find(run => (run.agenticEvents || run.events || []).some(event =>
+      agenticEventRequiresApproval(event) && (event.output?.approvalId || event.output?.approval_id) === id));
+    return agenticRunIdValue(owner);
   }
 
-  async function refreshAgenticApprovals() {
+  function pendingApprovalIds(run) {
+    const pending = new Set();
+    for (const event of run?.agenticEvents || run?.events || []) {
+      const id = event.output?.approvalId || event.output?.approval_id;
+      if (!id) continue;
+      if (event.type === 'approval_resolved') pending.delete(id);
+      else if (agenticEventRequiresApproval(event)) pending.add(id);
+    }
+    return pending;
+  }
+
+  async function refreshAgenticApprovals(ownerThreadId = '') {
     const appApi = getAppApi();
     const workspaceId = String(state.agenticWorkspaceId || '').trim();
     const refreshGeneration = Math.max(0, Number(state.agenticApprovalsRefreshGeneration || 0)) + 1;
@@ -317,6 +354,8 @@ function createAgenticRunController(dependencies: any = {}) {
       state.agenticApprovalsRefreshing = false;
       return;
     }
+    const previous = state.agenticApprovals || [];
+    const wasLoaded = state.agenticApprovalsLoaded;
     state.agenticApprovalsRefreshing = true;
     try {
       const out = await appApi.listAgenticApprovals({ workspaceId });
@@ -333,8 +372,27 @@ function createAgenticRunController(dependencies: any = {}) {
     } finally {
       if (refreshGeneration === state.agenticApprovalsRefreshGeneration && workspaceId === String(state.agenticWorkspaceId || '').trim()) {
         state.agenticApprovalsRefreshing = false;
+        // A workspace-wide response can supersede the selected thread's own request.
+        if (ownerThreadId && ownerThreadId !== state.agenticThreadId && state.agenticRunId) {
+          const selected = runById(state.agenticRunId);
+          const ids = pendingApprovalIds(selected);
+          const owned = rows => rows.filter(row => {
+            const owner = row.runId || row.run_id;
+            return owner ? owner === state.agenticRunId : ids.has(row.id);
+          });
+          if ((selected?.status === 'waiting_approval' && wasLoaded !== state.agenticApprovalsLoaded) ||
+            JSON.stringify(owned(previous)) !== JSON.stringify(owned(state.agenticApprovals))) {
+            renderRunUpdate(workspaceId, state.agenticThreadId, state.agenticRunId);
+          }
+        }
       }
     }
+  }
+
+  function refreshApprovalsForRun(workspaceId, threadId, runId = '') {
+    void refreshAgenticApprovals(threadId).then(() => {
+      if (workspaceId === state.agenticWorkspaceId && threadId === state.agenticThreadId) renderRunUpdate(workspaceId, threadId, runId);
+    });
   }
 
   async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
@@ -347,36 +405,30 @@ function createAgenticRunController(dependencies: any = {}) {
     let approvedDecision = approved === true && listedApproval?.status === 'approved' && listedApproval?.resumeRequired === true
       ? listedApproval
       : null;
-    const targetRunId = String(approvalRunId || listedApproval?.runId || listedApproval?.run_id || currentAgenticRunIdForApproval()).trim();
-    const targetRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-      .find((run) => agenticRunIdValue(run) === targetRunId);
-    const targetThreadId = agenticRunThreadId(targetRun) || (targetRunId === currentAgenticRunIdForApproval()
+    const targetRunId = String(approvalRunId || listedApproval?.runId || listedApproval?.run_id || recordedApprovalRunId(id)).trim();
+    const listedRunId = listedApproval?.runId || listedApproval?.run_id;
+    if (!targetRunId || (listedRunId && listedRunId !== targetRunId)) return;
+    const targetRun = runById(targetRunId);
+    const targetThreadId = agenticRunThreadId(targetRun) || (targetRunId === state.agenticRunId
       ? String(state.agenticThreadId || '').trim()
       : '');
+    const workspaceId = state.agenticWorkspaceId;
+    const sameWorkspace = () => workspaceId === state.agenticWorkspaceId;
     const targetModel = String(
       targetRun?.model ||
       agenticThreadModel(targetThreadId) ||
-      (targetThreadId ? state.agenticModel : '') ||
+      (targetThreadId && targetThreadId === state.agenticThreadId ? state.agenticModel : '') ||
       ''
     ).trim();
-    if (targetThreadId) {
-      state.agenticThreadId = targetThreadId;
-    }
-    if (targetModel) state.agenticModel = targetModel;
-    if (approved === true && targetRunId) {
-      state.agenticRunning = true;
-      state.agenticRunId = targetRunId;
-      state.agenticSelectedRunId = targetRunId;
+    if (approved === true) {
       updateAgenticRun(targetRunId, { approvalResumePendingId: id });
+      if (state.agenticRunId === targetRunId) state.agenticRunning = true;
       const marker = '\n\n[승인됨] Agentic 작업을 이어서 진행합니다...\n\n';
       appendAgenticRunOutput(targetRunId, marker);
     }
     state.agenticApprovalBusyIds = [...new Set([...(Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []), id])];
-    state.agenticRunEvents = [
-      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
-      { type: approved ? 'approval_approving' : 'approval_rejecting', message: id }
-    ].slice(-120);
-    renderAgenticView();
+    appendAgenticRunEvent(targetRunId, { type: approved ? 'approval_approving' : 'approval_rejecting', message: id });
+    renderRunUpdate(workspaceId, targetThreadId, targetRunId);
     try {
       if (!approvedDecision) {
         const out = await appApi.decideAgenticApproval({
@@ -392,11 +444,10 @@ function createAgenticRunController(dependencies: any = {}) {
           };
         }
       }
-      state.agenticFinalizedApprovalIds = [...new Set([
-        ...(Array.isArray(state.agenticFinalizedApprovalIds) ? state.agenticFinalizedApprovalIds : []),
-        id
-      ])].slice(-500);
-      await refreshAgenticApprovals();
+      if (sameWorkspace()) {
+        state.agenticFinalizedApprovalIds = [...new Set([...(state.agenticFinalizedApprovalIds || []), id])].slice(-500);
+        await refreshAgenticApprovals(targetThreadId);
+      }
       const continuation = approved === true && typeof appApi?.resumeAgenticRun === 'function'
         ? await appApi.resumeAgenticRun({
             approvalId: id,
@@ -408,54 +459,45 @@ function createAgenticRunController(dependencies: any = {}) {
       if (approved === true && continuation?.accepted !== true) {
         throw new Error(String(continuation?.error || 'approval_continuation_not_accepted'));
       }
-      if (approved === true && targetRunId) {
+      if (!sameWorkspace()) return;
+      if (approved === true) {
         const responseSequence = Number(continuation?.lastSequence || 0);
         const currentSequence = Number(state.agenticRunLastSequenceById?.[targetRunId] || 0);
         if (responseSequence >= currentSequence) {
-          const status = String(continuation?.status || 'running');
-          updateAgenticRun(targetRunId, { status, error: '', completedAt: continuation?.completedAt || '' });
-          if (String(state.agenticRunId || '') === targetRunId) state.agenticRunning = status === 'running';
+          const current = runById(targetRunId);
+          const remaining = pendingApprovalIds(current);
+          remaining.delete(id);
+          const reported = String(continuation?.status || 'running');
+          const status = reported === 'running' && remaining.size ? 'waiting_approval' : reported;
+          updateAgenticRun(targetRunId, { ...mergeRunStatus(current, { status }), error: '', completedAt: continuation?.completedAt || '' });
+          if (state.agenticRunId === targetRunId) state.agenticRunning = ownsActiveExecution(runById(targetRunId));
         }
       }
-      if (targetRunId) {
-        if (approved !== true && !id.startsWith('codex_')) {
-          updateAgenticRun(targetRunId, {
-            status: 'rejected',
-            completedAt: new Date().toISOString()
-          });
-        }
+      if (approved !== true && !id.startsWith('codex_')) {
+        updateAgenticRun(targetRunId, { status: 'rejected', completedAt: new Date().toISOString() });
+        if (state.agenticRunId === targetRunId) state.agenticRunning = false;
       }
-      state.agenticRunEvents = [
-        ...state.agenticRunEvents,
-        { type: approved ? 'approval_approved' : 'approval_rejected', message: id },
-        ...(continuation
-          ? [{
-              type: continuation.accepted ? 'approval_continuation' : 'approval_continuation_error',
-              message: continuation.runId || continuation.error || ''
-            }]
-          : [])
-      ];
+      appendAgenticRunEvent(targetRunId, { type: approved ? 'approval_approved' : 'approval_rejected', message: id });
+      if (continuation) appendAgenticRunEvent(targetRunId, {
+        type: 'approval_continuation', message: continuation.runId || ''
+      });
     } catch (err) {
+      if (!sameWorkspace()) return;
       const errorMessage = err?.message || String(err || 'approval_failed');
       if (errorMessage.includes('approval_already_decided') || errorMessage.includes('approval_not_found')) {
         state.agenticFinalizedApprovalIds = [...new Set([
           ...(Array.isArray(state.agenticFinalizedApprovalIds) ? state.agenticFinalizedApprovalIds : []),
           id
         ])].slice(-500);
-        await refreshAgenticApprovals();
-        state.agenticRunEvents = [
-          ...state.agenticRunEvents,
-          { type: 'approval_stale', message: id }
-        ];
+        await refreshAgenticApprovals(targetThreadId);
+        if (!sameWorkspace()) return;
+        appendAgenticRunEvent(targetRunId, { type: 'approval_stale', message: id });
       } else {
-        state.agenticRunEvents = [
-          ...state.agenticRunEvents,
-          { type: 'approval_error', message: errorMessage }
-        ];
+        appendAgenticRunEvent(targetRunId, { type: 'approval_error', message: errorMessage,
+          output: { ok: false, error: errorMessage, approvalId: id } });
       }
-      if (approved === true && targetRunId) {
-        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-          .find((run) => agenticRunIdValue(run) === targetRunId);
+      if (approved === true) {
+        const currentRun = runById(targetRunId);
         const currentStatus = String(currentRun?.status || '').trim().toLowerCase();
         if (['running', 'waiting_approval'].includes(currentStatus)) {
           updateAgenticRun(targetRunId, {
@@ -471,18 +513,15 @@ function createAgenticRunController(dependencies: any = {}) {
           ...(Array.isArray(state.agenticApprovals) ? state.agenticApprovals : []).filter((row) => row.id !== id),
           approvedDecision
         ];
-        appendAgenticRunEvent(targetRunId, {
-          type: 'approval_error', message: errorMessage,
-          output: { ok: false, error: errorMessage, approvalId: id }
-        });
       }
     } finally {
-      if (targetRunId) updateAgenticRun(targetRunId, { approvalResumePendingId: '' });
-      state.agenticApprovalBusyIds = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).filter((row) => row !== id);
-      renderAgenticView();
-      await refreshAgenticGit({ render: false });
+      if (sameWorkspace()) {
+        if (runById(targetRunId)?.approvalResumePendingId === id) updateAgenticRun(targetRunId, { approvalResumePendingId: '' });
+        state.agenticApprovalBusyIds = (state.agenticApprovalBusyIds || []).filter(row => row !== id);
+        renderRunUpdate(workspaceId, targetThreadId, targetRunId);
+        await refreshAgenticGit({ background: true });
+      }
     }
-    renderAgenticView();
   }
 
   function handleAgenticApprovalClick(button) {
@@ -563,7 +602,11 @@ function createAgenticRunController(dependencies: any = {}) {
   }
 
   function handleAgenticFollowUpState(snapshot) {
-    if (applyAgenticFollowUpSnapshot(state, snapshot)) renderAgenticView({ preserveMessages: true });
+    const before = currentAgenticFollowUpQueue(state);
+    if (!applyAgenticFollowUpSnapshot(state, snapshot)) return;
+    if (JSON.stringify(before) !== JSON.stringify(currentAgenticFollowUpQueue(state))) {
+      renderAgenticView({ preserveMessages: true });
+    }
   }
 
   async function answerAgenticUserInput(form) {
@@ -603,12 +646,13 @@ function createAgenticRunController(dependencies: any = {}) {
     const text = String(submission.text || '').trim();
     if (!text && !submission.attachments.length) return;
     const inCurrentComposer = () => submission.key === composerState.keyFor();
-    state.agenticFollowUpSubmission = { key: submission.key, action };
+    composerState.setFollowUpSubmission(submission.key, { key: submission.key, action });
     state.agenticComposerNotice = '';
     state.agenticCommandMenuOpen = false;
     renderAgenticView({ preserveMessages: true });
     try {
-      if (startingRun?.id === scope.runId && (await startingRun.request)?.accepted !== true) throw new Error('no_active_run');
+      const starting = startingRuns.get(scope.runId);
+      if (starting && (await starting)?.accepted !== true) throw new Error('no_active_run');
       const result = await getAppApi().updateAgenticFollowUps({
         ...scope, action, ...buildAgenticRunInput(text, submission.attachments),
         draftToken: submission.draftToken, savedDraftToken: submission.savedDraftToken
@@ -627,8 +671,8 @@ function createAgenticRunController(dependencies: any = {}) {
     } catch (error) {
       if (inCurrentComposer()) state.agenticComposerNotice = followUpError(action, error);
     } finally {
-      state.agenticFollowUpSubmission = null;
-      renderAgenticView({ preserveMessages: true });
+      composerState.setFollowUpSubmission(submission.key, null);
+      renderRunUpdate(scope.workspaceId, scope.threadId);
     }
   }
 
@@ -756,11 +800,12 @@ function createAgenticRunController(dependencies: any = {}) {
         model: agenticModel,
         threadId
       });
-      startingRun = { id: pendingRunId, request };
+      startingRuns.set(pendingRunId, request);
       const out = await request;
       if (out?.accepted !== true) {
         throw new Error(String(out?.error || 'agentic_run_not_accepted'));
       }
+      if (state.agenticWorkspaceId === workspaceId && state.agenticEmptyThreadId === threadId) state.agenticEmptyThreadId = '';
       if (out.draftClearFailed && submission?.key === composerState?.keyFor()) {
         state.agenticComposerNotice = '실행을 시작했지만 저장된 초안을 지우지 못했습니다.';
       }
@@ -770,8 +815,7 @@ function createAgenticRunController(dependencies: any = {}) {
         return;
       }
       const message = err?.message || String(err || 'agentic_run_failed');
-      const existingRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-        .find((run) => agenticRunIdValue(run) === pendingRunId);
+      const existingRun = runById(pendingRunId);
       const existingStatus = String(existingRun?.status || '').trim().toLowerCase();
       const alreadyTerminal = ['completed', 'failed', 'cancelled', 'canceled', 'rejected', 'waiting_approval'].includes(existingStatus);
       const activeRequest = state.agenticRunId === pendingRunId;
@@ -814,6 +858,7 @@ function createAgenticRunController(dependencies: any = {}) {
           {
             ...pendingRun,
             ...(existingRun || {}),
+            startRejected: !state.agenticRunLastSequenceById?.[pendingRunId],
             status: 'failed',
             finalText: '',
             error: message,
@@ -830,54 +875,97 @@ function createAgenticRunController(dependencies: any = {}) {
         state.agenticComposerNotice = '실행을 시작하지 못해 지시와 첨부를 복원했습니다.';
       }
     } finally {
-      if (startingRun?.id === pendingRunId) startingRun = undefined;
+      startingRuns.delete(pendingRunId);
       if (sameWorkspace()) {
         clearAgenticFinalReplay(pendingRunId);
-        await Promise.all([refreshAgenticApprovals(), refreshAgenticGit({ render: false })]);
-        if (sameWorkspace()) renderAgenticView({ preserveMessages: true });
+        await Promise.all([refreshAgenticApprovals(threadId), refreshAgenticGit({ background: true })]);
+        if (sameWorkspace()) renderRunUpdate(workspaceId, threadId);
       }
     }
   }
 
   async function cancelAgenticRun() {
     const appApi = getAppApi();
-    if (state.agenticCanceling || typeof appApi?.cancelAgenticRun !== 'function') return;
-    const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+    const runId = String(state.agenticRunId || '').trim();
+    const threadId = state.agenticThreadId;
+    const workspaceId = state.agenticWorkspaceId;
+    if (!runId || state.agenticCanceling || runById(runId)?.cancelPending || typeof appApi?.cancelAgenticRun !== 'function') return;
+    updateAgenticRun(runId, { cancelPending: true });
     state.agenticCanceling = true;
-    renderAgenticView();
+    renderRunUpdate(workspaceId, threadId);
     try {
+      const starting = startingRuns.get(runId);
+      if (starting && (await starting)?.accepted !== true) return;
       const out = await appApi.cancelAgenticRun({
         runId,
         reason: 'renderer_canceled'
       });
+      if (state.agenticWorkspaceId !== workspaceId) return;
       const canceledAt = out?.canceledAt || new Date().toISOString();
       const cancelEvent = { type: 'run_cancel', message: out?.ok ? '취소를 요청했습니다' : '활성 실행이 없습니다' };
-      if (runId && out?.ok) {
-        appendAgenticRunEvent(runId, cancelEvent);
-        if (String(out?.status || '').trim().toLowerCase() === 'cancelled') {
-          updateAgenticRun(runId, {
-            status: 'cancelled',
-            completedAt: canceledAt
-          });
-          clearAgenticFinalReplay(runId);
-          if (String(state.agenticRunId || '') === runId) state.agenticRunning = false;
-        }
+      appendAgenticRunEvent(runId, cancelEvent);
+      if (out?.ok && String(out.status || '').trim().toLowerCase() === 'cancelled') {
+        updateAgenticRun(runId, { status: 'cancelled', completedAt: canceledAt });
+        clearAgenticFinalReplay(runId);
+        if (state.agenticRunId === runId) state.agenticRunning = false;
       }
-      state.agenticRunEvents = [
-        ...state.agenticRunEvents,
-        cancelEvent
-      ];
     } catch (err) {
-      if (runId) {
+      if (state.agenticWorkspaceId === workspaceId) {
         appendAgenticRunEvent(runId, { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') });
       }
-      state.agenticRunEvents = [
-        ...state.agenticRunEvents,
-        { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') }
-      ];
     } finally {
-      state.agenticCanceling = false;
-      renderAgenticView();
+      if (state.agenticWorkspaceId === workspaceId) {
+        updateAgenticRun(runId, { cancelPending: false });
+        if (state.agenticRunId === runId) state.agenticCanceling = false;
+        renderRunUpdate(workspaceId, threadId);
+      }
+    }
+  }
+
+  async function hydrateDiscoveredRun(workspaceId, threadId, runId) {
+    const appApi = getAppApi();
+    if (typeof appApi?.getAgenticRun !== 'function' || eventsDuringHydration.has(runId)) return;
+    const generation = state.agenticWorkspaceGeneration;
+    // Keep individual deltas until the snapshot arrives so its watermark can split an already coalesced local segment.
+    const observed = [];
+    eventsDuringHydration.set(runId, observed);
+    try {
+      const response = await appApi.getAgenticRun({ workspaceId, threadId, runId }).catch(() => null);
+      const run = response?.run;
+      const local = runById(runId);
+      if (generation !== state.agenticWorkspaceGeneration || workspaceId !== state.agenticWorkspaceId || !local ||
+        agenticRunIdValue(run) !== runId || agenticRunThreadId(run) !== threadId || transcript.agenticRunWorkspaceId(run) !== workspaceId) return;
+      const merged = transcript.mergeAgenticRunPreservingLocal(run, local, observed);
+      const localSequence = Number(state.agenticRunLastSequenceById?.[runId] || 0);
+      const remoteSequence = Number(run.lastSequence || run.last_sequence || 0);
+      if (localSequence > remoteSequence && local.status !== merged.status) {
+        Object.assign(merged, mergeRunStatus({}, local), { completedAt: local.completedAt, error: local.error });
+      }
+      const pendingApprovals = pendingApprovalIds(merged);
+      if (merged.status === 'running' && pendingApprovals.size) Object.assign(merged, mergeRunStatus({}, { status: 'waiting_approval' }));
+      const active = ownsActiveExecution(merged);
+      const mergedEvents = merged.agenticEvents || merged.events || [];
+      if (!active) merged.cancelPending = false;
+      if (!active || (merged.userInputDraft && mergedEvents.some(event =>
+        event.type === 'codex_user_input_resolved' && event.output?.requestId === merged.userInputDraft.requestId))) merged.userInputDraft = null;
+      const lastSequence = Math.max(localSequence, remoteSequence);
+      updateAgenticRun(runId, { ...merged, lastSequence, receivedFromSequence: undefined });
+      state.agenticRunLastSequenceById = { ...state.agenticRunLastSequenceById, [runId]: lastSequence };
+      if (state.agenticThreadId === threadId && state.agenticRunId === runId) {
+        state.agenticRunning = active;
+        state.agenticCanceling = Boolean(merged.cancelPending);
+        if (merged.model) state.agenticModel = merged.model;
+        state.agenticRunEvents = mergedEvents.slice(-120);
+      }
+      const settledDuringRead = !active && ownsActiveExecution(local);
+      if (pendingApprovals.size || settledDuringRead || local.status === 'waiting_approval') refreshApprovalsForRun(workspaceId, threadId, runId);
+      if (settledDuringRead) {
+        clearAgenticFinalReplay(runId);
+        void refreshAgenticGit({ background: true });
+      }
+      renderRunUpdate(workspaceId, threadId, runId);
+    } finally {
+      eventsDuringHydration.delete(runId);
     }
   }
 
@@ -888,12 +976,15 @@ function createAgenticRunController(dependencies: any = {}) {
     const sequence = agenticEventIpcSequence({ ipcSequence: envelope?.sequence });
     const currentWorkspaceId = String(state.agenticWorkspaceId || '').trim();
     if (!runId || !workspaceId || !threadId || sequence <= 0 || !envelope?.event || typeof envelope.event !== 'object') return;
-    if (currentWorkspaceId && workspaceId !== currentWorkspaceId) return;
+    if (workspaceId !== currentWorkspaceId) return;
     const previousSequence = Math.max(0, Number(state.agenticRunLastSequenceById?.[runId] || 0) || 0);
     if (sequence <= previousSequence) return;
     const queuedStart = envelope.event.type === 'queued_run_started';
-    const knownRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-      .some((run) => agenticRunIdValue(run) === runId);
+    const knownRun = runById(runId);
+    const knownThread = agenticRunThreadId(knownRun);
+    if (knownThread && knownThread !== threadId) return;
+    const visible = state.agenticThreadId === threadId;
+    const canAdopt = visible && !state.agenticRunning && !state.agenticCanceling && !ownsActiveExecution(runById(state.agenticRunId));
     if (!knownRun) {
       state.agenticRuns = retainOpenConversationRuns([{
         runId,
@@ -907,28 +998,37 @@ function createAgenticRunController(dependencies: any = {}) {
         liveOutput: '',
         liveThinking: '',
         agenticEvents: [],
+        ...(queuedStart ? {} : { receivedFromSequence: sequence }),
         startedAt: new Date().toISOString()
       }, ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])]);
-      if (!queuedStart && !state.agenticRunId && (!state.agenticThreadId || String(state.agenticThreadId) === threadId)) {
+      if (!queuedStart && envelope.event.type !== 'run_terminal' && canAdopt) {
         state.agenticRunId = runId;
         state.agenticSelectedRunId = runId;
         state.agenticRunning = true;
+        state.agenticRunEvents = [];
+        if (state.agenticEmptyThreadId === threadId) state.agenticEmptyThreadId = '';
+        renderRunUpdate(workspaceId, threadId, runId);
       }
+      if (!queuedStart) void hydrateDiscoveredRun(workspaceId, threadId, runId);
     }
     state.agenticRunLastSequenceById = {
       ...(state.agenticRunLastSequenceById || {}),
       [runId]: sequence
     };
     const agentic = { ...envelope.event, ipcSequence: sequence };
+    eventsDuringHydration.get(runId)?.push(agentic);
     if (queuedStart) {
       updateAgenticRun(runId, agentic.output);
-      appendAgenticRunEvent(runId, agentic);
-      if (state.agenticThreadId === threadId && (!state.agenticRunning || state.agenticRunId === runId)) {
+      if (canAdopt || (visible && state.agenticRunId === runId)) {
         if (!state.agenticSelectedRunId || state.agenticSelectedRunId === state.agenticRunId) state.agenticSelectedRunId = runId;
+        if (state.agenticRunId !== runId) state.agenticRunEvents = [];
         state.agenticRunId = runId;
         state.agenticRunning = true;
+        state.agenticCanceling = Boolean(knownRun?.cancelPending);
+        if (agentic.output?.model) state.agenticModel = agentic.output.model;
       }
-      renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+      appendAgenticRunEvent(runId, agentic);
+      renderRunUpdate(workspaceId, threadId, runId);
       return;
     }
     let transcriptNeedsRender = false;
@@ -937,14 +1037,12 @@ function createAgenticRunController(dependencies: any = {}) {
       let liveTranscriptPatched = false;
       let structuredGroupPatched = false;
       appendAgenticRunEvent(runId, agentic);
-      state.agenticRunEvents = [
-        ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
-        agentic
-      ].slice(-120);
       const type = String(agentic.type || '');
+      if (type === 'codex_user_input_resolved' && knownRun?.userInputDraft?.requestId === agentic.output?.requestId) {
+        updateAgenticRun(runId, { userInputDraft: null });
+      }
       if (type === 'model_attempt_superseded') {
-        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-          .find((run) => agenticRunIdValue(run) === runId);
+        const currentRun = knownRun;
         const output = agentic.output && typeof agentic.output === 'object' ? agentic.output : {};
         const hasOutputSnapshot = Number.isFinite(Number(output.liveOutputChars));
         const hasThinkingSnapshot = Number.isFinite(Number(output.liveThinkingChars));
@@ -963,14 +1061,15 @@ function createAgenticRunController(dependencies: any = {}) {
       }
       if (type === 'run_terminal') {
         const output = agentic.output && typeof agentic.output === 'object' ? agentic.output : {};
-        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-          .find((run) => agenticRunIdValue(run) === runId);
+        const currentRun = knownRun;
         const status = String(output.status || (output.ok === false ? 'failed' : 'completed')).trim();
         const finalText = String(output.finalText ?? (currentRun?.finalText || currentRun?.liveOutput || ''));
         const terminalError = String(output.error || agentic.message || '').trim();
         const error = terminalError || String(currentRun?.error || '').trim();
         updateAgenticRun(runId, {
           ...mergeRunStatus({}, { ...output, status, error: terminalError }),
+          cancelPending: false,
+          userInputDraft: null,
           ...(['failed', 'error'].includes(status) ? {} : { submittedAttachments: undefined }),
           finalText,
           taskStatus: output.taskStatus || currentRun?.taskStatus,
@@ -987,13 +1086,13 @@ function createAgenticRunController(dependencies: any = {}) {
           state.agenticCanceling = false;
           if (output.historySaved === false) state.agenticComposerNotice = '워크스페이스에 작업 기록을 저장하지 못했습니다.';
         }
-        if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
+        if (visible && !flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
           renderAgenticMessages();
         }
-        renderAgenticView({ preserveMessages: true, refreshRunId: runId });
-        void refreshAgenticApprovals().then(() => renderAgenticView({ preserveMessages: true }));
+        renderRunUpdate(workspaceId, threadId, runId);
+        refreshApprovalsForRun(workspaceId, threadId);
         clearTimeout(liveGitRefreshTimer);
-        void refreshAgenticGit({ render: true, background: true });
+        void refreshAgenticGit({ background: true });
         return;
       }
       if (String(state.agenticRunId || '') === runId) state.agenticRunning = true;
@@ -1002,13 +1101,13 @@ function createAgenticRunController(dependencies: any = {}) {
         transcriptNeedsRender = true;
       } else if (type === 'section_start') {
         const heading = String(agentic.message || agentic.output?.heading || '').trim();
-        const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
+        const chunk = `${String(knownRun?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
         appendAgenticRunOutput(runId, chunk);
         transcriptNeedsRender = true;
       } else if (type === 'section_delta') {
         const chunk = agentic.text || agentic.delta || '';
         appendAgenticRunOutput(runId, chunk);
-        if (chunk) {
+        if (visible && chunk) {
           liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk, { event: agentic });
           if (!liveTranscriptPatched) transcriptNeedsRender = true;
         }
@@ -1023,7 +1122,7 @@ function createAgenticRunController(dependencies: any = {}) {
         const chunk = agenticError ? '' : agenticEventOutputText(agentic);
         if (chunk) {
           appendAgenticRunOutput(runId, chunk);
-          if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+          if (visible && (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta')) {
             liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk, {
               attemptId: agentic.attemptId || agentic.attempt_id || '',
               event: agentic
@@ -1034,7 +1133,7 @@ function createAgenticRunController(dependencies: any = {}) {
       }
       if (agentic.reasoning) {
         appendAgenticRunThinking(runId, agentic.reasoning);
-        const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning, {
+        const thinkingPatched = visible && appendAgenticLiveThinking(runId, agentic.reasoning, {
           attemptId: agentic.attemptId || agentic.attempt_id || '',
           event: agentic
         });
@@ -1057,18 +1156,14 @@ function createAgenticRunController(dependencies: any = {}) {
                 errorDetails: agentic.output && typeof agentic.output === 'object' ? agentic.output : null,
                 completedAt: new Date().toISOString()
               });
-          showNotice(`Agentic 오류: ${agenticError}`, 'danger');
-        } else {
+          if (visible) showNotice(`Agentic 오류: ${agenticError}`, 'danger');
+        } else if (knownRun?.status !== 'running' && (knownRun?.status !== 'waiting_approval' ||
+          type === 'run_start' || (type === 'approval_resolved' && !pendingApprovalIds(runById(runId)).size))) {
           updateAgenticRun(runId, { status: 'running' });
         }
       }
-      if (['context_compression', 'runtime_retry'].includes(type)) {
-        structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
-      }
       if (requiresApproval || type === 'approval_resolved') {
-        void refreshAgenticApprovals().then(() => {
-          if (state.agenticWorkspaceId === workspaceId) renderAgenticView({ preserveMessages: true, refreshRunId: runId });
-        });
+        refreshApprovalsForRun(workspaceId, threadId, runId);
       }
       const changedFiles = type === 'tool_result' && (
         agentic.output?.type === 'fileChange' ||
@@ -1076,6 +1171,16 @@ function createAgenticRunController(dependencies: any = {}) {
       );
       if (requiresApproval || type === 'git_diff' || changedFiles) {
         scheduleLiveGitRefresh(workspaceId);
+      }
+      if (!visible) {
+        if (!knownRun || requiresApproval || agenticError || knownRun.status !== runById(runId)?.status ||
+          ['tool_result', 'approval_resolved', 'codex_user_input_answered', 'codex_user_input_requested', 'codex_user_input_resolved'].includes(type)) {
+          view.renderHistoryListMount?.();
+        }
+        return;
+      }
+      if (['context_compression', 'runtime_retry'].includes(type)) {
+        structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
       view.syncComposerStatus?.();
       // Settle the text above an image before another delta can patch that text node.

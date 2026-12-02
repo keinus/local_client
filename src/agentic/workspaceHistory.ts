@@ -314,8 +314,8 @@ function normalizeRunRecord(input: any = {}) {
     .map(normalizeMessage)
     .filter(Boolean)
     .slice(-MAX_MESSAGES);
-  const startedAt = String(input.startedAt || input.createdAt || input.started_at || input.created_at || nowIso());
   const completedAt = String(input.completedAt || input.completed_at || input.updatedAt || input.updated_at || nowIso());
+  const startedAt = String(input.startedAt || input.createdAt || input.started_at || input.created_at || completedAt);
   const status = normalizeStatus(input.status, input);
   const storedError = String(input.error || input.body?.error?.message || '').trim();
   const savedErrors = arrayFromAny(input.errorLog, input.error_log);

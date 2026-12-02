@@ -116,6 +116,7 @@ function createAgenticFeature(dependencies: any = {}) {
   const historyView = createAgenticHistoryView({
     state,
     composerState,
+    defaultAgenticModelId: modelService.defaultAgenticModelId,
     esc,
     escAttr,
     runIdValue: transcript.agenticRunIdValue,
@@ -155,7 +156,8 @@ function createAgenticFeature(dependencies: any = {}) {
       saveStoredAgenticWorkspaceId
     },
     getAppApi,
-    resetOutputScrollState: (...args) => transcriptView.resetOutputScrollState(...args),
+    captureThreadScroll: () => transcriptView.captureThreadScroll(),
+    restoreThreadScroll: () => transcriptView.restoreThreadScroll(),
     refreshApprovals: (...args) => controller.refreshApprovals(...args),
     refreshGit: (...args) => git.refreshAgenticGit(...args),
     render: (options: any = {}) => view.render({ preserveMessages: true, ...options }),
@@ -276,6 +278,11 @@ function createAgenticFeature(dependencies: any = {}) {
     if (agenticApiEventsBound) return;
     agenticApiEventsBound = true;
     const appApi = getAppApi();
+    appApi?.onAgenticDraftAccepted?.(event => {
+      if (!composerState.acceptStoredDraft(event) || event.workspaceId !== state.agenticWorkspaceId) return;
+      if (event.threadId === state.agenticThreadId) view.render({ preserveMessages: true });
+      else view.renderHistoryListMount();
+    });
     appApi?.onAgenticFollowUpState?.(controller.handleFollowUpState);
     appApi?.onAgenticSshConnectionState?.((event) => sshSheet.handleConnectionState(event));
     appApi?.onAgenticSshAuthPrompt?.((event) => sshSheet.handleAuthPrompt(event));
@@ -343,6 +350,7 @@ function createAgenticFeature(dependencies: any = {}) {
     resizePrompt: view.resizePrompt,
     addAttachmentFiles: controller.addAttachmentFiles,
     agenticModelLocked: workspace.agenticModelLocked,
+    setAgenticModel: composerState.setModel,
     agenticCapableModelRecords: modelService.agenticCapableModelRecords
   };
 

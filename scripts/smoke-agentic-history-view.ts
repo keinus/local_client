@@ -8,6 +8,76 @@ const { installElectronMock } = require('./smoke-agentic-ipc-local');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
+function checkConcurrentConversations() {
+  const { createAgenticHistoryView } = loadRendererModule(repoRoot, 'renderer/features/agentic/history-view.ts');
+  const { createAgenticTranscript } = loadRendererModule(repoRoot, 'renderer/features/agentic/transcript.ts');
+  const { createAgenticRunWorkspaceView } = loadRendererModule(repoRoot, 'renderer/features/agentic/run-workspace-view.ts');
+  const sharedEvents = loadRendererModule(repoRoot, 'renderer/shared/agentic-events.ts');
+  const start = (minute) => new Date(Date.UTC(2026, 10, 1, 9, minute)).toISOString();
+  const question = { requestId: 'choice', questions: [{ id: 'file', question: '어느 파일을 검토할까요?', options: [] }] };
+  const older: any = { runId: 'older', threadId: 'a', prompt: '', startedAt: start(1), status: 'running',
+    events: [{ type: 'todo_snapshot', output: { todos: [{ content: '로그 확인', status: 'in_progress' }] } }] };
+  const latest = { runId: 'latest', threadId: 'b', model: 'model-b', prompt: '검토할 자료 선택', startedAt: start(2), status: 'running',
+    events: [{ type: 'codex_user_input_requested', output: question }] };
+  const state: any = { agenticWorkspaceId: 'project', agenticRunning: true, agenticRuns: [older, latest],
+    agenticHistoryIndex: [{ ...older, prompt: '먼저 시작한 작업', model: 'model-a', status: 'completed' }],
+    agenticThreadId: 'b', agenticSelectedRunId: 'latest', agenticModel: 'default-model' };
+  const transcript = createAgenticTranscript({ state, ...sharedEvents, clipConversationText: text => text });
+  const runView = createAgenticRunWorkspaceView({ state, transcript, esc: String, escAttr: String, formatNumber: String });
+  const view = createAgenticHistoryView({ state, composerState: { listDrafts: () => [
+    { threadId: 'draft', text: '작성하던 요청', attachments: [], model: 'draft-model' }
+  ] }, esc: String, escAttr: String, runIdValue: transcript.agenticRunIdValue, runTitle: transcript.agenticRunTitle,
+    runTimeLabel: transcript.agenticRunTimeLabel, runPresentation: runView.agenticRunPresentation });
+  const rowFor = (html, attribute, id) => (html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) || [])
+    .find(row => row.includes(`${attribute}="${id}"`)) || '';
+  const runRow = id => rowFor(view.renderAgenticHistoryList(), 'data-agentic-run-id', id);
+  const runOrder = () => Array.from(view.renderAgenticHistoryList().matchAll(/data-agentic-run-id="([^"]+)"/g), match => match[1]);
+  assert.deepEqual(runOrder(), ['latest', 'older']);
+  older.updatedAt = start(3);
+  assert.deepEqual(runOrder(), ['latest', 'older'], 'background activity must not move a conversation ahead of a later user turn');
+  assert.match(runRow('older'), /model-a/, 'history metadata supplies the model when the live run has none');
+  assert.match(runRow('older'), />진행 중</);
+  assert.match(runRow('latest'), /aria-current="true"/);
+  assert.match(runRow('latest'), />답변 필요</, 'a live Codex question must be visible on its conversation row');
+  state.agenticTaskSearchQuery = '답변 필요';
+  assert.deepEqual(runOrder(), ['latest'], 'the visible conversation state must also be searchable');
+  state.agenticTaskSearchQuery = '';
+  const draft = rowFor(view.renderAgenticHistoryList(), 'data-agentic-draft-thread-id', 'draft');
+  assert.match(draft, /draft-model/);
+  assert.doesNotMatch(draft, /disabled/, 'other conversations must stay selectable during execution');
+  const runningDetails = runView.renderAgenticReviewSummary(older);
+  assert.match(runningDetails, /로그 확인/);
+  assert.match(runView.renderAgenticReviewSummary(latest), /어느 파일을 검토할까요\?/);
+  assert.doesNotMatch(runView.renderAgenticReviewSummary(latest), /로그 확인/);
+  older.status = 'waiting_approval';
+  const approval = { id: 'change', runId: 'older', status: 'pending', operation: 'execute', arguments: { command: 'npm test' } };
+  assert.match(runView.renderAgenticReviewSummary(older, [approval]), /npm test/);
+  assert.match(runRow('older'), />승인 필요</);
+  for (const [status, label] of [['failed', '실패'], ['cancelled', '중지됨'], ['completed', '완료']]) {
+    older.status = status;
+    assert.ok(runRow('older').includes('>' + label + '<'), 'missing conversation status ' + label);
+    assert.deepEqual(runOrder(), ['latest', 'older']);
+  }
+  older.completionEvidence = { taskStatus: 'incomplete', checks: [{ exitCode: 1 }] };
+  assert.match(runRow('older'), /작업 미완료 · 검증 실패/, 'a finished run must retain the specific verification outcome');
+  state.agenticRuns.unshift({ runId: 'follow-up', threadId: 'a', startedAt: start(4), prompt: '후속 요청', status: 'running' });
+  older.updatedAt = start(5);
+  assert.deepEqual(runOrder(), ['follow-up', 'latest'], 'a later user turn moves its thread; updates to the first turn cannot replace it');
+  assert.match(runRow('follow-up'), /먼저 시작한 작업/, 'a new turn keeps the original conversation title');
+
+  state.agenticEmptyThreadId = state.agenticThreadId = 'empty-thread';
+  state.agenticSelectedRunId = '';
+  const empty = rowFor(view.renderAgenticHistoryList(), 'data-agentic-draft-thread-id', 'empty-thread');
+  assert.match(empty, /aria-current="true"/);
+  assert.match(empty, /새 대화/);
+  assert.match(empty, /default-model/);
+  const sidebar = view.renderAgenticHistoryOverlay({ hasWorkspace: true });
+  assert.match(sidebar, /id="newAgenticConversationBtn"[^>]*>새 대화</);
+  assert.ok(sidebar.indexOf('class="agentic-history-project"') < sidebar.indexOf('id="newAgenticConversationBtn"'),
+    'the selected project must introduce its new conversation action and conversation list');
+  assert.doesNotMatch(runView.renderAgenticRunHeader({ run: latest }), /data-agentic-new-task|newAgenticConversationBtn/);
+}
+
 async function checkArchivedHistory() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-history-search-'));
   const electron = installElectronMock();
@@ -126,18 +196,19 @@ async function checkArchivedHistory() {
     assert.equal(await staleSelection, false, 'an earlier slow click must not displace the latest selection');
     assert.equal(state.agenticSelectedRunId, 'saved-100');
     composer.setText('실행 중인 작업의 초안');
+    state.agenticRuns.find(run => run.runId === 'saved-100').status = 'running';
     state.agenticRunning = true;
     assert.equal(await workspace.selectRun('saved-0'), true);
     assert.equal(workspace.selectedAgenticRun().finalText, '선택한 실행의 전체 결과');
     assert.equal(workspace.selectedAgenticRun().status, 'failed', 'an interrupted archival record must not become an active execution');
-    assert.equal(state.agenticThreadId, 'thread-100');
-    assert.equal(state.agenticRunId, 'saved-100');
-    assert.equal(state.agenticTaskDraft, '실행 중인 작업의 초안');
-    assert.deepEqual(Array.from(transcript.agenticConversationRuns(), (run: any) => run.runId), ['older-turn', 'saved-0'],
-      'a history preview must show the whole selected conversation while the composer stays on the running task');
-    state.agenticRunning = false;
-    workspace.selectRun('saved-0');
     assert.equal(state.agenticThreadId, 'thread-0');
+    assert.equal(state.agenticRunId, 'saved-0');
+    assert.equal(state.agenticTaskDraft, '이전 스레드에 남겨 둔 초안');
+    assert.equal(state.agenticRuns.find(run => run.runId === 'saved-100').status, 'running');
+    assert.equal(workspace.selectedAgenticRun().startedAt, '2025-01-01T00:00:00.000Z',
+      'opening an archived record without a start time must keep its known historical date');
+    assert.deepEqual(Array.from(transcript.agenticConversationRuns(), (run: any) => run.runId), ['older-turn', 'saved-0'],
+      'switching during another run must show the entire selected conversation');
     await workspace.refreshAgenticRuns();
     assert.equal(workspace.selectedAgenticRun().runId, 'saved-0', 'a recent-list refresh must preserve the open archived detail');
     await workspace.selectRun('saved-100');
@@ -180,6 +251,7 @@ async function checkArchivedHistory() {
 }
 
 async function main() {
+  checkConcurrentConversations();
   const { createAgenticHistoryView } = loadRendererModule(
     repoRoot,
     'renderer/features/agentic/history-view.ts'
@@ -227,9 +299,7 @@ async function main() {
   assert.equal(filtered[0].runId, 'run-2', 'history title search returned the wrong run');
 
   const overlay = historyView.renderAgenticHistoryOverlay({
-    hasWorkspace: true,
-    workspaceTitle: 'local_client',
-    newTaskDisabled: false
+    hasWorkspace: true
   });
   assert.match(overlay, /data-agentic-task-search/, 'history search input missing');
   assert.match(overlay, /aria-current="true"/, 'selected history row missing');
@@ -262,7 +332,7 @@ async function main() {
 
   state.agenticTaskSearchQuery = '찾을 수 없음';
   const emptySearch = historyView.renderAgenticHistoryList();
-  assert.match(emptySearch, /일치하는 작업이 없습니다/, 'filtered history empty state missing');
+  assert.match(emptySearch, /일치하는 대화가 없습니다/, 'filtered history empty state missing');
 
   projectState.agenticHistoryIndex = [
     ...state.agenticRuns,
@@ -273,7 +343,7 @@ async function main() {
     'a project-wide title match must be selectable without adding old details to the active run list');
   state.agenticTaskSearchQuery = '찾을 수 없음';
   projectState.agenticHistoryPending = 'index';
-  assert.doesNotMatch(historyView.renderAgenticHistoryList(), /일치하는 작업이 없습니다/, 'an unfinished search must not report an empty result');
+  assert.doesNotMatch(historyView.renderAgenticHistoryList(), /일치하는 대화가 없습니다/, 'an unfinished search must not report an empty result');
   projectState.agenticHistoryPending = '';
   projectState.agenticHistoryError = { kind: 'index' };
   assert.match(historyView.renderAgenticHistoryList(), /data-agentic-history-retry/, 'failed history requests must offer a retry');

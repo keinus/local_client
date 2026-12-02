@@ -10,4 +10,10 @@ function mergeRunStatus(previous: any = {}, incoming: any = {}) {
   return { status, statusDetail, status_detail: statusDetail };
 }
 
-module.exports = { mergeRunStatus };
+function ownsActiveExecution(run) {
+  const status = String(run?.status || '').trim().toLowerCase();
+  return status === 'running' || (status === 'waiting_approval' &&
+    (Boolean(run.approvalResumePendingId) || !(run.completedAt || run.completed_at)));
+}
+
+module.exports = { mergeRunStatus, ownsActiveExecution };

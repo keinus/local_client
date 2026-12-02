@@ -187,6 +187,7 @@ contextBridge.exposeInMainWorld('appApi', {
   cancelJob: (payload) => ipcRenderer.invoke('job:cancel', payload),
   abortChat: (payload) => ipcRenderer.invoke('provider:abort-chat', payload),
   onAgenticRunEvent: (listener) => subscribe('agentic:run-event', listener),
+  onAgenticDraftAccepted: (listener) => subscribe('agentic:draft-accepted', listener),
   onAgenticFollowUpState: (listener) => subscribe('agentic:follow-up-state', listener),
   onAgenticSshConnectionState: (listener) => subscribe('agentic:ssh-connection-state', listener),
   onAgenticSshAuthPrompt: (listener) => subscribe('agentic:ssh-auth-prompt', listener),

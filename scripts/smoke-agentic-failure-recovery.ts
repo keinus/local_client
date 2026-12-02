@@ -183,9 +183,11 @@ async function main() {
   }
   const firstRejection = await pendingRetry();
   workspace.selectRun(historical.runId);
+  assert.equal(state.agenticThreadId, 'other', 'opening another conversation must move its composer while a start request is pending');
+  assert.equal(state.agenticRunning, false, 'the selected conversation must derive its own busy state');
   firstRejection.rejectStart(new Error('rejected before acceptance'));
   await firstRejection.finished;
-  assert.equal(state.agenticSelectedRunId, historical.runId, 'late rejection must preserve the selected history preview');
+  assert.equal(state.agenticSelectedRunId, historical.runId, 'late rejection must preserve the selected conversation');
   assert.equal(state.agenticRuns.find(row => row.runId === firstRejection.runId)?.status, 'failed');
   const anotherRejection = await pendingRetry();
   await workspace.applyAgenticWorkspaceSelection({ id: 'project-b' }, { event: false });

@@ -1,4 +1,5 @@
 const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { rememberAgenticUserInput } = require('./user-input');
 
 const toggleBoundHosts = new WeakSet();
 const eventBoundHosts = new WeakSet();
@@ -371,10 +372,11 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       actions.selectAgenticWorkspace({ invoker: picker });
       return;
     }
-    if (target?.closest?.('#newAgenticConversationBtn, [data-agentic-new-task]')) {
+    if (target?.closest?.('#newAgenticConversationBtn')) {
       state.agenticTaskInboxOpen = false;
       state.agenticWorkspaceMenuOpen = '';
-      actions.startNewAgenticConversation();
+      const opened = actions.startNewAgenticConversation();
+      focusAfterHistorySelection(opened, () => document.getElementById('agenticTaskPrompt')?.focus({ preventScroll: true }));
       return;
     }
     const commandMenuItem = target?.closest?.('[data-agentic-command-menu-action]');
@@ -442,7 +444,9 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     void actions.answerUserInput(event.target);
   });
   host.addEventListener('input', (event) => {
-    if (event.target?.matches?.('[data-agentic-task-search]')) {
+    if (event.target?.matches?.('[data-question-id]')) {
+      rememberAgenticUserInput(state, event.target);
+    } else if (event.target?.matches?.('[data-agentic-task-search]')) {
       actions.searchHistory(event.target.value);
     } else if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
@@ -457,6 +461,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
   });
   host.addEventListener('change', (event) => {
+    if (event.target?.matches?.('[data-question-id]')) rememberAgenticUserInput(state, event.target);
     if (event.target?.id === 'agenticFileInput') {
       const files = event.target?.files;
       void actions.addAttachmentFiles(files);
@@ -465,7 +470,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     if (event.target?.id !== 'agenticModelSelect' || actions.agenticModelLocked()) return;
     const selectedModel = String(event.target.value || '').trim();
     if (!actions.agenticCapableModelRecords().some((row) => row.id === selectedModel)) return;
-    state.agenticModel = selectedModel;
+    actions.setAgenticModel(selectedModel);
     actions.render();
   });
   host.addEventListener('keydown', (event) => {

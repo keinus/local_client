@@ -20,6 +20,18 @@ function draftAttachments(rows) {
   });
 }
 
+function readSqliteDrafts(db, workspaceId) {
+  const selection = db.prepare('SELECT thread_id FROM agentic_draft_selection WHERE workspace_id = ?').get(workspaceId);
+  // Selecting d.* also allows read-only migration from databases created before the model column.
+  const rows = db.prepare(`SELECT d.*, a.payload FROM agentic_drafts d LEFT JOIN agentic_draft_attachments a USING (workspace_id, thread_id)
+    WHERE d.workspace_id = ? ORDER BY d.updated_at DESC`).all(workspaceId);
+  return {
+    activeThreadId: selection?.thread_id || '',
+    drafts: rows.map(row => ({ threadId: row.thread_id, token: row.token, text: row.prompt, model: row.model || '',
+      updatedAt: row.updated_at, attachments: row.payload ? JSON.parse(row.payload) : [] }))
+  };
+}
+
 function createAgenticDraftStore(dataRoot) {
   let connection = null;
 
@@ -33,7 +45,7 @@ function createAgenticDraftStore(dataRoot) {
         );
         CREATE TABLE IF NOT EXISTS agentic_drafts (
           workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL, token TEXT NOT NULL, prompt TEXT NOT NULL,
-          updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, thread_id)
+          model TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, thread_id)
         );
         CREATE TABLE IF NOT EXISTS agentic_draft_attachments (
           workspace_id TEXT NOT NULL, thread_id TEXT NOT NULL, payload TEXT NOT NULL,
@@ -41,6 +53,9 @@ function createAgenticDraftStore(dataRoot) {
           FOREIGN KEY (workspace_id, thread_id) REFERENCES agentic_drafts(workspace_id, thread_id) ON DELETE CASCADE
         );
       `);
+      if (!db.pragma('table_info(agentic_drafts)').some(column => column.name === 'model')) {
+        db.exec("ALTER TABLE agentic_drafts ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+      }
       connection = db;
       return connection;
     } catch (error) {
@@ -52,15 +67,7 @@ function createAgenticDraftStore(dataRoot) {
   function read(workspaceId) {
     workspaceId = asString({ workspaceId }, 'workspaceId', '', 160).trim();
     if (!workspaceId) throw new Error('workspace_required');
-    const db = database();
-    const selection = db.prepare('SELECT thread_id FROM agentic_draft_selection WHERE workspace_id = ?').get(workspaceId);
-    const rows = db.prepare(`SELECT d.thread_id AS threadId, d.token, d.prompt AS text, d.updated_at AS updatedAt, a.payload
-      FROM agentic_drafts d LEFT JOIN agentic_draft_attachments a USING (workspace_id, thread_id)
-      WHERE d.workspace_id = ? ORDER BY d.updated_at DESC`).all(workspaceId);
-    return {
-      activeThreadId: selection?.thread_id || '',
-      drafts: rows.map(({ payload, ...draft }) => ({ ...draft, attachments: payload ? JSON.parse(payload) : [] }))
-    };
+    return readSqliteDrafts(database(), workspaceId);
   }
 
   function save(input) {
@@ -79,11 +86,14 @@ function createAgenticDraftStore(dataRoot) {
     }
     const token = asString(input, 'token', '', 160);
     if (!token || typeof input.text !== 'string') throw new Error('invalid_draft:content');
+    const model = input.model === undefined ? null : asString(input, 'model', '', 256).trim();
     const attachments = input.attachments === undefined ? undefined : draftAttachments(input.attachments);
     db.transaction(() => {
-      db.prepare(`INSERT INTO agentic_drafts (workspace_id, thread_id, token, prompt, updated_at) VALUES (?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO agentic_drafts (workspace_id, thread_id, token, prompt, model, updated_at)
+        VALUES (@workspaceId, @threadId, @token, @text, COALESCE(@model, ''), @updatedAt)
         ON CONFLICT (workspace_id, thread_id) DO UPDATE SET token = excluded.token, prompt = excluded.prompt,
-          updated_at = excluded.updated_at`).run(workspaceId, threadId, token, input.text, Date.now());
+          model = COALESCE(@model, agentic_drafts.model), updated_at = excluded.updated_at`)
+        .run({ workspaceId, threadId, token, text: input.text, model, updatedAt: Date.now() });
       if (!attachments) return;
       if (attachments.length) {
         db.prepare(`INSERT INTO agentic_draft_attachments (workspace_id, thread_id, payload) VALUES (?, ?, ?)
@@ -130,13 +140,8 @@ function createWorkspaceAgenticDraftStore(dataRoot, openHistory) {
     const db = new Database(file, { readonly: true, fileMustExist: true });
     try {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agentic_drafts'").get()) return null;
-      const activeThreadId = db.prepare('SELECT thread_id FROM agentic_draft_selection WHERE workspace_id = ?').get(workspaceId)?.thread_id || '';
-      const drafts = db.prepare(`SELECT d.thread_id AS threadId, d.token, d.prompt AS text, d.updated_at AS updatedAt, a.payload
-        FROM agentic_drafts d LEFT JOIN agentic_draft_attachments a USING (workspace_id, thread_id)
-        WHERE d.workspace_id = ? ORDER BY d.updated_at DESC`).all(workspaceId);
-      return activeThreadId || drafts.length ? {
-        activeThreadId, drafts: drafts.map(({ payload, ...draft }) => ({ ...draft, attachments: payload ? JSON.parse(payload) : [] }))
-      } : null;
+      const state = readSqliteDrafts(db, workspaceId);
+      return state.activeThreadId || state.drafts.length ? state : null;
     } finally {
       db.close();
     }
@@ -195,9 +200,10 @@ function createWorkspaceAgenticDraftStore(dataRoot, openHistory) {
         if (input.empty !== true) {
           const token = asString(input, 'token', '', 160);
           if (!token || typeof input.text !== 'string') throw new Error('invalid_draft:content');
+          const model = asString(input, 'model', previous?.model || '', 256).trim();
           const attachmentKey = input.attachments === undefined ? previous?.attachmentKey || ''
             : await saveAttachments(files, draftAttachments(input.attachments));
-          drafts.unshift({ threadId, token, text: input.text, attachmentKey, updatedAt: Date.now() });
+          drafts.unshift({ threadId, token, text: input.text, model, attachmentKey, updatedAt: Date.now() });
         }
         state.drafts = drafts;
         return Boolean(previous) || input.empty !== true;

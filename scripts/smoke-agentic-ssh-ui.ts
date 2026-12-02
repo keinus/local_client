@@ -12,6 +12,7 @@ const { createAgenticSshConnectionSheet } = loadRendererModule(
 async function main() {
   const state: any = { agenticRunning: false, agenticAttachmentPendingCount: 0, agenticWorkspaceId: '', agenticSshFlow: {} };
   let renders = 0;
+  let reconnectRequest = null;
   const api = {
     async listAgenticSshTargets() {
       return { targets: [{ id: 'dev', label: 'devbox', hostLabel: 'dev.internal', username: 'deploy', port: 22, transport: 'proxy_command' }] };
@@ -19,7 +20,11 @@ async function main() {
     async listAgenticWorkspaces() {
       return { workspaces: [{ id: 'ws_recent', kind: 'ssh', displayName: 'project', targetLabel: 'devbox', rootLabel: '/srv/project' }] };
     },
-    async cancelAgenticSshConnection() { return { ok: true }; }
+    async cancelAgenticSshConnection() { return { ok: true }; },
+    async reconnectAgenticWorkspace(request) {
+      reconnectRequest = request;
+      return { ok: true, connection: { state: 'connected' } };
+    }
   };
   const sheet = createAgenticSshConnectionSheet({
     state,
@@ -44,6 +49,10 @@ async function main() {
   assert.match(html, /devbox/);
   assert.match(html, /proxy_command/);
   assert.match(html, /SSH config/);
+  await sheet.handleAction({ getAttribute: (name) => name === 'data-agentic-ssh-action' ? 'recent' : 'ws_recent' });
+  assert.equal(reconnectRequest?.workspaceId, 'ws_recent');
+  assert.equal(reconnectRequest?.reuseConnection, true, 'opening a recent project must keep its existing SSH connection');
+  await sheet.open();
   sheet.handleHostPrompt({
     challengeId: 'host-1',
     connectionAttemptId: 'attempt-1',

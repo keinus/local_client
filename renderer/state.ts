@@ -164,6 +164,7 @@ function createRendererState(options: any = {}) {
     agenticGitWorktreeName: '',
     agenticGitWorktreeBase: '',
     agenticThreadId: initialAgenticThreadId,
+    agenticEmptyThreadId: '',
     agenticModel: 'local-mvp-model',
     agenticTaskDraft: '',
     agenticDraftsByContext: {},

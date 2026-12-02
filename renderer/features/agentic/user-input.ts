@@ -11,13 +11,24 @@ function pendingAgenticUserInput(events) {
   return pending.values().next().value || null;
 }
 
-function renderAgenticUserInput(request, runId, { esc, escAttr }) {
+function rememberAgenticUserInput(state, field) {
+  const form = field.closest('[data-agentic-user-input]');
+  if (!form || form.dataset.runId !== state.agenticRunId) return;
+  const run = state.agenticRuns.find(row => (row.runId || row.run_id) === form.dataset.runId);
+  if (!run || (run.threadId || run.thread_id) !== state.agenticThreadId) return;
+  const requestId = form.dataset.requestId;
+  if (run.userInputDraft?.requestId !== requestId) run.userInputDraft = { requestId, answers: Object.create(null) };
+  run.userInputDraft.answers[field.dataset.questionId] = field.value;
+}
+
+function renderAgenticUserInput(request, runId, { esc, escAttr }, draft = null) {
   if (!request) return '';
   const fields = request.questions.map((question, index) => {
     const fieldId = 'agenticUserInputQuestion-' + index;
-    const options = question.options.map(option => `<option value="${escAttr(option.label)}">${esc(option.label)}${option.description ? ` · ${esc(option.description)}` : ''}</option>`).join('');
+    const answer = draft?.requestId === request.requestId && Object.hasOwn(draft.answers, question.id) ? draft.answers[question.id] : '';
+    const options = question.options.map(option => `<option value="${escAttr(option.label)}"${option.label === answer ? ' selected' : ''}>${esc(option.label)}${option.description ? ` · ${esc(option.description)}` : ''}</option>`).join('');
     const fieldAttrs = `id="${fieldId}" data-question-id="${escAttr(question.id)}" required`;
-    const textInput = `<input ${fieldAttrs} autocomplete="off" maxlength="8000"`;
+    const textInput = `<input ${fieldAttrs} autocomplete="off" maxlength="8000" value="${escAttr(answer)}"`;
     const field = !options
       ? `${textInput} />`
       : question.isOther
@@ -32,4 +43,4 @@ function renderAgenticUserInput(request, runId, { esc, escAttr }) {
   </form>`;
 }
 
-module.exports = { pendingAgenticUserInput, renderAgenticUserInput };
+module.exports = { pendingAgenticUserInput, rememberAgenticUserInput, renderAgenticUserInput };

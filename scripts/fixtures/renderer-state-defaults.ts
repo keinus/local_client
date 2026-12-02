@@ -164,6 +164,7 @@ const stateDefaults = {
   agenticGitWorktreeName: '',
   agenticGitWorktreeBase: '',
   agenticThreadId: 'agentic-fixed',
+  agenticEmptyThreadId: '',
   agenticModel: 'local-mvp-model',
   agenticTaskDraft: '',
   agenticDraftsByContext: {},

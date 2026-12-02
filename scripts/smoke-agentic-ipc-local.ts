@@ -52,6 +52,62 @@ function installElectronMock() {
   };
 }
 
+function registerLocalAgenticIpc(dataRoot, baseUrl, { model = 'oss-test', sshConnectionController = undefined } = {}) {
+  const { registerIpc } = require('../src/ipc');
+  return registerIpc({ dataRoot, logFile: path.join(dataRoot, 'test.log'),
+    runtimeState: { appliedConfig: { upstream: { baseUrl, model }, apiPaths: {},
+      rag: { enabledDefault: false }, wiki: {}, agentic: { rag: { enabled: false } } }, upstreamToken: '' },
+    historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} },
+    sshConnectionController });
+}
+
+async function verifyConcurrentModels(invoke, upstream, workspaceId, sentRunEvents) {
+  const first = { workspaceId, threadId: 'multi-a', runId: 'ipc-multi-a', model: 'oss-model-a', prompt: 'FIRST_MODEL_REQUEST' };
+  const second = { workspaceId, threadId: 'multi-b', runId: 'ipc-multi-b', model: 'oss-model-b', prompt: 'SECOND_MODEL_REQUEST' };
+  const waitForRequest = (run) => waitFor(() => upstream.requests.find(row => JSON.stringify(row.body.input).includes(run.prompt)), 20000);
+  const waitForTerminal = (run) => waitFor(() => sentRunEvents.find(({ channel, payload }) =>
+    channel === 'agentic:run-event' && payload.runId === run.runId && payload.event.type === 'run_terminal')?.payload, 20000);
+
+  await invoke('save-draft', { ...first, text: first.prompt, token: 'revision-a' });
+  assert.equal((await invoke('start-run', { ...first, draftToken: 'revision-a' })).accepted, true);
+  assert(sentRunEvents.some(({ channel, payload }) => channel === 'agentic:draft-accepted' && payload.workspaceId === workspaceId
+    && payload.threadId === first.threadId && payload.draftToken === 'revision-a'), 'acceptance must notify the renderer that restored the draft');
+  const firstRequest = await waitForRequest(first);
+  assert.equal((await invoke('start-run', second)).accepted, true);
+  const secondRequest = await waitForRequest(second);
+  assert.equal(firstRequest.closed, false, 'A must stay connected while B reaches the same provider');
+  assert.equal(secondRequest.closed, false);
+  assert.equal(firstRequest.url, secondRequest.url);
+  assert.equal(firstRequest.body.model, first.model);
+  assert.equal(secondRequest.body.model, second.model);
+  assert(!JSON.stringify(secondRequest.body.input).includes(first.prompt), 'B must start with its own conversation history');
+  for (const run of [first, second]) {
+    const { runs } = await invoke('list-runs', { workspaceId, threadId: run.threadId, threadScoped: true });
+    assert.deepEqual(runs.map(row => [row.runId, row.model, row.status]), [[run.runId, run.model, 'running']]);
+  }
+  const page = await invoke('list-runs', { workspaceId, limit: 1 });
+  assert.equal(page.runs.length, 1);
+  const allActive = [...page.runs, ...(page.additionalActiveRuns || [])].filter(row => row.status === 'running');
+  assert.deepEqual(allActive.map(row => row.runId).sort(), [first.runId, second.runId],
+    'reopening a project must discover every active run even with a single history row per page');
+
+  assert.equal((await invoke('cancel-run', first)).ok, true);
+  const cancelled = await waitForTerminal(first);
+  assert.equal(cancelled.workspaceId, workspaceId);
+  assert.equal(cancelled.threadId, first.threadId);
+  await waitFor(() => firstRequest.closed, 8000);
+  assert.equal((await invoke('get-run', first)).run.status, 'cancelled');
+  assert.equal((await invoke('get-run', second)).run.status, 'running');
+  assert.equal(secondRequest.closed, false, 'stopping A must leave the B response stream open');
+  replyCodexText(secondRequest.res, 'SECOND_MODEL_RESULT');
+  const completed = await waitForTerminal(second);
+  assert.equal(completed.workspaceId, workspaceId);
+  assert.equal(completed.threadId, second.threadId);
+  const { run } = await invoke('get-run', second);
+  assert.equal(run.status, 'completed', run.error);
+  assert.equal(run.finalText, 'SECOND_MODEL_RESULT');
+}
+
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ipc-'));
@@ -79,7 +135,6 @@ async function main() {
   });
   let lifecycle;
   try {
-    const { registerIpc } = require('../src/ipc');
     const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
     const { saveWorkspaceAgenticRun, getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
     const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
@@ -90,11 +145,7 @@ async function main() {
         { type: 'tool_result', step: 1, callId: 'validation', tool: 'terminal', output: { stdout: 'workspace' } }
       ],
       startedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
-    const register = (root, sshConnectionController = undefined) => registerIpc({ dataRoot: root, logFile: path.join(root, 'test.log'),
-      runtimeState: { appliedConfig: { upstream: { baseUrl: upstream.baseUrl, model: 'oss-test' }, apiPaths: {},
-        rag: { enabledDefault: false }, wiki: {}, agentic: { rag: { enabled: false } } }, upstreamToken: '' },
-      historyStore: { getStoreMode: () => 'memory', getStorePath: () => '', appendMessage: () => {}, appendTurn: () => {} },
-      sshConnectionController });
+    const register = (root, sshConnectionController = undefined) => registerLocalAgenticIpc(root, upstream.baseUrl, { sshConnectionController });
     lifecycle = register(dataRoot);
     const invoke = (name, payload) => electronMock.handlers.get('agentic:' + name)({}, payload);
     const draftContext = { workspaceId: workspace.id, threadId: 'ipc-thread' };
@@ -126,6 +177,7 @@ async function main() {
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('Codex fixture answer'));
 
     mode = 'hold';
+    await verifyConcurrentModels(invoke, upstream, workspace.id, electronMock.sentRunEvents);
     const queueScope = { workspaceId: workspace.id, threadId: 'queue-thread' };
     const activeFollowUp = { ...queueScope, runId: 'ipc-queue-active' };
     const changeFollowUps = (action, payload = {}) => invoke('follow-ups', { ...activeFollowUp, ...payload, action });
@@ -230,16 +282,7 @@ async function main() {
     assert.equal((await invoke('get-run', questionScope)).run.status, 'running');
     assert.equal(upstream.requests.length, beforePlan + 1);
     assert.match(JSON.stringify(upstream.requests[beforePlan].body.input), /Plan Mode/i, 'the provider must receive the native plan instructions');
-    const answer = { ...questionScope, requestId: question.requestId, answers: { method: 'A custom method' } };
-    assert.throws(() => invoke('answer-user-input', { ...answer, threadId: 'wrong-thread' }), /agentic_user_input_expired/);
-    assert.deepEqual(await invoke('answer-user-input', answer), { ok: true });
-    assert.throws(() => invoke('answer-user-input', answer), /agentic_user_input_expired/);
-    const plan = await waitForRun(questionScope.runId);
-    assert.equal(plan.status, 'completed', plan.error);
-    assert.match(plan.finalText, /Native plan/);
-    assert.match(JSON.stringify(upstream.requests.at(-1).body.input), /A custom method/);
-    assert.equal(plan.events.filter(event => event.type === 'codex_thread').length, 1);
-    assert(plan.events.some(event => event.type === 'codex_user_input_resolved'));
+    assert.equal(upstream.requests[beforePlan].body.model, 'oss-test');
 
     mode = 'review';
     const git = (args) => execFileSync('git', args, { cwd: workspaceRoot, stdio: 'pipe' });
@@ -248,10 +291,26 @@ async function main() {
     git(['add', '--', 'review.txt']);
     git(['-c', 'user.name=IPC fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'review baseline']);
     fs.writeFileSync(path.join(workspaceRoot, 'review.txt'), 'After review\n');
-    await invoke('start-run', { workspaceId: workspace.id, threadId: 'review-thread', runId: 'ipc-review', prompt: '/review', model: 'oss-test' });
+    await invoke('start-run', { workspaceId: workspace.id, threadId: 'review-thread', runId: 'ipc-review', prompt: '/review', model: 'oss-review' });
     const review = await waitForRun('ipc-review');
     assert.equal(review.status, 'completed', review.error);
     assert.match(review.finalText, /IPC_REVIEW_DONE/);
+    assert.equal(upstream.requests.at(-1).body.model, 'oss-review');
+    assert.equal(upstream.requests.at(-1).url, upstream.requests[beforePlan].url);
+    assert.equal((await invoke('get-run', questionScope)).run.status, 'running', 'a review on a second model must complete while the plan waits for its answer');
+
+    mode = 'plan-question';
+    const answer = { ...questionScope, requestId: question.requestId, answers: { method: 'A custom method' } };
+    assert.throws(() => invoke('answer-user-input', { ...answer, threadId: 'wrong-thread' }), /agentic_user_input_expired/);
+    assert.deepEqual(await invoke('answer-user-input', answer), { ok: true });
+    assert.throws(() => invoke('answer-user-input', answer), /agentic_user_input_expired/);
+    const plan = await waitForRun(questionScope.runId);
+    assert.equal(plan.status, 'completed', plan.error);
+    assert.match(plan.finalText, /Native plan/);
+    assert.match(JSON.stringify(upstream.requests.at(-1).body.input), /A custom method/);
+    assert.equal(upstream.requests.at(-1).body.model, 'oss-test');
+    assert.equal(plan.events.filter(event => event.type === 'codex_thread').length, 1);
+    assert(plan.events.some(event => event.type === 'codex_user_input_resolved'));
 
     await invoke('save-draft', { ...draftContext, active: true });
     const imageDraft = { kind: 'image', name: 'draft.png', mime: 'image/png', dataUrl: 'data:image/png;base64,YQ==' };
@@ -304,7 +363,7 @@ async function main() {
     const sshHistory = await invoke('list-runs', { workspaceId: ssh.id });
     assert.deepEqual(sshHistory.runs.map(row => [row.runId, row.status]), [['ssh-current', 'completed']]);
 
-    console.log('PASS: Electron IPC resumes native Codex, runs review and plan, replies in the same turn, and clears a persisted goal');
+    console.log('PASS: Electron IPC runs concurrent models at one endpoint, stops one conversation independently, resumes native Codex, runs review and plan, and clears a persisted goal');
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');
     await upstream.close();
@@ -314,4 +373,4 @@ async function main() {
 }
 
 if (require.main === module) void main().catch((error) => { console.error('SMOKE FAIL:', error); process.exitCode = 1; });
-module.exports = { installElectronMock, waitFor };
+module.exports = { installElectronMock, registerLocalAgenticIpc, waitFor };

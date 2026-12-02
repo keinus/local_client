@@ -1,4 +1,5 @@
 const { applyAgenticFollowUpSnapshot } = require('./follow-ups');
+const { ownsActiveExecution } = require('../../../src/agentic/runStatus');
 
 function createAgenticThreadId() {
   return `agentic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -13,7 +14,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     modelService,
     storage,
     getAppApi,
-    resetOutputScrollState,
+    captureThreadScroll,
+    restoreThreadScroll,
     refreshApprovals,
     refreshGit,
     render,
@@ -107,9 +109,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function rebuildAgenticRunSequenceWatermarks(runs) {
+    const previous = state.agenticRunLastSequenceById || {};
     state.agenticRunLastSequenceById = Object.fromEntries(
       (Array.isArray(runs) ? runs : [])
-        .map((run) => [agenticRunIdValue(run), agenticRunLastSequence(run)])
+        .map((run) => {
+          const id = agenticRunIdValue(run);
+          return [id, Math.max(previous[id] || 0, agenticRunLastSequence(run))];
+        })
         .filter(([runId, sequence]) => runId && Number(sequence) > 0)
     );
   }
@@ -122,6 +128,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
       .find((row) => (
         agenticRunWorkspaceId(row) === currentWorkspaceId &&
         agenticRunThreadId(row) === wantedThreadId &&
+        !row.startRejected &&
         String(row?.model || '').trim()
       ));
     return String(run?.model || '').trim();
@@ -134,7 +141,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
   function resolveAgenticModelSelection() {
     const lockedModel = agenticThreadModel();
     if (lockedModel) return lockedModel;
-    const current = String(state.agenticModel || '').trim();
+    const current = String(composerState?.sync?.()?.model || state.agenticModel || '').trim();
     const capable = agenticCapableModelRecords();
     return capable.find((row) => row.id === current)?.id || defaultAgenticModelId();
   }
@@ -162,16 +169,30 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function runningAgenticRunInThread(threadId) {
-    return state.agenticRuns?.find(run => agenticRunThreadId(run) === threadId && String(run.status || '').trim().toLowerCase() === 'running') || null;
+    return state.agenticRuns?.find(run => agenticRunThreadId(run) === threadId && ownsActiveExecution(run)) || null;
+  }
+
+  function workspaceHasActiveRun() {
+    return Boolean(state.agenticRunning || state.agenticRuns?.some(ownsActiveExecution));
   }
 
   function activateAgenticThread(threadId, runId) {
+    const changed = state.agenticThreadId !== threadId;
+    if (changed) captureThreadScroll?.();
     composerState?.activate(threadId);
     state.agenticThreadId = threadId;
     const running = runningAgenticRunInThread(threadId);
     state.agenticRunId = agenticRunIdValue(running) || runId;
     state.agenticRunning = Boolean(running);
+    state.agenticCanceling = Boolean(running?.cancelPending);
     state.agenticModel = resolveAgenticModelSelection();
+    if (changed) {
+      state.agenticCommandMenuOpen = false;
+      state.agenticCenterView = 'conversation';
+      const run = running || state.agenticRuns?.find(row => agenticRunIdValue(row) === runId);
+      state.agenticRunEvents = (run?.agenticEvents || run?.events || []).slice(-120);
+      restoreThreadScroll?.();
+    }
   }
 
   function explicitlySelectedAgenticRun() {
@@ -208,7 +229,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     if (request !== selectionRequest) return false;
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
     const previousWorkspaceKind = String(state.agenticWorkspaceKind || 'local');
-    if (previousWorkspaceId && previousWorkspaceId !== workspaceId && previousWorkspaceKind === 'ssh') {
+    if (previousWorkspaceId && previousWorkspaceId !== workspaceId && previousWorkspaceKind === 'ssh' &&
+        !workspaceHasActiveRun()) {
       void getAppApi()?.disconnectAgenticWorkspace?.({ workspaceId: previousWorkspaceId }).catch(() => {});
     }
     state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
@@ -216,6 +238,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const threadId = savedThreadId || (!needsNewThread && state.agenticThreadId) || createAgenticThreadId();
     restoredThreadId = savedThreadId || '';
     preserveSelectedThread = Boolean(savedThreadId) || savedThreadId === null;
+    captureThreadScroll?.();
     if (composerState) composerState.activate(threadId, workspaceId);
     else {
       state.agenticWorkspaceId = workspaceId;
@@ -237,7 +260,12 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticHistoryError = null;
     state.agenticRunId = '';
     state.agenticSelectedRunId = '';
+    state.agenticEmptyThreadId = '';
+    state.agenticRunning = false;
+    state.agenticCanceling = false;
     state.agenticRunLastSequenceById = {};
+    state.agenticFinalReplayChunksByRunId = {};
+    restoreThreadScroll?.();
     state.agenticApprovals = [];
     state.agenticApprovalBusyIds = [];
     state.agenticFinalizedApprovalIds = [];
@@ -275,11 +303,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
     if (!state.agenticWorkspaceId || typeof appApi?.listAgenticRuns !== 'function') return;
     const workspaceId = String(state.agenticWorkspaceId || '').trim();
     const refreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
+    const selectionAtRequest = selectionGeneration;
+    const sequencesAtRequest = state.agenticRunLastSequenceById || {};
     state.agenticRunsRefreshGeneration = refreshGeneration;
     if (options.restoreDraft && composerState) {
       const threadId = await composerState.loadWorkspace(workspaceId);
       if (state.agenticWorkspaceId !== workspaceId || state.agenticRunsRefreshGeneration !== refreshGeneration) return;
-      if (threadId) {
+      if (threadId && selectionGeneration === selectionAtRequest) {
         restoredThreadId = threadId;
         preserveSelectedThread = true;
         composerState.activate(threadId, workspaceId);
@@ -332,25 +362,29 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticHistoryIndex = null;
     indexRequest = null;
     if (state.agenticHistoryPending === 'index') state.agenticHistoryPending = '';
-    const selectedId = String(Object.prototype.hasOwnProperty.call(options, 'selectedRunId')
+    const selectedId = String(selectionGeneration === selectionAtRequest && Object.prototype.hasOwnProperty.call(options, 'selectedRunId')
       ? options.selectedRunId
       : state.agenticSelectedRunId || state.agenticRunId || '').trim();
     const localRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const localRunById = new Map(localRuns.map((run) => [agenticRunIdValue(run), run]).filter(([id]) => id));
-    const activeRun = state.agenticRunning ? activeAgenticRun() : null;
-    let runs = Array.isArray(out?.runs) ? out.runs : [];
-    runs = runs.map((run) => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))));
-    if (activeRun) {
-      const activeId = agenticRunIdValue(activeRun);
-      if (activeId && !runs.some((run) => agenticRunIdValue(run) === activeId)) {
-        runs = [activeRun, ...runs];
-      }
-    }
-    state.agenticRuns = runs.slice(0, 100);
+    const page = [...out.runs, ...(out.additionalActiveRuns || [])];
+    const pageIds = new Set(page.map(agenticRunIdValue));
+    const arrivedDuringRefresh = row => {
+      const id = agenticRunIdValue(row);
+      return (state.agenticRunLastSequenceById?.[id] || 0) > (sequencesAtRequest[id] || 0);
+    };
+    state.agenticRuns = [
+      ...localRuns.filter(row => !pageIds.has(agenticRunIdValue(row)) && (ownsActiveExecution(row) || arrivedDuringRefresh(row))),
+      ...page.map(run => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))))
+    ];
     if (threadToRestore && state.agenticThreadId === threadToRestore) {
       const recentIds = new Set(state.agenticRuns.map(run => agenticRunIdValue(run)));
       state.agenticRuns.push(...[restoredRun, ...restoredContext].filter(run => agenticRunThreadId(run) === threadToRestore
         && !recentIds.has(agenticRunIdValue(run))));
+      if (!state.agenticRuns.some(run => agenticRunThreadId(run) === threadToRestore)) state.agenticEmptyThreadId = threadToRestore;
+    }
+    if (state.agenticEmptyThreadId && state.agenticRuns.some(row => agenticRunThreadId(row) === state.agenticEmptyThreadId)) {
+      state.agenticEmptyThreadId = '';
     }
     const previousSelection = localRunById.get(selectedId);
     if (state.agenticHistoryHasMore && previousSelection) {
@@ -369,6 +403,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const runningRun = runningAgenticRunInThread(currentThreadId);
     const activeId = agenticRunIdValue(runningRun);
     state.agenticRunning = Boolean(activeId);
+    state.agenticCanceling = Boolean(runningRun?.cancelPending);
     if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
       state.agenticSelectedRunId = selectedId;
     } else if (activeId) {
@@ -398,51 +433,50 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function startNewAgenticConversation() {
-    if (state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    if (!state.agenticWorkspaceId) return false;
     resetHistorySearch();
     capturePrompt?.();
     composerState?.sync();
-    const threadId = createAgenticThreadId();
+    const previousBlank = state.agenticEmptyThreadId;
+    const previousDraft = previousBlank && composerState?.listDrafts().find(draft => draft.threadId === previousBlank);
+    const reuseBlank = previousBlank && !previousDraft?.text.trim() && !previousDraft?.attachments.length && !previousDraft?.attachmentPendingCount &&
+      !state.agenticRuns?.some(run => agenticRunThreadId(run) === previousBlank);
+    const threadId = reuseBlank ? previousBlank : createAgenticThreadId();
     preserveSelectedThread = true;
-    composerState?.activate(threadId);
-    state.agenticThreadId = threadId;
-    state.agenticCommandMenuOpen = false;
+    state.agenticEmptyThreadId = threadId;
+    activateAgenticThread(threadId, '');
+    if (!reuseBlank) state.agenticModel = defaultAgenticModelId();
     state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
-    state.agenticRunId = '';
     state.agenticSelectedRunId = '';
-    state.agenticRunLastSequenceById = {};
-    state.agenticCanceling = false;
-    state.agenticModel = defaultAgenticModelId();
-    state.agenticFinalReplayChunksByRunId = {};
-    resetOutputScrollState();
+    state.agenticCenterView = 'conversation';
+    state.agenticTaskInboxOpen = false;
+    state.agenticWorkspaceMenuOpen = '';
     render({ preserveMessages: false });
-    const workspaceId = state.agenticWorkspaceId;
-    void refreshAgenticRuns({ autoSelect: false }).catch(() => {
-      if (state.agenticWorkspaceId !== workspaceId) return;
-      state.agenticComposerNotice = '작업 기록을 불러오지 못했습니다. 작성 중인 초안은 유지됩니다.';
-      render();
-    });
+    if (!reuseBlank) {
+      const workspaceId = state.agenticWorkspaceId;
+      void refreshAgenticRuns({ autoSelect: false }).catch(() => {
+        if (workspaceId !== state.agenticWorkspaceId || threadId !== state.agenticThreadId) return;
+        state.agenticComposerNotice = '작업 기록을 불러오지 못했습니다. 작성 중인 초안은 유지됩니다.';
+        render();
+      });
+    }
+    return true;
   }
 
   function selectLoadedRun(run) {
     capturePrompt?.();
     composerState?.sync();
-    const blocked = state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun());
     state.agenticSelectedRunId = agenticRunIdValue(run);
-    if (!blocked) {
-      const threadId = agenticRunThreadId(run) || state.agenticThreadId;
-      activateAgenticThread(threadId, state.agenticSelectedRunId);
-    }
+    preserveSelectedThread = true;
+    activateAgenticThread(agenticRunThreadId(run) || state.agenticThreadId, state.agenticSelectedRunId);
     state.agenticTaskInboxOpen = false;
     resetHistorySearch();
     state.agenticWorkspaceMenuOpen = '';
-    resetOutputScrollState();
     render({ preserveMessages: false });
     return true;
   }
 
   function selectRun(runId) {
-    if (Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
     const run = state.agenticRuns?.find(row => agenticRunIdValue(row) === runId);
     const summary = run || state.agenticHistoryIndex?.find(row => agenticRunIdValue(row) === runId);
     if (!summary) return false;
@@ -468,20 +502,20 @@ function createAgenticWorkspace(dependencies: any = {}) {
       if (selectionGeneration !== generation || state.agenticWorkspaceId !== workspaceId) return false;
       const run = out?.run;
       if (agenticRunIdValue(run) !== runId || (threadId && agenticRunThreadId(run) !== threadId)) throw new Error('history_run_missing');
-      if (Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
       const loaded = state.agenticRuns || [];
       const context = new Map((out.threadRuns || []).filter(row => agenticRunThreadId(row) === threadId)
         .map(row => [agenticRunIdValue(row), row]));
       context.set(runId, run);
       const preferHistory = row => {
         const saved = context.get(agenticRunIdValue(row));
-        return saved?.status === 'running' ? mergeAgenticRunPreservingLocal(saved, row) : saved || row;
+        if (!saved) return row;
+        return ownsActiveExecution(saved) || ownsActiveExecution(row) ? mergeAgenticRunPreservingLocal(saved, row) : saved;
       };
       const recent = loaded.slice(0, 100).map(preferHistory);
       const runningThread = state.agenticRunning ? state.agenticThreadId : '';
       for (const row of loaded.slice(100)) {
         const rowThread = agenticRunThreadId(row);
-        if (rowThread === threadId || (runningThread && rowThread === runningThread) || agenticRunIdValue(row) === state.agenticRunId) {
+        if (rowThread === threadId || ownsActiveExecution(row) || (runningThread && rowThread === runningThread) || agenticRunIdValue(row) === state.agenticRunId) {
           context.set(agenticRunIdValue(row), preferHistory(row));
         }
       }
@@ -501,17 +535,16 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function selectDraft(threadId) {
-    if (state.agenticRunning || transcript.agenticInputBlocked?.(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0) return false;
-    if (!composerState?.listDrafts().some((draft) => draft.threadId === threadId)) return false;
+    if (!threadId || (threadId !== state.agenticEmptyThreadId && !composerState?.listDrafts().some((draft) => draft.threadId === threadId))) return false;
     const run = state.agenticRuns?.find(row => agenticRunThreadId(row) === threadId)
       || state.agenticHistoryIndex?.find(row => agenticRunThreadId(row) === threadId);
     if (run) return selectRun(agenticRunIdValue(run));
     capturePrompt?.();
+    preserveSelectedThread = true;
     activateAgenticThread(threadId, '');
     state.agenticSelectedRunId = state.agenticRunId;
     state.agenticTaskInboxOpen = false;
     resetHistorySearch();
-    resetOutputScrollState();
     render({ preserveMessages: false });
     return true;
   }
@@ -603,6 +636,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     agenticRunMatchesCurrentThread,
     selectedAgenticRun,
     activeAgenticRun,
+    workspaceHasActiveRun,
     explicitlySelectedAgenticRun,
     latestCurrentThreadAgenticRun,
     agenticTodoPanelRun,

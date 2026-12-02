@@ -239,6 +239,8 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
   const seen = new Set(rows.map(agenticEventFingerprint));
   const seenSequences = new Set(rows.map(agenticEventIpcSequence).filter((sequence) => sequence > 0));
   const incoming = canonicalAgenticEventList(remoteEvents);
+  const snapshotOrder = new Map(incoming.map((event, index) => [agenticEventIpcSequence(event), index]));
+  const hasLocalSequences = seenSequences.size > 0;
   let incomingImageEvent = null;
   for (const event of incoming) {
     if (agenticImageEvent(event)) incomingImageEvent = event;
@@ -297,7 +299,17 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
         continue;
       }
     }
+    const previousLength = rows.length;
     rows = mergeAgenticRunEventList(rows, event);
+    if (hasLocalSequences && sequence > 0 && rows.length > previousLength) {
+      // A late snapshot may supply the request for an already received decision. The
+      // snapshot order also keeps compacted deltas at their first position in a turn.
+      const before = rows.findIndex(row => {
+        const other = agenticEventIpcSequence(row);
+        return other > 0 && (snapshotOrder.has(other) ? snapshotOrder.get(other) > snapshotOrder.get(sequence) : other > sequence);
+      });
+      if (before >= 0) rows.splice(before, 0, rows.pop());
+    }
     seen.add(key);
     if (sequence > 0) seenSequences.add(sequence);
   }

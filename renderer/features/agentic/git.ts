@@ -27,7 +27,7 @@ function createAgenticGit(dependencies: any = {}) {
     state.agenticGitBusy = Boolean(workspaceId && (reading || writingWorkspaces.has(workspaceId)));
   }
 
-  function renderGit(keepDiffScroll = false) {
+  function renderGit(keepDiffScroll = false, gitOnly = false) {
     const doc = globalThis.document;
     const active = doc?.activeElement;
     const pane = active?.closest?.('#view-agentic') && active.parentElement?.closest('[id]');
@@ -42,7 +42,7 @@ function createAgenticGit(dependencies: any = {}) {
         }
       }
     }
-    render({ preserveMessages: true });
+    render({ preserveMessages: true, gitOnly });
     for (const { selector, top, left } of offsets) doc.querySelector(selector)?.scrollTo(left, top);
     if (!pane || active.isConnected || doc.activeElement !== doc.body) return;
     const replacement = active.id ? doc.getElementById(active.id) : attributes.length
@@ -271,7 +271,7 @@ function createAgenticGit(dependencies: any = {}) {
   }
 
   function renderAgenticDiffPreview(hasWorkspace) {
-    return `<header class="agentic-diff-dock-head"><h2>작업 공간 변경 미리보기</h2></header>${renderDiffPreviewContent(hasWorkspace)}`;
+    return `<header class="agentic-diff-dock-head"><h2>프로젝트 전체 변경 미리보기</h2></header>${renderDiffPreviewContent(hasWorkspace)}`;
   }
 
   function renderAgenticReviewGit(hasWorkspace, { inlinePreview = true } = {}) {
@@ -279,7 +279,7 @@ function createAgenticGit(dependencies: any = {}) {
     const files = Array.isArray(status?.files) ? status.files : [];
     return `
       <div class="agentic-review-git-head">
-        <strong>현재 작업 공간의 변경 파일 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
+        <strong>프로젝트 전체 Git 변경 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
         <button type="button" class="secondary slim-btn" data-agentic-git-details ${hasWorkspace ? '' : 'disabled'}>전체 보기</button>
       </div>
       ${!files.length ? `<p class="empty-note" role="status">${esc(agenticGitStatusLabel(status))}</p>` : ''}
@@ -442,7 +442,7 @@ function createAgenticGit(dependencies: any = {}) {
         const keepDiffScroll = options.background && isCurrent() && receivedDiff && state.agenticGitDiff?.ok !== false;
         activeRefresh = null;
         syncGitBusy();
-        if (isSelectedWorkspace(workspaceId, request.generation) && request.renderOnFinish) renderGit(keepDiffScroll);
+        if (isSelectedWorkspace(workspaceId, request.generation) && request.renderOnFinish) renderGit(keepDiffScroll, options.background === true);
       }
     }
   }

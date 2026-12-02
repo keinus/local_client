@@ -75,7 +75,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'unmountMessages', 'detachMessagesForViewRender',
     'restoreMessagesAfterViewRender',
     'appendLiveOutput', 'appendLiveThinking', 'patchStructuredEventGroup', 'discardLiveAttempt',
-    'resetOutputScrollState', 'jumpToResult', 'outputScrollElement',
+    'resetOutputScrollState', 'captureThreadScroll', 'restoreThreadScroll', 'jumpToResult', 'outputScrollElement',
     'revealFindMatches', 'handleLazyDetailsToggle',
     'bindOutputScroll', 'snapshotRenderCounters'
   ],
@@ -87,7 +87,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
   workspace: [
     'agenticThreadModel', 'agenticModelLocked',
     'resolveAgenticModelSelection', 'agenticRunMatchesCurrentThread',
-    'selectedAgenticRun', 'activeAgenticRun',
+    'selectedAgenticRun', 'activeAgenticRun', 'workspaceHasActiveRun',
     'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun',
     'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
     'refreshAgenticRuns', 'searchHistory', 'showMoreHistory', 'retryHistory', 'startNewAgenticConversation',
@@ -96,7 +96,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'restoreAgenticWorkspaceSelection'
   ],
   runWorkspaceView: [
-    'agenticTodoProgress', 'agenticRunPresentation',
+    'agenticTodoProgress', 'agenticRunPresentation', 'renderAgenticReviewSummary',
     'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
@@ -488,6 +488,50 @@ function assertTranscriptViewBehavior() {
   assert.equal(scrollState.agenticPinnedToBottom, false, 'scrollbar movement must leave the reader unpinned');
   assert.equal(box.scrollTop, 800);
   assert.equal(gestureListeners.size, 0, 'gesture completion listeners must be released');
+
+  scrollState.agenticWorkspaceId = 'project';
+  scrollState.agenticThreadId = 'a';
+  function openThread(workspaceId, threadId, scrollHeight) {
+    scrollView.captureThreadScroll();
+    scrollState.agenticWorkspaceId = workspaceId;
+    scrollState.agenticThreadId = threadId;
+    scrollView.restoreThreadScroll();
+    box.scrollHeight = scrollHeight;
+    box.scrollTop = 0;
+    scrollView.renderMessages();
+  }
+  openThread('project', 'b', 1700);
+  assert.equal(scrollState.agenticPinnedToBottom, true, 'a new conversation should follow its own output');
+  openThread('project', 'a', 2600);
+  assert.equal(box.scrollTop, 800, 'a streaming patch before the first animation frame must observe the restored viewport');
+  while (restores.length) restores.shift()();
+  assert.equal(box.scrollTop, 800, 'returning to a conversation must restore its reading position after background output');
+  assert.equal(scrollState.agenticPinnedToBottom, false);
+  openThread('other-project', 'a', 3000);
+  assert.equal(box.scrollTop, 2500, 'a different project with the same thread ID must start at its own bottom');
+  openThread('project', 'a', 2600);
+  openThread('project', 'b', 2450); // Switch before A's restore frame.
+  while (restores.length) restores.shift()();
+  assert.equal(box.scrollTop, 1950, 'the bottom-following conversation must show the latest output');
+  openThread('project', 'a', 2600);
+  while (restores.length) restores.shift()();
+  assert.equal(box.scrollTop, 800, 'rapid switches must not save a just-mounted empty viewport over the reader position');
+  openThread('project', 'b', 2450);
+  openThread('project', 'a', 600);
+  while (restores.length) restores.shift()();
+  box.scrollHeight = 2600;
+  scrollView.renderMessages();
+  while (restores.length) restores.shift()();
+  assert.equal(box.scrollTop, 800, 'an early short layout must not repin the reader before streamed content settles');
+  openThread('project', 'b', 2450);
+  openThread('project', 'a', 600);
+  listeners.get('wheel')({ deltaY: -50 });
+  box.scrollTop = 50;
+  listeners.get('scroll')();
+  box.scrollHeight = 2600;
+  scrollView.renderMessages();
+  while (restores.length) restores.shift()();
+  assert.equal(box.scrollTop, 50, 'a new gesture must replace a pending saved position');
 }
 
 function plainObject(value) {
@@ -780,8 +824,9 @@ async function assertControllerBehavior(createAgenticRunController) {
     agenticAttachments: [{ name: 'duplicate.txt', kind: 'text' }],
     agenticAttachmentPendingCount: 0,
     agenticRunEvents: [],
-    agenticRuns: [{ runId: 'run-1', liveOutput: '', agenticEvents: [] }],
+    agenticRuns: [{ runId: 'run-1', threadId: 'thread-1', status: 'running', liveOutput: '', agenticEvents: [] }],
     agenticRunId: 'run-1',
+    agenticThreadId: 'thread-1',
     agenticSelectedRunId: 'run-1',
     agenticRunLastSequenceById: {},
     agenticWorkspaceId: 'workspace-1',
@@ -906,17 +951,21 @@ async function assertControllerBehavior(createAgenticRunController) {
   assert.equal(scheduleCount, 1, 'a successful structured group patch should not schedule a transcript render');
   const syncsBeforeBatch = composerStatusSyncs;
   controller.handleRunEvent({
-    runId: 'run-batch', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 1,
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 3,
     event: { type: 'tool_batch_start', step: 1, output: { count: 3 } }
   });
   assert.equal(composerStatusSyncs, syncsBeforeBatch + 1, 'batch events must refresh the composer status immediately');
   assert.equal(scheduleCount, 1, 'batch progress must not schedule a transcript render');
+  state.agenticThreadId = 'thread-evaluation';
+  state.agenticRunId = state.agenticSelectedRunId = 'run-evaluation';
   for (const [index, type] of ['completion_contract', 'completion_review', 'completion_evidence', 'verification_plan'].entries()) {
     const before = renderCount;
     controller.handleRunEvent({ runId: 'run-evaluation', workspaceId: 'workspace-1', threadId: 'thread-evaluation', sequence: index + 1,
       event: { type, output: { status: 'reviewed' } } });
     assert.equal(renderCount, before + 1, `${type} must refresh the verification tab immediately`);
   }
+  state.agenticThreadId = 'thread-1';
+  state.agenticRunId = state.agenticSelectedRunId = 'run-1';
   const sshRun = { runId: 'run-ssh', workspaceId: 'workspace-1', threadId: 'thread-ssh' };
   const sshWrite = { type: 'tool_result', output: { type: 'dynamicToolCall', tool: 'ssh_write_file', ok: true } };
   controller.handleRunEvent({ ...sshRun, sequence: 1, event: sshWrite });
@@ -936,7 +985,7 @@ async function assertControllerBehavior(createAgenticRunController) {
   state.agenticRuns.find((run) => run.runId === 'run-1').statusDetail = '도구 응답 대기';
   state.agenticRuns.find((run) => run.runId === 'run-1').error = 'transient disconnect before retry';
   controller.handleRunEvent({
-    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 3,
+    runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 4,
     event: { type: 'run_terminal', output: { ok: true, status: 'completed', finalText: 'once', completedAt: '2026-08-11T00:00:00.000Z' } }
   });
   assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').status, 'completed');
@@ -1029,6 +1078,48 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   });
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  const { pendingAgenticUserInput } = loadRendererModule(repoRoot, 'renderer/features/agentic/user-input.ts');
+  const question = { type: 'codex_user_input_requested', ipcSequence: 3, output: { requestId: 'q', questions: [{ id: 'path' }] } };
+  const answered = { type: 'codex_user_input_resolved', ipcSequence: 4, output: { requestId: 'q' } };
+  const annotation = { type: 'local_note', message: 'keep local note after answer' };
+  const resumed = { type: 'step_start', ipcSequence: 5, step: 2 };
+  const backfilled = transcript.mergeAgenticRunPreservingLocal(
+    { status: 'running', lastSequence: 4, events: [question, answered] },
+    { status: 'running', lastSequence: 5, agenticEvents: [answered, annotation, resumed] }
+  );
+  const backfilledEvents = transcript.agenticRunEventList(backfilled);
+  assert.equal(pendingAgenticUserInput(backfilledEvents), null, 'a delayed snapshot must not reopen an answered question');
+  assert.deepEqual(plainValue(backfilledEvents), [question, answered, annotation, resumed], 'missing request must precede its local resolution and newer events');
+  const approval = { type: 'tool_result', ipcSequence: 2, output: { approval_id: 'allow-1', approval_required: true } };
+  const approved = { type: 'approval_resolved', ipcSequence: 4, output: { approval_id: 'allow-1', approved: true } };
+  const waiting = { status: 'waiting_approval', lastSequence: 2, events: [approval] };
+  const snapshot = { status: 'running', lastSequence: 4, events: [approval, approved] };
+  assert.equal(transcript.mergeAgenticRunPreservingLocal(snapshot, waiting).status, 'running', 'a snapshot resolving the last live approval must resume the run');
+  assert.equal(transcript.mergeAgenticRunPreservingLocal({ ...snapshot, events: [approval] }, waiting).status, 'waiting_approval',
+    'the coordinator running status alone cannot resolve a pending approval');
+  const secondApproval = { ...approval, ipcSequence: 3, output: { ...approval.output, approval_id: 'allow-2' } };
+  assert.equal(transcript.mergeAgenticRunPreservingLocal({ ...snapshot, events: [approval, secondApproval, approved] }, waiting).status, 'waiting_approval',
+    'resolving one of two pending approvals must keep the other open');
+  assert.equal(transcript.mergeAgenticRunPreservingLocal(snapshot, { ...waiting, completedAt: '2026-11-19T10:00:00Z' }).status, 'waiting_approval',
+    'a stale running snapshot must not reopen a settled run');
+  const textEvent = (ipcSequence, text) => ({ type: 'text_delta', callId: 'reply', ipcSequence, text });
+  const prefix = textEvent(1, '앞 ');
+  const overlap = textEvent(2, '중간 ');
+  const suffix = textEvent(3, '뒤');
+  const sparse = { status: 'running', receivedFromSequence: 2, lastSequence: 3, liveOutput: '중간 뒤', agenticEvents: events.canonicalAgenticEventList([overlap, suffix]) };
+  const partial = transcript.mergeAgenticRunPreservingLocal({ status: 'running', lastSequence: 1, liveOutput: '앞 ', events: [prefix] }, sparse);
+  const overlapSnapshot = { status: 'running', lastSequence: 2, liveOutput: '앞 중간 ', events: [prefix, overlap] };
+  const hydrated = transcript.mergeAgenticRunPreservingLocal(overlapSnapshot, sparse, [overlap, suffix]);
+  for (const result of [partial, hydrated]) {
+    assert.equal(result.liveOutput, '앞 중간 뒤', 'a sparse background row must append only its previously unseen output to the snapshot');
+    assert.deepEqual(plainValue(transcript.agenticRunEventList(result).map(event => event.text)), ['앞 중간 뒤'], 'the hydrated transcript must coalesce the exact full message once');
+  }
+  const sparseArchive = transcript.mergeAgenticRunPreservingLocal(
+    { status: 'running', lastSequence: 3, events: [prefix, overlap, suffix] },
+    { ...sparse, liveThinking: '아직 남은 추론' }, [overlap, suffix]
+  );
+  assert.equal(sparseArchive.liveOutput, '앞 중간 뒤', 'archived events must supply missing snapshot text');
+  assert.equal(sparseArchive.liveThinking, '아직 남은 추론', 'an omitted snapshot field must not erase locally retained reasoning');
   const legacyQuestion = { runId: 'question-1', threadId: 'thread-current', startedAt: '2026-11-19T10:00:00Z',
     status: 'completed', finalText: 'Codex 확인 요청\n\n경로를 선택하세요.\n\n후속 지시 칸에 답변을 보내면 같은 Codex 대화에서 이어서 진행합니다.',
     completionEvidence: { engine: 'codex', status: 'completed', taskStatus: 'unverified' } };

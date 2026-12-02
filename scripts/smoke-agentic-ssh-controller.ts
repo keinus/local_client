@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createSshConnectionController } = require('../src/agentic/ssh/sshConnectionController');
+const { registerAgenticWorkspaceIpc } = require('../src/ipc/registerAgenticWorkspaceIpc');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -174,6 +175,11 @@ async function main() {
   const content = await backend.readFile('README.md');
   assert(content.toString('utf8') === 'remote project', 'workspace backend should use the adopted SFTP session');
   assert(controller.status(opened.workspace.id).generation === 1, 'folder browse and backend read should reuse one connection generation');
+  const handlers = new Map();
+  registerAgenticWorkspaceIpc({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, dataRoot, sshConnections: controller, agenticDrafts: {} });
+  const selectRecent = () => handlers.get('agentic:reconnect-workspace')(null, { workspaceId: opened.workspace.id, reuseConnection: true });
+  const reused = await selectRecent();
+  assert(reused.connection.generation === 1, 'returning to a recent SSH workspace must preserve the connection used by background runs');
   await controller.reconnect(opened.workspace.id);
   assert(controller.status(opened.workspace.id).generation === 2, 'explicit reconnect should perform exactly one new handshake');
   await controller.disconnect(opened.workspace.id);
@@ -184,6 +190,8 @@ async function main() {
     connectedRequired = String(err?.message || err) === 'ssh_workspace_not_connected';
   }
   assert(connectedRequired, 'non-interactive provider path should require an already connected workspace');
+  const reopened = await selectRecent();
+  assert(reopened.connection.state === 'connected', 'selecting a disconnected recent workspace must open it again');
   await controller.shutdown();
   assert(manager.sessions.size === 0, 'shutdown should close persistent sessions');
   fs.rmSync(dataRoot, { recursive: true, force: true });
