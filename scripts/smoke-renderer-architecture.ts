@@ -673,7 +673,7 @@ const phase6ExportContracts = [
   ['renderer/features/agentic/git.ts', ['createAgenticGit']],
   ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
   ['renderer/features/agentic/follow-ups.ts', ['currentAgenticFollowUpQueue', 'applyAgenticFollowUpSnapshot', 'activeAgenticFollowUpScope']],
-  ['renderer/features/agentic/user-input.ts', ['pendingAgenticUserInput', 'rememberAgenticUserInput', 'renderAgenticUserInput']],
+  ['renderer/features/agentic/user-input.ts', ['pendingAgenticUserInput', 'rememberAgenticUserInput', 'handleAgenticQuestionStep', 'renderAgenticUserInput']],
   ['renderer/features/agentic/run-workspace-view.ts', ['createAgenticRunWorkspaceView']],
   ['renderer/features/agentic/history-view.ts', ['createAgenticHistoryView']],
   ['renderer/features/agentic/view.ts', ['createAgenticView']],

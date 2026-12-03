@@ -89,13 +89,11 @@ async function main() {
         options: [{ label: '확인', description: '안전 확인' }, { label: '기록', description: '결과 기록' }] }
     ] }, 'ui-plan-question'));
     const question = '[data-agentic-user-input]';
-    const pathField = `${question} [data-question-id="path"]`;
-    const detailField = `${question} [data-question-id="detail"]`;
+    const pathOption = `${question} input[type="radio"][value="B"]`;
+    const detailField = `${question} textarea`;
+    const submit = `${question} button[type="submit"]`;
     try {
-      await waitFor(client, `(() => {
-        const field = document.querySelector(${JSON.stringify(pathField)});
-        return Array.from(field?.options || field?.list?.options || []).some(option => option.value === 'B');
-      })()`);
+      await waitFor(client, `Boolean(document.querySelector('${pathOption}'))`);
     } catch (error) {
       const details = await client.evaluate(`window.appApi.listAgenticRuns({ workspaceId: ${JSON.stringify(workspace.id)} }).then(result => ({
         runs: result.runs.slice(0, 2).map(run => ({ status: run.status, error: run.error, events: run.events?.map(event => event.type) })),
@@ -107,12 +105,14 @@ async function main() {
     await waitFor(client, `Boolean(document.querySelector('${question}'))`);
     await waitFor(client, `document.querySelector('[data-agentic-composer-status]')?.textContent.includes('답변 대기 중')`);
     await input(client, prompt, '질문과 별개로 남길 초안');
-    await client.evaluate(`(() => {
-      const field = document.querySelector(${JSON.stringify(pathField)});
-      field.value = 'B';
-      field.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    assert(await client.evaluate(`document.querySelector('${question}').innerText.includes('두 번째 경로')`), 'option descriptions must be visible before selection');
+    await click(client, pathOption);
+    await click(client, submit);
+    await click(client, `${question} [data-question-other]`);
     await input(client, detailField, '별도 조건');
+    await click(client, `${question} [data-question-previous]`);
+    assert(await client.evaluate(`document.querySelector('${pathOption}').checked`), 'back must restore the selected option');
+    await click(client, submit);
     const planRun = await client.evaluate(`document.querySelector('${question}').dataset.runId`);
     await viewport(client, 1440, 900);
     await click(client, '#newAgenticConversationBtn');
@@ -120,11 +120,11 @@ async function main() {
     await click(client, `#agenticTaskInbox [data-agentic-run-id="${planRun}"]`);
     await waitFor(client, `document.querySelector('${question}')?.dataset.runId === ${JSON.stringify(planRun)}`);
     const restored = await client.evaluate(`[
-      document.querySelector(${JSON.stringify(pathField)}).value,
+      document.querySelector('${question} [data-question-other]').checked,
       document.querySelector(${JSON.stringify(detailField)}).value,
       document.querySelector('${prompt}').value
     ]`);
-    assert(restored[0] === 'B' && restored[1] === '별도 조건' && restored[2] === '질문과 별개로 남길 초안',
+    assert(restored[0] === true && restored[1] === '별도 조건' && restored[2] === '질문과 별개로 남길 초안',
       'switching conversations must restore both question fields and the separate composer draft: ' + JSON.stringify(restored));
     await viewport(client, 850, 720);
     assert(await client.evaluate(`document.querySelector(${JSON.stringify(detailField)}).value === '별도 조건'`), 'layout updates must keep unsent answers');
@@ -136,6 +136,8 @@ async function main() {
     const answerInput = JSON.stringify(harness.requests.at(-1).input);
     assert(answerInput.includes('별도 조건') && answerInput.includes('B'), 'the selected answers must reach the same Plan run');
     assert(await client.evaluate(`document.querySelector('${prompt}').value === '질문과 별개로 남길 초안'`), 'answer submission must not replace the follow-up draft');
+    await reloadAgentic();
+    await waitFor(client, `document.querySelector('#agenticMessages [data-agentic-segment-kind="user_answers"]')?.textContent.includes('별도 조건')`);
     assert(!(await client.evaluate('window.__usabilityErrors')).length, 'the renderer reported errors');
     console.log(JSON.stringify({ ok: true, desktop, narrow, questionCapture }));
   } finally {

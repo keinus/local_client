@@ -1,5 +1,5 @@
 const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
-const { rememberAgenticUserInput } = require('./user-input');
+const { rememberAgenticUserInput, handleAgenticQuestionStep } = require('./user-input');
 
 const toggleBoundHosts = new WeakSet();
 const eventBoundHosts = new WeakSet();
@@ -95,6 +95,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
 
   host.addEventListener('click', (event) => {
     const target = event.target;
+    if (target?.closest?.('[data-question-previous]')) {
+      handleAgenticQuestionStep(state, target.closest('[data-agentic-user-input]'), actions, true);
+      return;
+    }
     if (target?.closest?.('[data-agentic-task-inbox-toggle]')) {
       if (agenticHistoryDocked()) {
         state.agenticHistoryCollapsed = !state.agenticHistoryCollapsed;
@@ -441,11 +445,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   host.addEventListener('submit', (event) => {
     if (!event.target?.matches?.('[data-agentic-user-input]')) return;
     event.preventDefault();
-    void actions.answerUserInput(event.target);
+    handleAgenticQuestionStep(state, event.target, actions);
   });
   host.addEventListener('input', (event) => {
-    if (event.target?.matches?.('[data-question-id]')) {
-      rememberAgenticUserInput(state, event.target);
+    const question = event.target?.closest?.('[data-agentic-user-input]');
+    if (question) {
+      rememberAgenticUserInput(state, question);
     } else if (event.target?.matches?.('[data-agentic-task-search]')) {
       actions.searchHistory(event.target.value);
     } else if (event.target?.id === 'agenticTaskPrompt') {
@@ -461,7 +466,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     }
   });
   host.addEventListener('change', (event) => {
-    if (event.target?.matches?.('[data-question-id]')) rememberAgenticUserInput(state, event.target);
     if (event.target?.id === 'agenticFileInput') {
       const files = event.target?.files;
       void actions.addAttachmentFiles(files);

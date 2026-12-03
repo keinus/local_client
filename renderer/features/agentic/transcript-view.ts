@@ -471,6 +471,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     }
     // HTML parsing normalizes literal CRLF. Keep the original text for Markdown, copy and reuse comparisons.
     const textHtml = esc(segment.text || '').replace(/\r/g, '&#13;');
+    if (kind === 'user_answers') {
+      if (segment.expired) return `<p class="agentic-transcript-segment empty-note" ${attrs}>${textHtml}</p>`;
+      return `<article class="agentic-transcript-segment agentic-steered-message" ${attrs}>
+        <div class="message-meta"><span class="message-role">사용자 · 질문 답변</span></div><div class="message-body">${textHtml}</div>
+      </article>`;
+    }
     if (kind === 'user_steer') {
       const attachments = Number(segment.output?.attachmentCount) || 0;
       return `<article class="agentic-transcript-segment agentic-steered-message" ${attrs}>

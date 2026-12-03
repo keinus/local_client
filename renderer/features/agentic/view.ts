@@ -229,7 +229,8 @@ function createAgenticView(dependencies: any = {}) {
     }
     const question = composer.querySelector('[data-agentic-user-input]');
     const nextQuestion = nextComposer.querySelector('[data-agentic-user-input]');
-    if (question?.dataset.requestId !== nextQuestion?.dataset.requestId || question?.dataset.runId !== nextQuestion?.dataset.runId) {
+    if (question?.dataset.requestId !== nextQuestion?.dataset.requestId || question?.dataset.runId !== nextQuestion?.dataset.runId ||
+      question?.dataset.page !== nextQuestion?.dataset.page || question?.dataset.status !== nextQuestion?.dataset.status) {
       question?.remove();
       if (nextQuestion) composer.insertBefore(nextQuestion, composer.querySelector('[data-agentic-follow-up-queue]'));
     }

@@ -350,14 +350,25 @@
     color: var(--v3-accent); border-color: var(--v3-accent); background: var(--v3-accent-soft);
   }
   .agentic-user-input {
-    display: grid; gap: .55em; margin-block: .45em; padding: .7em;
-    border: 1px solid var(--v3-line); border-radius: 7px; background: var(--v3-surface-soft);
+    display: grid; gap: .55em; min-width: 0; margin-block: .4em; padding: .7em .85em;
+    border: 1px solid var(--v3-line-strong); border-radius: 8px; background: var(--v3-surface);
   }
-  .agentic-user-input-fields { display: grid; gap: .55em; max-height: 26vh; overflow-y: auto; }
-  .agentic-user-input-field { display: grid; gap: .25em; min-width: 0; overflow-wrap: anywhere; }
-  .agentic-user-input-field :is(input, select) { width: 100%; min-width: 0; }
+  .agentic-question-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: .8em; color: var(--v3-text-soft); }
+  .agentic-question-meta strong { color: var(--v3-accent-strong); }
+  .agentic-user-input fieldset { min-width: 0; margin: 0; padding: 0 3px 3px; border: 0; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; }
+  .agentic-user-input legend { max-width: 100%; padding: 0 0 .35em; color: var(--v3-text); font-size: 1em; font-weight: 650; }
+  .agentic-question-option {
+    display: flex; align-items: flex-start; gap: .65em; margin-block: 2px; padding: .35em .55em;
+    border: 1px solid transparent; border-radius: 6px; cursor: pointer; font-size: max(13px, .85em);
+  }
+  .agentic-question-option:hover { background: var(--v3-surface-soft); }
+  .agentic-question-option:has(:checked) { background: var(--v3-accent-soft); border-color: var(--v3-accent); }
+  .agentic-question-option input { flex: none; width: 15px; height: 15px; min-height: 0; margin: .15em 0 0; accent-color: var(--v3-accent); }
+  .agentic-question-option small { display: block; margin-top: .1em; color: var(--v3-text-soft); font-size: .93em; }
+  .agentic-user-input textarea { width: 100%; min-height: 3em; max-height: 16vh; resize: vertical; }
+  .agentic-user-input textarea[hidden] { display: none; }
   .agentic-user-input-actions { display: flex; align-items: center; justify-content: flex-end; gap: .55em; }
-  .agentic-user-input-actions [role='status'] { color: var(--v3-text-soft); }
+  .agentic-user-input-actions [role='status'] { margin-right: auto; color: var(--v3-text-soft); font-size: .8em; }
   .agentic-user-input-actions button { flex: none; }
   .agentic-follow-up-queue { min-width: 0; margin-bottom: 5px; border-bottom: 1px solid var(--v3-line); }
   .agentic-follow-up-queue-header {

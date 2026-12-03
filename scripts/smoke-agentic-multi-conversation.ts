@@ -8,7 +8,7 @@ import { chromium, type Page } from 'playwright';
 
 const { installElectronMock, registerLocalAgenticIpc, waitFor } = require('./smoke-agentic-ipc-local');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
-const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
+const { startCodexResponseServer, replyCodexText, replyCodexCall } = require('./fixtures/codex-responses');
 const modelA = 'gpt-4o-mini';
 const modelB = 'gpt-4.1-mini';
 
@@ -47,7 +47,7 @@ async function loadRenderer(page: Page, electronMock, baseUrl) {
       listAgenticRuns: 'agentic:list-runs', getAgenticRun: 'agentic:get-run', startAgenticRun: 'agentic:start-run',
       cancelAgenticRun: 'agentic:cancel-run', updateAgenticFollowUps: 'agentic:follow-ups',
       listAgenticApprovals: 'agentic:list-approvals', getAgenticGitStatus: 'agentic:git-status',
-      getAgenticGitDiff: 'agentic:git-diff',
+      getAgenticGitDiff: 'agentic:git-diff', answerAgenticUserInput: 'agentic:answer-user-input',
       readAgenticDrafts: 'agentic:read-drafts', saveAgenticDraft: 'agentic:save-draft'
     };
     const subscribe = (channel, callback) => window.addEventListener(channel, (e: CustomEvent) => callback(e.detail));
@@ -229,6 +229,54 @@ async function main() {
     assert(await model.isDisabled());
     assert.equal(await reviewStatus.innerText(), '완료');
     await page.screenshot({ path: path.join(outputDir, 'completed-chrome.png') });
+
+    await newChat.click();
+    const review = '검토할 변경 범위를 선택해 주세요';
+    await typeDraft('/plan ' + review);
+    await action.click();
+    const questionRequest = await waitForRequest(review);
+    await typeDraft(draftA);
+    replyCodexCall(questionRequest.res, 'request_user_input', { questions: [
+      { id: 'scope', header: '검토 범위', question: '어느 범위의 변경 사항을 검토할까요?', isOther: true, isSecret: false,
+        options: [{ label: '작업 중인 변경', description: '아직 커밋하지 않은 파일을 검토합니다.' },
+          { label: '브랜치 전체', description: 'main에서 분기한 이후의 커밋을 검토합니다.' }] }
+    ] }, 'review-scope');
+    const card = page.locator('[data-agentic-user-input]');
+    await card.waitFor();
+    assert(await prompt.evaluate(el => document.activeElement === el), 'a new question must preserve editor focus');
+    await card.getByRole('radio', { name: /브랜치 전체/ }).check();
+    await page.screenshot({ path: path.join(outputDir, 'question-card-chrome.png') });
+    await page.evaluate(() => {
+      const api = (window as any).appApi;
+      const answer = api.answerAgenticUserInput;
+      api.answerAgenticUserInput = async () => {
+        api.answerAgenticUserInput = answer;
+        throw new Error('smoke_transport_unavailable');
+      };
+    });
+    await card.getByRole('button', { name: '답변 보내기' }).click();
+    await card.getByRole('button', { name: '다시 보내기' }).click();
+    const resumed = await waitForRequest('브랜치 전체');
+    assert(resumed !== questionRequest);
+    replyCodexText(resumed.res, '선택한 범위로 검토했습니다.');
+    await transcript.getByText('검토 범위 · 브랜치 전체', { exact: true }).waitFor();
+    await transcript.getByText('선택한 범위로 검토했습니다.', { exact: true }).first().waitFor();
+    assert.equal(await readDraft(), draftA);
+
+    await newChat.click();
+    const notesPrompt = '검토 시 참고할 조건을 물어보세요';
+    await typeDraft(notesPrompt);
+    await action.click();
+    const notesRequest = await waitForRequest(notesPrompt);
+    replyCodexCall(notesRequest.res, 'request_user_input', { questions: [
+      { id: 'notes', header: '조건', question: '어떤 조건을 참고할까요?', options: [{ label: '직접 입력', description: '검토 조건을 작성합니다.' }] }
+    ] }, 'review-notes');
+    const notes = card.getByRole('textbox');
+    await notes.fill('아직 제출하지 않은 답변');
+    await action.click();
+    await card.waitFor({ state: 'detached' });
+    await transcript.getByText('답변 요청이 종료되었습니다.', { exact: true }).waitFor();
+    assert(!(await transcript.innerText()).includes('아직 제출하지 않은 답변'));
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ ok: true, browser: 'Chrome', models: [modelA, modelB], outputDir }));
   } finally {

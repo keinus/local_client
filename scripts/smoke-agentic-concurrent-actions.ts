@@ -300,29 +300,31 @@ async function hydratedQuestionResolution() {
 
 async function liveInputOwnership() {
   const a = deferred(), b = deferred(), answers = [];
-  const { controller, select } = harness({ updateAgenticFollowUps: noop, answerAgenticUserInput(input) {
+  const nextQuestion = { requestId: '2', questions: [{ id: 'next', question: 'Next?' }] };
+  const { controller, select, run } = harness({ updateAgenticFollowUps: noop,
+    getAgenticRun: async () => ({ run: { runId: 'a1', threadId: 'a', workspaceId: 'project', status: 'running', lastSequence: 2, events: [
+      { type: 'codex_user_input_resolved', output: { requestId: '1', expired: true }, ipcSequence: 1 },
+      { type: 'codex_user_input_requested', output: nextQuestion, ipcSequence: 2 }
+    ] } }), answerAgenticUserInput(input) {
     answers.push([input.threadId, input.runId, input.requestId, input.answers.answer]);
     return (input.threadId === 'a' ? a : b).promise;
   } });
-  function form(runId, value) {
-    const button = { disabled: false };
-    const feedback = { textContent: '' };
-    return { dataset: { runId, requestId: '1' }, button, feedback,
-      querySelector: selector => selector.startsWith('button') ? button : feedback,
-      querySelectorAll: () => [{ dataset: { questionId: 'answer' }, value }] };
-  }
-  const formA = form('a1', 'answer A');
-  const sendA = controller.answerUserInput(formA);
+  const draftA = run('a1').userInputDraft = { requestId: '1', status: '', feedback: '' };
+  const draftB = run('b1').userInputDraft = { requestId: '1', status: '', feedback: '' };
+  const sendA = controller.answerUserInput('a1', draftA, { answer: 'answer A' });
+  await controller.answerUserInput('a1', draftA, { answer: 'duplicate' });
   select('b');
-  await controller.answerUserInput(form('a1', 'stale'));
-  const formB = form('b1', 'answer B');
-  const sendB = controller.answerUserInput(formB);
+  await controller.answerUserInput('a1', draftA, { answer: 'stale' });
+  const sendB = controller.answerUserInput('b1', draftB, { answer: 'answer B' });
   b.resolve({ ok: true });
   a.resolve({ ok: false });
   await Promise.all([sendA, sendB]);
   assert.deepEqual(answers, [['a', 'a1', '1', 'answer A'], ['b', 'b1', '1', 'answer B']]);
-  assert.equal(formB.feedback.textContent, '');
-  assert.equal(formB.button.disabled, true, 'an expired answer in A cannot re-enable B’s accepted form');
+  assert.equal(draftA.status, 'expired');
+  assert(!run('a1').userInputDraft, 'an expired card must recover the missed resolution and release the next question');
+  assert.equal(run('a1').agenticEvents.at(-1).output.requestId, '2');
+  assert.equal(draftB.feedback, '');
+  assert.equal(draftB.status, 'sending', 'an expired answer in A cannot re-enable B’s accepted form');
 }
 
 async function attachmentOwnership() {

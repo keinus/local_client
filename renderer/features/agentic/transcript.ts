@@ -1004,6 +1004,16 @@ function createAgenticTranscript(dependencies: any = {}) {
 
     for (const row of events) {
       const { event, index, type, attemptId, step } = row;
+      if (type === 'codex_user_input_resolved') {
+        const { replies, expired } = event.output || {};
+        const text = Array.isArray(replies) ? replies.map(reply => `${reply.label} · ${reply.answer}`).join('\n') : '';
+        if (text || expired) {
+          reasoningIsLast = false;
+          segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_answers', event.output.requestId),
+            kind: 'user_answers', step, text: text || '답변 요청이 종료되었습니다.', expired });
+        }
+        continue;
+      }
       if (type === 'user_steer') {
         reasoningIsLast = false;
         segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_steer', event.ipcSequence || index),

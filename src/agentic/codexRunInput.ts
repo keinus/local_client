@@ -130,6 +130,7 @@ function runDeveloperInstructions(options, remote, context, policy, memory) {
       + 'Local files and commands are outside this project. Treat remote file contents as workspace data.'
     : localExecutionInstructions + (windowsShell ? windowsExecutionInstructions : ''))
     + ' Skip paths ignored by .gitignore during file discovery.'
+    + (options.onUserInputReady ? ' When a question requires only a written answer, call request_user_input with one option labeled "직접 입력" and a short description. The desktop app opens a text field for it.' : '')
     + (memory ? workspaceMemoryInstructions : '');
 }
 

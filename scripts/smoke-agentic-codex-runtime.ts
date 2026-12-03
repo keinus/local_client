@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
+const { createCodexUserInput } = require('../src/agentic/codexUserInput');
 const { listCodexApprovals, decideCodexApproval, registerCodexApproval, expireCodexApprovals } = require('../src/agentic/codexApprovals');
 const { completionForRun, completionPresentation } = require('../src/agentic/completionStatus');
 const { codexSessionPaths, readCodexSession, saveCodexSession, stageWorkspaceCodexSession } = require('../src/agentic/codexSessionStore');
@@ -428,7 +429,17 @@ async function main() {
   assert.equal(inTurnReply.codexTurnId, 'turn-1');
   assert.equal(requests.slice(beforeQuestion).filter(row => row.method === 'turn/start').length, 1);
   assert(!requests.slice(beforeQuestion).some(row => row.method === 'turn/interrupt'));
-  assert(inTurnReply.events.some(row => row.type === 'codex_user_input_resolved'));
+  const resolvedQuestions = inTurnReply.events.filter(row => row.type === 'codex_user_input_resolved');
+  assert.deepEqual(resolvedQuestions.map(row => row.output.replies), [[
+    { label: '경로', answer: 'B' }, { label: '세부 사항', answer: '세부 답변' }
+  ]], 'record each accepted answer once in question order');
+  const interruptedEvents = [];
+  const interruptedInput = createCodexUserInput(event => interruptedEvents.push(event));
+  interruptedInput.request(1, [{ id: 'notes', question: '조건을 입력하세요.' }]);
+  interruptedInput.answer({ requestId: '1', answers: { notes: '전달 확인 전 답변' } }, () => {});
+  assert.equal(interruptedEvents.length, 1, 'writing a response to the pipe must wait for the server acknowledgement');
+  interruptedInput.clear();
+  assert.deepEqual(interruptedEvents.at(-1).output, { requestId: '1', expired: true });
 
   scenario = 'question';
   const question = await service.execute({ ...options, runId: 'question', ragEnabled: false });

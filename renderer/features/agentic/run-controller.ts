@@ -609,23 +609,24 @@ function createAgenticRunController(dependencies: any = {}) {
     }
   }
 
-  async function answerAgenticUserInput(form) {
+  async function answerAgenticUserInput(runId, draft, answers) {
     const appApi = getAppApi();
     const scope = agenticFollowUpScope();
-    const button = form.querySelector('button[type="submit"]');
-    const feedback = form.querySelector('[data-agentic-user-input-feedback]');
-    if (!button || button.disabled || !feedback || scope?.runId !== form.dataset.runId) return;
-    const answers = Object.fromEntries(Array.from(form.querySelectorAll('[data-question-id]'),
-      (field: HTMLInputElement | HTMLSelectElement) => [field.dataset.questionId, field.value]));
-    button.disabled = true;
-    feedback.textContent = '';
+    if (scope?.runId !== runId || runById(runId)?.userInputDraft !== draft || ['sending', 'expired'].includes(draft.status)) return;
+    draft.status = 'sending';
+    draft.feedback = '';
+    renderAgenticView({ preserveMessages: true });
     try {
-      const result = await appApi.answerAgenticUserInput({ ...scope, requestId: form.dataset.requestId, answers });
+      const result = await appApi.answerAgenticUserInput({ ...scope, requestId: draft.requestId, answers });
       if (!result?.ok) throw new Error('agentic_user_input_expired');
     } catch (error) {
-      feedback.textContent = String(error?.message || error).includes('agentic_user_input_invalid')
-        ? '각 질문에 답변을 입력해 주세요.' : '답변을 전달하지 못했습니다. 현재 실행 상태를 확인해 주세요.';
-      button.disabled = false;
+      const message = String(error?.message || error);
+      const expired = message.includes('agentic_user_input_expired');
+      draft.status = expired ? 'expired' : 'retry';
+      draft.feedback = expired ? '이 질문의 답변 요청이 종료되었습니다.' : message.includes('agentic_user_input_invalid')
+        ? '각 질문의 답변을 확인해 주세요.' : '답변을 전달하지 못했습니다.';
+      if (state.agenticRunId === runId && runById(runId)?.userInputDraft === draft) renderAgenticView({ preserveMessages: true });
+      if (expired && scope.workspaceId === state.agenticWorkspaceId) await hydrateDiscoveredRun(scope.workspaceId, scope.threadId, runId);
     }
   }
 

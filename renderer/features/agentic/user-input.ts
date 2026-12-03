@@ -11,36 +11,87 @@ function pendingAgenticUserInput(events) {
   return pending.values().next().value || null;
 }
 
-function rememberAgenticUserInput(state, field) {
-  const form = field.closest('[data-agentic-user-input]');
-  if (!form || form.dataset.runId !== state.agenticRunId) return;
+function questionDraft(state, form) {
+  if (!form || form.dataset.runId !== state.agenticRunId) return null;
   const run = state.agenticRuns.find(row => (row.runId || row.run_id) === form.dataset.runId);
-  if (!run || (run.threadId || run.thread_id) !== state.agenticThreadId) return;
+  if (!run || (run.threadId || run.thread_id) !== state.agenticThreadId) return null;
   const requestId = form.dataset.requestId;
-  if (run.userInputDraft?.requestId !== requestId) run.userInputDraft = { requestId, answers: Object.create(null) };
-  run.userInputDraft.answers[field.dataset.questionId] = field.value;
+  if (run.userInputDraft?.requestId !== requestId) {
+    run.userInputDraft = { requestId, page: 0, fields: Object.create(null) };
+  }
+  return run.userInputDraft;
 }
 
-function renderAgenticUserInput(request, runId, { esc, escAttr }, draft = null) {
+function rememberAgenticUserInput(state, form) {
+  const draft = questionDraft(state, form);
+  if (!draft || draft.status === 'sending' || draft.status === 'expired') return null;
+  const choice = form.querySelector('input[type="radio"]:checked');
+  const other = Boolean(choice?.hasAttribute('data-question-other'));
+  const textBox = form.querySelector('textarea');
+  if (textBox) {
+    const hidden = form.hasAttribute('data-has-options') && !other;
+    textBox.hidden = hidden;
+    textBox.disabled = hidden;
+    textBox.setCustomValidity('');
+  }
+  draft.fields[form.dataset.questionId] = { choice: choice?.value || '', other, text: textBox?.value || '' };
+  return draft;
+}
+
+function handleAgenticQuestionStep(state, form, actions, back = false) {
+  const draft = rememberAgenticUserInput(state, form);
+  if (!draft) return;
+  const textBox = form.querySelector('textarea:enabled');
+  if (!back && textBox && !textBox.value.trim()) {
+    textBox.setCustomValidity('답변을 입력해 주세요.');
+    textBox.reportValidity();
+    return;
+  }
+  if (back || draft.page + 1 < Number(form.dataset.count)) {
+    draft.page += back ? -1 : 1;
+    draft.status = '';
+    draft.feedback = '';
+    actions.render({ preserveMessages: true });
+    document.querySelector('[data-agentic-user-input] legend')?.focus();
+    return;
+  }
+  const answers = Object.fromEntries(Object.entries(draft.fields).map(([id, field]: [string, any]) =>
+    [id, field.other || !field.choice ? field.text : field.choice]));
+  void actions.answerUserInput(form.dataset.runId, draft, answers);
+}
+
+function renderAgenticUserInput(request, runId, { esc, escAttr }, savedDraft = null) {
   if (!request) return '';
-  const fields = request.questions.map((question, index) => {
-    const fieldId = 'agenticUserInputQuestion-' + index;
-    const answer = draft?.requestId === request.requestId && Object.hasOwn(draft.answers, question.id) ? draft.answers[question.id] : '';
-    const options = question.options.map(option => `<option value="${escAttr(option.label)}"${option.label === answer ? ' selected' : ''}>${esc(option.label)}${option.description ? ` · ${esc(option.description)}` : ''}</option>`).join('');
-    const fieldAttrs = `id="${fieldId}" data-question-id="${escAttr(question.id)}" required`;
-    const textInput = `<input ${fieldAttrs} autocomplete="off" maxlength="8000" value="${escAttr(answer)}"`;
-    const field = !options
-      ? `${textInput} />`
-      : question.isOther
-        ? `${textInput} list="${fieldId}-options" placeholder="선택지 또는 직접 입력" /><datalist id="${fieldId}-options">${options}</datalist>`
-        : `<select ${fieldAttrs}><option value="">선택하세요</option>${options}</select>`;
-    return `<label class="agentic-user-input-field" for="${fieldId}"><span>${esc(question.question)}</span>${field}</label>`;
-  }).join('');
-  return `<form class="agentic-user-input" data-agentic-user-input data-request-id="${escAttr(request.requestId)}" data-run-id="${escAttr(runId)}" aria-label="Codex 추가 질문">
-    <strong role="status">Codex가 답변을 기다리고 있습니다</strong>
-    <div class="agentic-user-input-fields">${fields}</div>
-    <div class="agentic-user-input-actions"><span data-agentic-user-input-feedback role="status"></span><button type="submit" class="primary slim-btn">답변 보내기</button></div>
+  const draft = savedDraft?.requestId === request.requestId ? savedDraft : null;
+  const page = draft?.page || 0;
+  const { questions } = request;
+  const question = questions[page];
+  const options = question.options || [];
+  const field = draft?.fields?.[question.id];
+  const status = draft?.status || '';
+  const locked = status === 'sending' || status === 'expired';
+  const last = page === questions.length - 1;
+  const choices = options.map(option => `<label class="agentic-question-option">
+    <input type="radio" name="agentic-question-choice" value="${escAttr(option.label)}" required${!field?.other && field?.choice === option.label ? ' checked' : ''}>
+    <span><strong>${esc(option.label)}</strong>${option.description ? `<small>${esc(option.description)}</small>` : ''}</span>
+  </label>`).join('');
+  const other = options.length > 0 && question.isOther;
+  const textHidden = other && !field?.other;
+  const buttonLabel = status === 'sending' ? '보내는 중…' : status === 'retry' ? '다시 보내기' : last ? '답변 보내기' : '다음 질문';
+  return `<form class="agentic-user-input" data-agentic-user-input data-request-id="${escAttr(request.requestId)}" data-run-id="${escAttr(runId)}"
+    data-question-id="${escAttr(question.id)}" data-page="${page}" data-count="${questions.length}" data-status="${escAttr(status)}"${options.length ? ' data-has-options' : ''} aria-label="모델 질문">
+    <div class="agentic-question-meta"><strong role="status">${status === 'expired' ? '질문 종료' : '답변 필요'}</strong>${questions.length > 1 ? `<span>질문 ${page + 1} / ${questions.length}</span>` : ''}</div>
+    <fieldset${locked ? ' disabled' : ''}>
+      <legend tabindex="-1">${esc(question.question)}</legend>
+      ${choices}
+      ${other ? `<label class="agentic-question-option"><input type="radio" name="agentic-question-choice" data-question-other required${field?.other ? ' checked' : ''}><span>직접 입력</span></label>` : ''}
+      ${other || !options.length ? `<textarea rows="2" aria-label="${escAttr(question.question)}" placeholder="답변을 입력하세요" maxlength="8000" required${textHidden ? ' hidden disabled' : ''}>${'\n' + esc(field?.text || '')}</textarea>` : ''}
+    </fieldset>
+    <div class="agentic-user-input-actions"><span role="status">${esc(draft?.feedback || '')}</span>
+      ${page ? `<button type="button" class="secondary slim-btn" data-question-previous${locked ? ' disabled' : ''}>이전</button>` : ''}
+      ${status === 'expired' ? '' : `<button type="submit" class="primary slim-btn"${locked ? ' disabled' : ''}>${buttonLabel}</button>`}
+    </div>
   </form>`;
 }
 
-module.exports = { pendingAgenticUserInput, rememberAgenticUserInput, renderAgenticUserInput };
+module.exports = { pendingAgenticUserInput, rememberAgenticUserInput, handleAgenticQuestionStep, renderAgenticUserInput };
