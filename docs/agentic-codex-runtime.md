@@ -2,7 +2,7 @@
 
 앱은 일반 Chat·RAG 답변, Wiki v5 초안 작성, Agentic에 번들 Codex App Server를 사용한다. Codex는 앱과 같은 컴퓨터에서 실행되며 stdio JSONL로 통신한다.
 
-Windows x64는 Codex OSS 커밋 `e8f4f5e`를 사용한다. 이 빌드에는 SQLite WAL, Windows 설정 저장, 세션 재개 시 모델 공급자 복원 수정이 포함된다. 다른 지원 대상의 번들 버전은 `@openai/codex` 0.167.1이다. [Codex OSS 소스](https://github.com/keinus/codex-oss/commit/e8f4f5e42b354ef7d2e24ed98dc3413ff5a59820)
+Windows x64는 Codex OSS 커밋 `6243ee0`을 사용한다. 이 빌드에는 SQLite WAL, Windows 설정 저장, 세션 재개 시 모델 공급자 복원 수정이 포함된다. 샌드박스 계정의 로컬 로그온이 정책에 의해 거부될 때 확인할 권한을 표시하며, 내부 모델이 Responses 스트림에서 보고한 실패를 연결 종료 전에 전달한다. MCP 연결 공유를 사용하는 구성에서는 구형 stdio 서버 초기화 호환성을 개선했다. 다른 지원 대상의 번들 버전은 `@openai/codex` 0.167.1이다. [Codex OSS 소스](https://github.com/keinus/codex-oss/commit/6243ee07bc2da3d22c1d1713733617fc7fd857d4)
 
 Windows x64의 실행 파일과 보조 바이너리는 `resources/codex-oss/x64`에 별도로 패키징하며 빌드에서 SHA-256을 확인한다. 새 엔진을 적용하려면 Windows 전체 ZIP을 사용한다. 이전 전체 배포본에 `app.asar`만 교체하면 설치되어 있는 엔진으로 실행한다. [빌드 출처 및 체크섬](../resources/codex-oss/x64/provenance.json)
 
