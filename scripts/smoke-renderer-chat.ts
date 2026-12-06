@@ -278,6 +278,69 @@ function checkUserAttachmentPresentation() {
   assert(model.content === literal && !model.attachments.length, 'typed blocks without attachment metadata must stay visible');
 }
 
+async function checkCitationPassages() {
+  let modal;
+  let clickModal;
+  let rendered;
+  const notice: any = {};
+  const lookups = [];
+  const opened = [];
+  const browser = { ChatMarkdownViewer: { renderMarkdown: (_host, model) => { rendered = model.content; } } };
+  const document = {
+    getElementById: id => id === 'chatCitationModal' ? modal : null,
+    querySelectorAll: () => [],
+    createElement: () => ({
+      innerHTML: '',
+      querySelector: selector => selector === '[data-chat-citation-notice]' ? notice : {},
+      querySelectorAll: () => [],
+      addEventListener: (_event, listener) => { clickModal = listener; },
+      remove() { modal = null; }
+    }),
+    body: { appendChild: element => { modal = element; } }
+  };
+  const { createChatMessagesView } = loadRendererModule(repoRoot, 'renderer/features/chat/messages-view.ts', { window: browser, document });
+  let currentDoc = { path: 'wiki/moved.md', title: '개정 문서', body_markdown: '개정된 본문' };
+  let pendingRead;
+  const view = createChatMessagesView({
+    state: {}, history: {}, rag: {}, view: {}, conversationFind: {},
+    knowledgePorts: {
+      getWikiDoc: async key => { lookups.push(key); return pendingRead || currentDoc; },
+      openKnowledgeDoc: async path => { opened.push(path); }
+    }
+  });
+  const cite = citation => view.handleChatCitationClick({ detail: { citationId: 'D1', messageKey: 'answer-1', citation } });
+  const path = 'wiki/old.md';
+  const openCurrent = () => clickModal({
+    target: { closest: selector => selector === '[data-chat-citation-open-doc]' ? { dataset: { chatCitationOpenDoc: path } } : null }
+  });
+  const snapshot = {
+    source_uri: 'wiki:' + path, title: '이전 문서', wiki_doc_id: 'persistent-id', wiki_revision: 2,
+    packed_excerpt: '  당시 첫 줄\n\n    들여쓴 구절'
+  };
+  await cite(snapshot);
+  assert(rendered === snapshot.packed_excerpt && lookups.length === 0, 'opening a citation must show the exact answer-time passage without loading the current Wiki');
+  assert(modal.innerHTML.includes('답변 당시 근거') && modal.innerHTML.includes('이전 문서'), 'the historical passage must have its own label and title');
+  await openCurrent();
+  assert(lookups[0] === snapshot.wiki_doc_id && opened[0] === 'wiki/moved.md', 'the current-document action must follow the original Wiki identity after a move');
+  await cite(snapshot);
+  currentDoc = null;
+  await openCurrent();
+  assert(modal && rendered === snapshot.packed_excerpt && notice.textContent && opened.length === 1, 'a deleted document must leave its saved citation readable');
+  const mcpSnapshot = { source_uri: 'mcp://server/search', pack: 'full', packed_excerpt: 'Matched chunk:\n도구에서 제공한 구절' };
+  await cite(mcpSnapshot);
+  assert(rendered === '도구에서 제공한 구절' && !modal.innerHTML.includes('data-chat-citation-open-doc'), 'MCP citations must present the saved passage before any packing metadata');
+  currentDoc = { path, title: '현재 문서', body_markdown: '현재 본문' };
+  await cite({ source_uri: 'wiki:' + path });
+  assert(rendered === currentDoc.body_markdown && modal.innerHTML.includes('현재 Wiki 본문'), 'legacy citations must identify the live Wiki fallback');
+  let finishRead;
+  pendingRead = new Promise(resolve => { finishRead = resolve; });
+  const openingLegacy = cite({ source_uri: 'wiki:' + path });
+  await cite(snapshot);
+  finishRead(currentDoc);
+  await openingLegacy;
+  assert(rendered === snapshot.packed_excerpt, 'a slow legacy lookup must not replace the passage the reader just opened');
+}
+
 function checkView() {
   const guard = constructionGuard();
   const { createChatView } = loadRendererModule(
@@ -893,16 +956,20 @@ async function main() {
   const { conversationSourceGroups } = loadRendererModule(repoRoot, 'renderer/features/chat/sources-view.ts', {});
   const sourceGroups = conversationSourceGroups([
     { role: 'assistant', content: 'First [D1]', rag_trace: { included_hits: [
-      { citation_id: 'D1', title: 'First', source_uri: 'wiki:first.md' },
+      { citation_id: 'D1', title: 'First', source_uri: 'wiki:first.md', packed_excerpt: 'First passage', wiki_doc_id: 'original', wiki_revision: 2 },
       { citation_id: 'D2', title: 'Unused', source_uri: 'wiki:unused.md' }
     ] } },
     { role: 'assistant', content: 'Second [D1]', rag_trace: { included_hits: [
-      { citation_id: 'D1', title: 'Second', source_uri: 'wiki:second.md' }
+      { citation_id: 'D1', title: 'Second', source_uri: 'wiki:second.md', packed_excerpt: 'Second passage' }
     ] } },
     { role: 'user', content: '[D1]', rag_trace: { included_hits: [{ citation_id: 'D1' }] } }
   ], (message) => message.rag_trace, (_message, index) => `message-${index}`);
   assert(sourceGroups.length === 2, 'Sources must be grouped by assistant answer');
   assert(sourceGroups[0].citations.length === 1, 'Unused retrieval hits must not appear as citations');
+  assert(sourceGroups[0].citations[0].packed_excerpt === 'First passage' && sourceGroups[1].citations[0].packed_excerpt === 'Second passage', 'each answer must retain its own included citation passage');
+  assert(sourceGroups[0].citations[0].wiki_doc_id === 'original' && sourceGroups[0].citations[0].wiki_revision === 2, 'citation navigation must retain the stored document identity and revision');
+  const diagnosticHit = sourceGroups[0].diagnostics.search.included_hits[0];
+  assert(diagnosticHit.title === 'First' && !('packed_excerpt' in diagnosticHit), 'the search diagnostics panel must not duplicate saved passages');
   assert(sourceGroups[0].messageKey !== sourceGroups[1].messageKey && sourceGroups[1].citations[0].source_uri === 'wiki:second.md', 'Repeated D1 must resolve within its own answer');
   const diagnosticGroups = conversationSourceGroups([
     { role: 'assistant', content: 'No references', rag_trace: { retrieved_count: 0, included_count: 0 } }
@@ -912,6 +979,7 @@ async function main() {
   checkRag();
   checkMessagesView();
   checkUserAttachmentPresentation();
+  await checkCitationPassages();
   checkView();
   checkFocusedCanvasMarkup();
   checkController();

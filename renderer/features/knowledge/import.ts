@@ -305,7 +305,7 @@ function createKnowledgeImport(dependencies: any = {}) {
         ${currentSource && !currentWikiPath ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
         ${skippedCount > 0 ? `<div class="notice warning">${esc(`${skippedCount}개 파일을 건너뜀`)}</div>` : ''}
         ${errorText ? `<div class="job-error">${esc(errorText)}</div>` : ''}
-        ${(result?.sessionIds || job?.meta?.session_ids || []).slice(0,200).map(id=>`<button type="button" class="secondary" data-rich-session="${escAttr(id)}">가져온 초안 열기</button>`).join('')}
+        ${(result?.sessionIds || job?.meta?.session_ids || []).map(id=>`<button type="button" class="secondary" data-rich-session="${escAttr(id)}">가져온 초안 열기</button>`).join('')}
       </div>
     `;
   }

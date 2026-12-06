@@ -103,7 +103,7 @@ async function main() {
     }
     await reloadAgentic();
     await waitFor(client, `Boolean(document.querySelector('${question}'))`);
-    await waitFor(client, `document.querySelector('[data-agentic-composer-status]')?.textContent.includes('답변 대기 중')`);
+    await waitFor(client, `document.querySelector('[data-agentic-current-activity]')?.textContent.includes('답변 대기 중')`);
     await input(client, prompt, '질문과 별개로 남길 초안');
     assert(await client.evaluate(`document.querySelector('${question}').innerText.includes('두 번째 경로')`), 'option descriptions must be visible before selection');
     await click(client, pathOption);

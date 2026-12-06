@@ -37,6 +37,8 @@ function wikiDocToDocHit(row, index) {
   const semanticChunkId = String(primaryChunk?.chunk_id || row?.semantic_chunk_id || '').trim();
   return {
     source_uri: path ? `wiki:${path}` : 'wiki',
+    wiki_doc_id: row?.doc_id || row?.id,
+    wiki_revision: row?.revision,
     title: String(row?.title || path || 'Wiki').trim(),
     section_path: path,
     excerpt: summary,

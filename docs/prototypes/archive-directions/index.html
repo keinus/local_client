@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>개인 기록 · 디자인 비교</title>
+    <link rel="stylesheet" href="icons.css">
+    <link rel="stylesheet" href="styles.css">
+    <script defer src="prototype.js"></script>
+  </head>
+  <body>
+    <main class="gallery" id="gallery">
+      <header class="gallery-header">
+        <div class="wordmark"><i class="icon icon-library" aria-hidden="true"></i> 개인 기록</div>
+        <span>디자인 비교</span>
+      </header>
+      <div class="gallery-intro">
+        <h1>어디에서 작업을 시작할까요?</h1>
+        <p>같은 질문과 문서를 세 가지 화면에서 열어 보세요. 답변의 근거를 확인하고, 읽던 문서에서 Agentic 조사로 이어갈 수 있습니다.</p>
+      </div>
+      <div class="concepts">
+        <a class="concept session-cover" href="#session">
+          <img src="assets/session.webp" width="1487" height="1058" alt="세션 목록, 대화, 근거 문서가 나란히 놓인 어두운 작업대">
+          <div class="concept-caption"><span class="concept-type">세션 중심</span><h2>세션 작업대</h2>
+            <p>여러 대화를 오가면서 답변과 근거를 나란히 대조합니다. 노트북에서는 두 패널이 본문 폭을 차지합니다.</p><span class="concept-open">작업대 열기 <span aria-hidden="true">↗</span></span></div>
+        </a>
+        <a class="concept reader-cover" href="#reader">
+          <img src="assets/reader.webp" width="1487" height="1058" alt="따뜻한 종이색 서재에 Wiki 원문과 질문 여백을 배치한 열람실">
+          <div class="concept-caption"><span class="concept-type">문서 중심</span><h2>문서 열람실</h2>
+            <p>Wiki 원문을 펼쳐 둔 채 옆에서 질문합니다. 문서 없이 대화를 시작하려면 상단에서 대화로 이동합니다.</p><span class="concept-open">열람실 열기 <span aria-hidden="true">↗</span></span></div>
+        </a>
+        <a class="concept focus-cover" href="#focus">
+          <img src="assets/focus.webp" width="1487" height="1058" alt="네 영역의 탐색 막대와 파란색 인용을 갖춘 한 열 대화 화면">
+          <div class="concept-caption"><span class="concept-type">현재 구조 개선</span><h2>집중형 아카이브</h2>
+            <p>익숙한 네 영역을 유지해 긴 답변을 넓게 읽습니다. 출처를 연달아 대조할 때는 서랍을 여닫는 동작이 늘어납니다.</p><span class="concept-open">아카이브 열기 <span aria-hidden="true">↗</span></span></div>
+        </a>
+      </div>
+      <section class="verdict" aria-labelledby="verdict-heading">
+        <h2 id="verdict-heading">전체 앱에는 집중형 아카이브를 추천합니다.</h2>
+        <p>Chat, Agentic, Knowledge, Admin을 오가는 사용을 기준으로 보면 네 영역의 위치가 일정한 편이 좋습니다. Agentic에는 작업대의 세션 목록을, Knowledge에는 열람실의 원문 옆 질문을 적용하면 각 작업에 필요한 공간도 확보할 수 있습니다.</p>
+      </section>
+      <footer class="gallery-footer"><span>모든 시안은 같은 예시 자료를 사용합니다.</span><a href="https://github.com/anomalyco/opencode/tree/dev/packages/desktop" target="_blank" rel="noreferrer">참고한 OpenCode Desktop ↗</a></footer>
+    </main>
+    <div id="demo" hidden>
+      <nav class="review-bar" aria-label="프로토타입 선택">
+        <a href="#compare" class="back-compare"><span aria-hidden="true">←</span> 시안 비교</a>
+        <div class="variant-links">
+          <a href="#session">세션 작업대</a><a href="#reader">문서 열람실</a><a href="#focus">집중형 아카이브</a>
+        </div>
+        <span class="demo-label">예시 데이터</span>
+      </nav>
+      <div id="app"></div>
+    </div>
+    <dialog id="panel" aria-labelledby="panel-title"></dialog>
+    <div id="notice" class="notice" role="status"></div>
+  </body>
+</html>

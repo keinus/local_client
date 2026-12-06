@@ -53,6 +53,12 @@ RAG는 기존 검색 전용 경로를 사용한다. “계속”, “다시”, 
 
 Admin에서 설치·관리하는 MCP 서버는 로컬 Codex의 MCP 설정으로 연결한다. 활성 서버와 도구 allow/deny 목록을 적용한다. `/skill`로 고른 스킬은 Codex의 명시적 skill 입력으로 전달한다.
 
+## 로컬 작업공간 코드 그래프
+
+Windows x64에서는 도구 관리 → MCP 서버에서 `PersonalArchive-<버전>-crowbett-mcp-win-x64.zip`을 가져올 수 있다. 로컬 Agentic 작업공간을 선택하고 실행하면 해당 경로만 파서 스레드 2개로 색인한다. 색인은 앱 데이터 폴더의 `mcp-workspaces/crowbett` 아래에 실제 작업공간 경로별로 저장한다. 작업공간을 전환하면 해당 작업공간의 캐시를 열고, 다음 코드 그래프 도구 호출에서 파일 변경을 증분으로 반영한다.
+
+Crowbett는 로컬 작업공간 전체 읽기가 허용된 Agentic 실행에 제공한다. 세부 읽기 제한이 있는 작업공간이나 SSH 작업공간은 지원 범위 밖이다. 패키지 가져오기와 실행에 시스템 Python, Node.js, 모델 다운로드가 필요 없다. 빌드와 검증에는 `npm.cmd run build:mcp:crowbett`, `npm.cmd run smoke:mcp:crowbett`, `npm.cmd run smoke:agentic-crowbett`을 쓴다.
+
 ## 로컬 작업공간에서 KB 등록
 
 `src/agentic/codexKbRegistration.ts`의 `kb_register_file`은 로컬 작업공간 안의 준비된 UTF-8 Markdown 또는 PA KB ZIP을 등록한다. Markdown 대상 경로는 `wiki/` 아래에 지정하거나 파일 경로에서 결정하며, ZIP은 매니페스트의 경로를 사용한다. 기존 경로는 건너뛰고 등록 결과와 검색 갱신 상태를 돌려준다.

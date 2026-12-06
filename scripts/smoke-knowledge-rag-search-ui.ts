@@ -140,7 +140,7 @@ async function main() {
       body.value += '\\n\\nRAG editor saved marker'; body.dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('[data-rich-action="save-manual"]').click();
     })()`);
-    await waitFor(client, `document.querySelector('[data-rich-open]') && document.querySelector('.wiki-composer-state')?.textContent.includes('Wiki를 저장했습니다')`);
+    await waitFor(client, `document.querySelector('[data-rich-open]') && document.querySelector('#wiki-composer-heading')?.textContent.includes('Wiki를 저장했습니다')`);
     assert(await evaluate(client, `(async () => {
       const doc = await window.appApi.wikiGetDoc({ path: ${JSON.stringify(editPath)} });
       const untouched = await window.appApi.wikiGetDoc({ path: 'wiki/rag-0.md' });

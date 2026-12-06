@@ -20,7 +20,7 @@ async function main() {
   const metrics = () => c.evaluate(`(() => {
     const rect=s=>document.querySelector(s).getBoundingClientRect().toJSON();
     const p=document.getElementById('agenticTaskPrompt');
-    return {stage:rect('.agentic-center-stage'),inset:parseFloat(getComputedStyle(p).getPropertyValue('--conversation-inset')),composer:rect('[data-agentic-composer]'),prompt:rect('#agenticTaskPrompt'),attachments:rect('#agenticAttachmentPreview'),selection:[p.selectionStart,p.selectionEnd,p.selectionDirection],scroll:p.scrollTop,overflow:document.documentElement.scrollWidth>innerWidth+1};
+    return {stage:rect('.agentic-center-stage'),composer:rect('[data-agentic-composer]'),prompt:rect('#agenticTaskPrompt'),attachments:rect('#agenticAttachmentPreview'),selection:[p.selectionStart,p.selectionEnd,p.selectionDirection],scroll:p.scrollTop,overflow:document.documentElement.scrollWidth>innerWidth+1};
   })()`);
   try {
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
@@ -49,17 +49,18 @@ async function main() {
         await waitFor(c, `(() => {const rows=document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');const result=rows[rows.length-1];return Math.abs(result.getBoundingClientRect().top-document.getElementById('agenticMessages').getBoundingClientRect().top)<=2;})()`);
         const m = await metrics();
         const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,width:e.getBoundingClientRect().width};})()`);
-        const expectedWidth = m.stage.width - 2 * m.inset;
-        assert(reading.size === '15px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
+        const expectedInset = Math.max(16, Math.min(m.stage.width * 0.03, 32), (m.stage.width - 960) / 2);
+        const expectedWidth = m.stage.width - 2 * expectedInset;
+        assert(reading.size === '14px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
           `Reading width at ${w}px: ` + JSON.stringify({m,reading}));
         assert(Math.abs(m.composer.width - expectedWidth) <= 1 && Math.abs(reading.width - expectedWidth) <= 2
-          && Math.abs(m.composer.left - m.stage.left - m.inset) <= 1,
+          && Math.abs(m.composer.left - m.stage.left - expectedInset) <= 1,
         `Reading/composer width at ${w}px: ${reading.width}/${m.composer.width}, expected ${expectedWidth}px`);
         measurements.push({theme,width:w,...m,reading});
         await h.capture(`reading-${theme}-${w}`);
       }
     }
-    checks.push('Both themes: 15px body and prose/composer filling the same central grid without page overflow');
+    checks.push('Both themes: 14px body and aligned prose/composer with a 960px width limit and no page overflow');
     await viewport(c,1280,720);
     await input(c,'#agenticTaskPrompt',longDraft);
     const files = ['review.txt','sample.ts','notes.md','extra.txt'].map((name,i) => {
@@ -105,7 +106,7 @@ async function main() {
     await click(c,'#newAgenticConversationBtn');
     await sleep(250);
     assert((await snapshot()).text === '' && !(await snapshot()).attachments.length, 'New task inherited old input');
-    assert(await c.evaluate("document.querySelector('[data-agentic-continue-run]').disabled"), 'New tasks cannot be continued');
+    assert(await c.evaluate("!document.querySelector('[data-agentic-continue-run]:enabled')"), 'New tasks cannot be continued');
     await input(c,'#agenticTaskPrompt','실행 전 보관할 새 작업 초안');
     const draftId = (await snapshot()).threadId;
     await openHistory();
@@ -171,7 +172,9 @@ async function main() {
     assert(detailContrast.every(value=>value>=4.5),'Light diff/attachment contrast: '+JSON.stringify(detailContrast));
     await h.capture('git-review');
     await click(c,'#agenticInspectorToggle');
-    assert(await c.evaluate("getComputedStyle(document.querySelector('[data-agentic-work-inspector]')).display==='none'"), 'Desktop inspector did not collapse');
+    assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector did not open');
+    await click(c,'#agenticWorkInspector [data-agentic-inspector-toggle]');
+    assert(await c.evaluate("document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector did not collapse');
     checks.push('Git commit field and button hit targets, diff colors, collapsible desktop inspector');
     await viewport(c,1280,720);
     await seed({...fixture,approvals:[{id:'usability-approval',runId:'audit-run-a',status:'pending',operation:'terminal',request:{tool:'terminal',input:{command:'npm.cmd run build'}}}],runs:fixture.runs.map(r=>r.runId==='audit-run-a'?{...r,status:'waiting_approval'}:r)});

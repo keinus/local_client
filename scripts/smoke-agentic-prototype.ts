@@ -125,7 +125,7 @@ async function checkLiveGit(h) {
   const run = liveRun('prototype-live-edit', 'running');
   await seed(c, { ...workspace, activeRunId: run.runId, selectedRunId: run.runId, threadId: run.threadId, running: true, runs: [run] });
   const row = `#agenticWorkInspector [data-agentic-review-file="${liveFile.path}"]`;
-  assert(await read(c, `return !q(args.row) && q('#agenticCenterTab-changes').innerText.includes('0');`, { row }),
+  assert(await read(c, `return !q(args.row) && q('#agenticCenterTab-changes').innerText === '변경';`, { row }),
     'The live-edit workspace must start clean');
 
   const editedPath = path.join(workspace.workspaceRootLabel, liveFile.path);
@@ -435,6 +435,8 @@ async function main() {
       && !rect(q('[data-agentic-phase-card]')) && !rect(q('[data-agentic-center-tabs]'));`), 'The empty selected workspace must be ready for a first instruction');
     const base = { ...fixture, ...workspace, gitDiff: null };
     await seed(c, base);
+    assert(await read(c, `return !rect(q('#agenticWorkInspector')) && !rect(q('[data-agentic-diff-dock]'));`), 'Conversation should start without review panes');
+    await click(c, '#agenticInspectorToggle');
     await verifyEditing(c);
     await verifyLiveProgress(c, base);
     await checkLiveGit(h);
@@ -442,10 +444,10 @@ async function main() {
     const run = liveRun('prototype-approval', 'running');
     const approval = await checkIncomingApproval(h, base, workspace, run);
     const header = await read(c, `return {
-      text: q('[data-agentic-run-header]').innerText, changes: q('#agenticCenterTab-changes').innerText,
+      text: q('[data-agentic-run-header]').innerText, project: q('#agenticProjectMenu').textContent, changes: q('#agenticCenterTab-changes').innerText,
       response: q('#agenticMessages').innerText
     };`);
-    assert(header.text.includes(workspace.workspaceDisplayName) && header.text.includes('search-review') && !header.text.includes(run.runId)
+    assert(header.text.includes(workspace.workspaceDisplayName) && header.project.includes('search-review') && !header.text.includes(run.runId)
       && /변경\s*3\b/.test(header.changes) && header.response.includes('검색 결과의 정렬 기준을 보존했습니다'),
       'Run header, unique changed file count and streamed answer must use the selected workspace/run: ' + JSON.stringify(header));
     await click(c, review + ' [data-agentic-center-view="verification"]');

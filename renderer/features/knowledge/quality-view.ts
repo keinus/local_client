@@ -43,8 +43,9 @@ function qualityBadgeLabel(quality,item) {
   const count=quality?.status==='needs_review' ? qualityIssues(item).length : 0;
   return label+(count ? ' · '+count+'건' : '');
 }
-function renderQualitySummary(quality,item) {
-  return `<button type="button" class="secondary wiki-quality-summary" data-rich-action="toggle-quality">내용 검수 · ${esc(qualityLabel(quality,item))}</button>`;
+function renderQualitySummary(quality,item,agentDraft = false) {
+  if (agentDraft && quality?.status !== 'needs_review' && item?.qualityReport?.complete !== false) return '';
+  return `<button type="button" class="secondary wiki-quality-summary" data-rich-action="toggle-quality">${agentDraft ? '원문 대조' : '내용 검수'} · ${esc(qualityLabel(quality,item))}</button>`;
 }
 function evidenceNotice(issue) {
   const labels={exact:'일치',normalized:'공백·줄바꿈 차이만 있음',ambiguous:'여러 위치에 있어 특정할 수 없음',not_found:'해당 인용을 찾지 못함',not_provided:'인용 없음'};
@@ -54,7 +55,8 @@ function evidenceNotice(issue) {
 function renderQualityPanel({item,quality,readOnly=false,source=null,rechecking=false,agentDraft=false}:any) {
   const stale=(!quality || quality.status==='unreviewed') && item?.qualityReport && !(item.qualityReport.version===4 && item.qualityReport.complete===false),issues=qualityIssues(item);
   const counts=item?.qualityReport?.version===4 ? {...labels,covered:'지적 없음'} : labels;
-  return `<p role="status">${esc(qualityLabel(quality,item))}</p><p class="wiki-quality-counts">현재 Wiki · ${Object.entries(quality?.statuses || {}).filter(([,n])=>Number(n)>0).map(([key,n])=>esc(counts[key] || key)+' '+Number(n)).join(' · ')}</p>
+  const countText=Object.entries(quality?.statuses || {}).filter(([,n])=>Number(n)>0).map(([key,n])=>esc(counts[key] || key)+' '+Number(n)).join(' · ');
+  return `<p role="status">${esc(qualityLabel(quality,item))}</p>${countText ? `<p class="wiki-quality-counts">${countText}</p>` : ''}
     ${stale ? '<p class="wiki-composer-notice">아래 내용은 이전 검수 결과입니다. 현재 본문에 대한 판정이 아닙니다.</p>' : ''}
     ${item?.qualityReport?.reviewedAt ? `<p>마지막 검수: ${esc(new Date(item.qualityReport.reviewedAt).toLocaleString())}</p>` : ''}
     ${!readOnly ? `<button type="button" data-rich-action="recheck" ${item?.included===false || rechecking ? 'disabled' : ''}>${rechecking ? '원문 대조 중…' : agentDraft ? '원문 대조 실행' : '이 Wiki 다시 검수'}</button><p>원래 자료와 현재 내용을 대조합니다. 본문은 바뀌지 않으며, 확인할 항목이 있어도 저장할 수 있습니다.</p>` : ''}

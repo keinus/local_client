@@ -9,10 +9,12 @@ const { chromium } = require('playwright');
 async function checkFocus(page) {
   const emptyPicker = '.agentic-empty-state [data-agentic-workspace-picker]';
   const canvasPicker = '[data-agentic-workspace-actions="canvas"] [data-agentic-workspace-picker]';
+  const projectMenu = '#agenticProjectMenuToggle';
   const action = (name) => `[data-agentic-ssh-action="${name}"]`;
   const focused = (selector) => page.evaluate(selector => document.activeElement.matches(selector), selector);
   const press = (key) => page.keyboard.press(key);
   async function open(selector) {
+    if (selector === canvasPicker) await page.locator(projectMenu).click();
     await page.locator(selector).focus();
     assert.ok(await focused(selector), 'Opener was not focusable: ' + selector);
     await press('Enter');
@@ -32,8 +34,7 @@ async function checkFocus(page) {
   assert.ok(await focused(action('refresh')), 'Shift+Tab from the dialog surface must stay inside');
   await cycle(action('close'), action('refresh'));
   const newTask = page.locator('#newAgenticConversationBtn');
-  assert.ok(await newTask.isVisible());
-  await newTask.evaluate(button => button.focus());
+  await page.locator(emptyPicker).evaluate(button => button.focus());
   assert.ok(await focused(action('refresh')), 'The open picker must block focus on the background');
   const quick = page.locator('#agenticSshQuickConnect');
   await quick.fill('dev@example');
@@ -48,8 +49,8 @@ async function checkFocus(page) {
 
   await open(emptyPicker);
   await press('Enter');
-  await page.locator(canvasPicker).waitFor({ state: 'visible' });
-  assert.ok(await focused(canvasPicker), 'Successful local selection must focus the project action in the new workspace');
+  await page.locator(projectMenu).waitFor({ state: 'visible' });
+  assert.ok(await focused(projectMenu), 'Successful local selection must focus the new project menu');
   await open(canvasPicker);
   await quick.fill('development');
   await press('Enter');
@@ -74,16 +75,19 @@ async function checkFocus(page) {
   await press('Tab');
   assert.ok(await answers.first().evaluate(input => input === document.activeElement), 'Authentication tab cycle escaped the prompt');
   await press('Escape');
-  assert.ok(await focused(canvasPicker), 'Closing must restore the canvas opener');
+  assert.ok(await focused(projectMenu), 'Closing must restore the project menu trigger');
   await newTask.focus();
   await page.evaluate(() => (window as any).pickerBridge.rejectConnect(new Error('canceled')));
   assert.ok(await focused('#newAgenticConversationBtn'), 'Late connection cancellation must leave the new keyboard focus alone');
 
   const historyPicker = '[data-agentic-workspace-actions="history"] [data-agentic-workspace-picker]';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#agenticTaskInboxToggle').click();
   await page.locator('.agentic-history-project summary').click();
   await open(historyPicker);
   await page.locator(action('close')).click();
   assert.ok(await focused(historyPicker), 'Closing must restore the history opener');
+  await press('Escape');
 
   await open(canvasPicker);
   await quick.fill('development');
@@ -97,7 +101,7 @@ async function checkFocus(page) {
   await page.evaluate(() => (window as any).pickerBridge.finishDirectory('/home', '/'));
   assert.equal(await remotePath.inputValue(), '/home', 'Explicit navigation must show the newly loaded parent path');
   await press('Escape');
-  assert.ok(await focused(canvasPicker));
+  assert.ok(await focused(projectMenu));
 }
 
 async function contrast(page, selector) {
@@ -150,10 +154,12 @@ async function main() {
     const bundle = await esbuild.build({ entryPoints: [path.join(renderer, 'app.ts')], platform: 'browser', bundle: true, loader: { '.css': 'text' }, write: false });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await page.locator('[data-view="agentic"]').evaluate(button => button.click());
+    await checkFocus(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
     const historyRatio = await contrast(page, '.agentic-history-empty');
     assert.ok(historyRatio >= 4.5, `Dark history text contrast: ${historyRatio.toFixed(2)}`);
-    await checkFocus(page);
     await page.evaluate(() => (window as any).__agenticSmokeRender.renderRun({ runId: 'empty-plan', status: 'completed', events: [] }));
+    await page.locator('#agenticInspectorToggle').click();
     await page.locator('[data-agentic-review-tab="activity"]').click();
     const planRatio = await contrast(page, '#agenticTodoInspectorMount .empty-note');
     assert.ok(planRatio >= 4.5, `Dark plan text contrast: ${planRatio.toFixed(2)}`);

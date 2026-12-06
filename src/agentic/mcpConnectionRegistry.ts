@@ -1,4 +1,5 @@
 const { signalError, waitWithSignal } = require('./mcpSignal');
+const { CROWBETT_MCP_ID } = require('./crowbettMcp');
 const crypto = require('node:crypto');
 const {
   createMcpManager,
@@ -295,7 +296,8 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
   }
 
   async function warm(options: any = {}) {
-    await discoverAll(options);
+    await Promise.all([...entries.values()].filter(entry => entry.server.id !== CROWBETT_MCP_ID)
+      .map(entry => ensureWarm(entry, options)));
     return status();
   }
 

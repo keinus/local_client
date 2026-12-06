@@ -16,7 +16,8 @@ async function main() {
   const aligned = async (owner, selectors, label, contentBox = false) => {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
-      const style=getComputedStyle(owner), inset=parseFloat(style.getPropertyValue('--conversation-inset'));
+      const style=getComputedStyle(owner), w=owner.clientWidth;
+      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(w * .03, 32), (w - 960) / 2) : parseFloat(style.getPropertyValue('--conversation-inset'));
       const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
       return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
         rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
@@ -61,7 +62,7 @@ async function main() {
       check(await contrast('.agentic-empty-state .primary') >= 4.5, theme + ' project action contrast');
     }
     await seed({ ...agenticFixture, activeRunId: '', selectedRunId: '', runs: [] });
-    check(await c.evaluate(`document.querySelector('[data-agentic-ready-state]').innerText.includes('예:') && document.querySelector('[data-agentic-composer]').getBoundingClientRect().height>0 && document.querySelector('[data-agentic-center-tabs]').getBoundingClientRect().height===0`), 'Ready state should show task guidance and composer without result tabs');
+    check(await c.evaluate(`document.querySelector('[data-agentic-ready-state]').innerText.trim()==='어떤 작업을 할까요?' && document.querySelector('[data-agentic-composer]').getBoundingClientRect().height>0 && document.querySelector('[data-agentic-center-tabs]').getBoundingClientRect().height===0`), 'Ready state should present the first instruction and composer together');
 
     for (const theme of ['dark', 'light']) {
       await viewport(c, 1440, 900);
@@ -69,7 +70,7 @@ async function main() {
       for (const width of [900, 1280, 1920, 3440]) {
         await viewport(c, width, 900);
         await seed();
-        await headerAligned('.agentic-context-bar', ['.agentic-run-identity', '.agentic-run-title'], '.agentic-run-toolbar button', `Agentic header ${theme} ${width}`);
+        await headerAligned('.agentic-context-bar', ['.agentic-run-identity'], '.agentic-run-toolbar button', `Agentic header ${theme} ${width}`);
         const centerBarHeight = await c.evaluate(`document.querySelector('.agentic-center-bar').getBoundingClientRect().height`);
         const centerButtons = await c.evaluate(`(() => {
           const buttons=[...document.querySelectorAll('.agentic-center-tools button')].filter(e=>e.getBoundingClientRect().height);
@@ -77,11 +78,12 @@ async function main() {
         })()`);
         check(centerButtons.every(button => Math.abs(button.height - 32) <= 1), `Agentic center tools ${theme} ${width}: ` + JSON.stringify(centerButtons));
         if (width >= 1300) {
+          if (await c.evaluate("document.getElementById('agenticWorkInspector').inert")) await click(c, '#agenticInspectorToggle');
           const fileContrast = await contrast('.agentic-review-file-name', '.agentic-work-inspector');
           check(fileContrast >= 4.5, `Agentic ${theme} ${width} inspector filename contrast: ${fileContrast}`);
         }
         await aligned('.agentic-run-canvas', ['#agenticMessages > .message.assistant', '[data-agentic-composer]', '.agentic-outcome'], `Agentic ${theme} ${width}`);
-        await aligned('[data-agentic-composer]', ['[data-agentic-workspace-breadcrumb]', '.composer-field'], `Agentic project and editor ${theme} ${width}`, true);
+        await aligned('[data-agentic-composer]', ['.composer-field'], `Agentic editor ${theme} ${width}`, true);
         for (const [tab, content] of [
           ['document', '.agentic-document-lead'], ['changes', '.agentic-git-view-layout'],
           ['verification', '#agenticVerificationPanel .agentic-verification-view > header'],

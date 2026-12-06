@@ -255,13 +255,12 @@ async function main() {
           const receive = (sequence, output) => hook.receiveRunEvent({ runId, threadId,
             workspaceId: state.agenticWorkspaceId, sequence, event: { type: 'workspace_memory', output } });
           const activity = () => document.querySelector('[data-agentic-current-activity]').textContent;
-          const composer = () => document.querySelector('[data-agentic-composer-status]').textContent;
           receive(1, { status: 'waiting' });
           await paint();
-          check(activity() === waiting && composer().includes(waiting), 'The first send must show pending workspace memory');
+          check(activity() === waiting, 'The first send must show pending workspace memory');
           receive(2, { status, reason });
           await paint();
-          check(activity() !== waiting && !composer().includes(waiting), 'A resolved memory check must clear the pending label');
+          check(activity() !== waiting, 'A resolved memory check must clear the pending label');
           const note = () => document.querySelector('#agenticMessages [role="note"]');
           check(document.querySelector('[data-agentic-run-status-label]').dataset.agenticRunStatus === 'running',
             'A memory fallback must allow the run to continue');
@@ -299,8 +298,10 @@ async function main() {
         agenticFeature.render({ preserveMessages: true, refreshRunId: runId });
         const draft = document.activeElement === editor && editor.value === '작성 중인 후속 지시'
           && editor.selectionStart === 1 && editor.selectionEnd === 4 && editor.selectionDirection === 'backward';
-        const project = document.querySelector('.agentic-history-project');
-        project.open = true;
+        const project = document.getElementById('agenticProjectMenuToggle');
+        project.click(); await paint();
+        agenticFeature.render({ preserveMessages: true, refreshRunId: runId });
+        const projectOpen = project.isConnected && project.getAttribute('aria-expanded') === 'true' && !document.getElementById('agenticProjectMenu').hidden;
         document.getElementById('agenticCenterTab-verification').click(); await paint();
         const details = document.querySelector('#agenticVerificationPanel [data-agentic-verification-status] details');
         details.open = true;
@@ -318,7 +319,6 @@ async function main() {
         const revisedDetails = document.querySelector('#agenticVerificationPanel [data-agentic-verification-status] details');
         const verificationUpdated = revisedDetails.open && document.activeElement === revisedDetails.querySelector('summary')
           && revisedDetails.textContent.includes('재검증 출력');
-        const projectOpen = project.isConnected && project.open;
         const record = { recordId: 'saved', seq: 1, kind: 'tool', title: '저장된 호출', status: 'completed',
           startedAt: '2026-11-13T00:00:00Z', completedAt: '2026-11-13T00:00:01Z', response: { stdout: '저장된 출력' } };
         window.appApi = { getAgenticExecutionLog: async ({ recordId }) => recordId

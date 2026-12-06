@@ -139,7 +139,9 @@ function createKnowledgeAddDataEvents({ host, document, resizeHost, state, addDa
 
     const kbImportZipButton = event.target.closest('[data-kb-import-zip]');
     if (kbImportZipButton) {
-      void importKbZip();
+      const menu = kbImportZipButton.closest('details');
+      menu?.removeAttribute('open');
+      void Promise.resolve(importKbZip()).finally(() => menu?.querySelector('summary')?.focus());
       return true;
     }
 

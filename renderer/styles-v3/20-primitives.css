@@ -251,6 +251,31 @@ details > summary::marker {
   background: var(--v3-surface-soft);
 }
 
+.knowledge-modal-card.chat-citation-modal-card {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.chat-citation-modal-card .chat-citation-modal-body {
+  display: block;
+}
+
+.chat-citation-modal-card .chat-citation-markdown {
+  min-height: 0;
+  padding: 0;
+}
+
+.chat-citation-details {
+  margin-top: var(--v3-space-4);
+  border-top: 1px solid var(--v3-line);
+  padding-top: var(--v3-space-3);
+}
+
+.chat-citation-details summary {
+  width: fit-content;
+  color: var(--v3-text-soft);
+  cursor: pointer;
+}
+
 .chat-citation-meta > div {
   border-color: var(--v3-line);
   background: var(--v3-surface-soft);

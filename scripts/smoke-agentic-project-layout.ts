@@ -38,10 +38,12 @@ async function main() {
       await click(c, `[data-theme-choice="${theme}"]`);
       for (const [width, height] of [[1440, 900], [1280, 720], [900, 900], [390, 844]]) {
         await viewport(c, width, height);
+        assert(await c.evaluate("document.getElementById('agenticProjectMenu').hidden && document.getElementById('agenticWorkInspector').inert"), 'Project tools and review should start collapsed at ' + width);
+        await click(c, '#agenticProjectMenuToggle');
         const result = await c.evaluate(`(() => {
           const header = document.querySelector('[data-agentic-workspace-breadcrumb]');
           const bounds = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-          const buttons = [...header.querySelectorAll('button')].map(button => {
+          const buttons = [...header.querySelectorAll('[role="menuitem"]')].map(button => {
             const r = button.getBoundingClientRect();
             return {label:button.textContent.trim(), visible:r.width>0 && r.left>=0 && r.right<=innerWidth && r.bottom<=innerHeight, hit:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
           });
@@ -53,14 +55,17 @@ async function main() {
         assert(result.buttons.length === 3 && result.buttons.every(button => button.visible && button.hit), 'Project shortcuts obscured: ' + JSON.stringify(result.buttons));
         assert(!result.overflow && result.composer.bottom <= height && result.stage.height > 150 && result.stage.bottom <= result.composer.top, 'Layout overflow: ' + JSON.stringify(result));
         assert(result.tabs === 5, 'A feature tab was removed');
-        if (width >= 1300) assert(result.inspector.width === 248 && result.inspector.left >= result.stage.right, '248px inspector should be to the right of the conversation');
-        else assert(await c.evaluate("getComputedStyle(document.querySelector('#agenticWorkInspector')).visibility==='hidden'"), 'Inspector should start closed in a compact window');
+        await key(c, 'Escape');
+        assert(await c.evaluate("document.activeElement.id === 'agenticProjectMenuToggle'"), 'Project menu must restore keyboard focus');
+        await click(c, '#agenticInspectorToggle');
+        assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert && document.getElementById('agenticWorkInspector').getBoundingClientRect().width > 0"), 'Review must open on demand');
+        await click(c, '#agenticWorkInspector [data-agentic-inspector-toggle]');
         await c.evaluate(`(() => {const box=document.getElementById('agenticMessages');box.dispatchEvent(new WheelEvent('wheel',{deltaY:-800,bubbles:true}));box.scrollTop=0;return true;})()`);
         await sleep(100);
         await h.capture(`${theme}-${width}`);
       }
     }
-    checks.push('Project identity and all shortcuts remain visible in dark/light at 1440, 1280, 900 and 390px; all five tabs retained');
+    checks.push('Project menu and review open on demand in both themes at 1440, 1280, 900 and 390px');
 
     await viewport(c, 1440, 900);
     await input(c, '#agenticTaskPrompt', '입력 중인 후속 작업');

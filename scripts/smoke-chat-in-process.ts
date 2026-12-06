@@ -7,6 +7,8 @@ const { createChatService } = require('../src/chatService');
 const { defaultConfig, saveRuntimeConfig, loadRuntimeConfig } = require('../src/config');
 const { ensureDataLayout } = require('../src/paths');
 const { closeAllAppDbs } = require('../src/sqliteDb');
+const { createHistoryStore } = require('../src/historyStore');
+const { registerIpc, __test: ipcTest } = require('../src/ipc');
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-in-process-'));
@@ -14,7 +16,7 @@ async function main() {
   const config = defaultConfig();
   config.upstream.baseUrl = '';
   config.rag.enabledDefault = false;
-  const history = [];
+  const history = createHistoryStore(dataRoot, config);
   const originalListen = net.Server.prototype.listen;
   let service;
   try {
@@ -30,7 +32,7 @@ async function main() {
     assert(!('provider' in JSON.parse(fs.readFileSync(path.join(dataRoot, 'app-config.json'), 'utf8'))));
     net.Server.prototype.listen = function () { throw new Error('unexpected_network_listener'); };
     service = createChatService({ dataRoot, getRuntimeState: () => ({ appliedConfig: config }), onLog: () => {},
-      historyStore: { appendMessage: row => history.push(row) } });
+      historyStore: history });
     assert.equal(service.listen, undefined);
     const body = { model: 'local-mvp-model', messages: [{ role: 'user', content: 'hello' }], metadata: { rag: { enabled: false } } };
     const json = await service.request({ ...body, stream: false });
@@ -38,7 +40,28 @@ async function main() {
     assert((await json.json()).choices[0].message.content);
     const stream = await service.request({ ...body, stream: true });
     assert.match(await stream.text(), /data: \[DONE\]/);
-    assert.equal(history.length, 4, 'JSON and streaming requests must persist one user/assistant pair each');
+    assert.equal(history.listRecentMessages('default').length, 4, 'JSON and streaming requests must persist one user/assistant pair each');
+    const handlers = new Map();
+    registerIpc({ runtimeState: { appliedConfig: config }, dataRoot, logFile: '', historyStore: history, chatService: service,
+      ipcMainDelegate: { handle: (channel, handler) => handlers.set(channel, handler) } });
+    const included = Array.from({ length: 21 }, (_, index) => ({
+      citation_id: `D${index + 1}`, source_uri: `wiki:doc-${index + 1}.md`, wiki_doc_id: `id-${index + 1}`, wiki_revision: 4,
+      packed_excerpt: `Matched chunk:\n로컬 근거 ${index + 1}`
+    }));
+    for (const stream of [false, true]) {
+      const threadId = `citation-${stream}`;
+      const events = [];
+      const event = { senderFrame: { url: ipcTest.trustedRendererUrl() }, sender: { send: (_channel, data) => events.push(data) } };
+      const prepared = { ...body, stream, streamRequestId: threadId,
+        messages: [{ role: 'system', content: included.map(hit => `[${hit.citation_id}] source=${hit.source_uri}\n${hit.packed_excerpt}`).join('\n\n') }, ...body.messages],
+        metadata: { thread_id: threadId, rag: { enabled: true, applied: true }, rag_trace: { included_count: included.length, included_hits: included } } };
+      const result = await handlers.get('provider:test-chat')(event, prepared);
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.ragTrace.included_hits, included, 'IPC must deliver every answer-time excerpt');
+      if (stream) assert.deepEqual(events.find(e => e.ragTrace)?.ragTrace.included_hits, included, 'pending stream citations must use the same excerpts');
+      const stored = await handlers.get('history:list')(event, { threadId });
+      assert.deepEqual(stored.find(row => row.role === 'assistant')?.metadata_json.rag_trace.included_hits, included);
+    }
     const invalid = await service.request({ ...body, messages: [] });
     assert.equal(invalid.status, 400);
     const controller = new AbortController();

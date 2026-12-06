@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startChatTestServer } = require('./chat-test-server');
+const { createHistoryStore } = require('../src/historyStore');
 const { initWiki, createWikiDoc, rebuildWikiSearchIndex, searchWikiDocs } = require('../src/wikiStore');
 
 const WIKI_CONFIG = {
@@ -288,6 +289,7 @@ function startProvider({
     port: 0,
     providerKey,
     dataRoot,
+    historyStore: createHistoryStore(dataRoot),
     onLog: (line) => logs.push(String(line || '')),
     getRuntimeState: () => ({
       upstreamToken: '',
@@ -312,7 +314,7 @@ function startProvider({
           contextMaxCharsTotal,
           contextDocsMaxChars,
           finalContextChunkCount: count,
-          reversePacking: false,
+          reversePacking: true,
           contextCompactionEnabled,
           longContextSynthesisMinDocs: 24,
           longContextSynthesisGroupSize: 10
@@ -419,6 +421,24 @@ async function runCase({
       assertExpectedRows(parseAnswerRows(answer, prefix), expected, 'final answer');
       assert(ragTrace.rag_error_fallback_attempted === true, 'RAG error fallback should be attempted');
       assert(ragTrace.rag_error_fallback_success === true, 'RAG error fallback should succeed');
+      const history = createHistoryStore(dataRoot).listRecentMessages(`rag-error-fallback-${prefix.toLowerCase()}`);
+      const hits = history.find(row => row.role === 'assistant')?.metadata_json?.rag_trace?.included_hits;
+      const retryContext = upstream.state.calls.at(-1).messages.find(message =>
+        message.role === 'system' && message.content.includes('[REFERENCE NOTES]')).content;
+      const blocks = retryContext.split(/(?=^\[D\d+\] source=)/m).slice(1);
+      assert(hits?.length === blocks.length, `retry citation count: history=${hits?.length}, prompt=${blocks.length}`);
+      hits.forEach((hit, index) => {
+        const block = blocks[index];
+        assert(block.startsWith(`[${hit.citation_id}] source=${hit.source_uri} `), `retry citation source mismatch for ${hit.citation_id}`);
+        const row = expected.find(entry => hit.source_uri.endsWith(`/${entry.siteId}.md`));
+        const excerpt = `Matched chunk:\n# ${row.siteId}\n- Fallback Sequence: ${row.sequence}\n- Fallback Value: ${row.value}`;
+        assert(hit.packed_excerpt === excerpt && block.slice(block.indexOf('\n') + 1).startsWith(excerpt),
+          `retry passage mismatch for ${hit.citation_id}`);
+        assert(hit.pack === 'compacted' && hit.wiki_doc_id && hit.wiki_revision > 0,
+          `retry Wiki identity missing for ${hit.citation_id}: pack=${hit.pack}, id=${hit.wiki_doc_id}, revision=${hit.wiki_revision}`);
+      });
+      assert(!JSON.stringify(ragTrace).includes('packed_excerpt'), 'passages must stay out of the HTTP header');
+      assert(!logs.some(line => line.includes('Fallback Sequence:')), 'logs must not contain source passages');
       assert(
         ragTrace.rag_error_fallback_status === failStatus,
         `fallback status mismatch: ${ragTrace.rag_error_fallback_status}`

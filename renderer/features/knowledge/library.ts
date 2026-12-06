@@ -6,9 +6,9 @@ const COLLECTION_COLLAPSED_KEY = 'knowledge.collectionCollapsedPaths';
 const CATALOG_COLUMN_WIDTHS_KEY = 'knowledge.catalogColumnWidths';
 const CATALOG_SORT_KEY = 'knowledge.catalogSort';
 const KNOWLEDGE_CATALOG_COLUMNS = [
-  { id: 'title', label: '제목 및 요약', sortLabel: '제목', width: 340, min: 200, max: 2400, direction: 'asc' },
+  { id: 'title', label: '문서 제목', sortLabel: '제목', width: 340, min: 200, max: 2400, direction: 'asc' },
   { id: 'collection', label: '컬렉션', sortLabel: '컬렉션', width: 180, min: 110, max: 1600, direction: 'asc' },
-  { id: 'updated', label: '업데이트', sortLabel: '업데이트', width: 160, min: 140, max: 1200, direction: 'desc' }
+  { id: 'updated', label: '수정일', sortLabel: '수정일', width: 160, min: 140, max: 1200, direction: 'desc' }
 ];
 const READER_SCROLL_LIMIT = 20;
 const RECENT_PATH_LIMIT = 20;
@@ -205,6 +205,7 @@ function createKnowledgeLibrary(dependencies: any = {}) {
     if (!value) return '';
     if (state.knowledgeSurface === 'catalog' || options.capture === true) {
       captureCatalogReturnState(options);
+      state.wikiDocumentInfoDrawerOpen = false;
     }
     state.knowledgeSurface = 'reader';
     state.wikiSelectedPath = value;

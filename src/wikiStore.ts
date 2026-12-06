@@ -4918,9 +4918,9 @@ function runWikiLint(dataRoot, input: any = {}, config = {}) {
   })());
 }
 
-function wikiStats(dataRoot, config: any = {}) {
+function wikiStats(dataRoot, config: any = {}, { includeWikiCoverage = false } = {}) {
   const cfg = normalizeConfig(config);
-  return withDb(dataRoot, cfg, (db) => {
+  return withDb(dataRoot, cfg, (db) => db.transaction(() => {
     const byLayer = db.prepare('SELECT layer, COUNT(*) AS count FROM wiki_docs GROUP BY layer').all();
     const byType = db.prepare('SELECT type, COUNT(*) AS count FROM wiki_docs GROUP BY type').all();
     const searchPending = pendingSearchIndexSyncCount(db);
@@ -4939,9 +4939,25 @@ function wikiStats(dataRoot, config: any = {}) {
        WHERE lexical_status = 'failed' OR vector_status = 'failed'
           OR graph_status = 'failed' OR head_status = 'failed'`
     ).get().n || 0);
+    // Only the UI requests per-Wiki coverage. Search workers also read the all-layer queue counters.
+    const wikiCoverage = includeWikiCoverage ? db.prepare(
+      `SELECT COUNT(*) AS searchWikiSearchable,
+              COUNT(*) FILTER (WHERE s.vector_status = 'synced') AS searchWikiVectorSynced,
+              (SELECT COUNT(*) FROM search_index_sync_queue q JOIN wiki_docs queued ON queued.id = q.doc_id
+               WHERE queued.layer = 'wiki' AND queued.status = 'active' AND q.op = 'upsert'
+                 AND (q.required_mask & ${WIKI_SEARCH_PRIMARY_MASK}) = 0
+                 AND (q.required_mask & ${WIKI_SEARCH_CHANNEL_MASK.vector}) != 0) AS searchWikiVectorQueued
+       FROM wiki_docs d JOIN wiki_search_doc_state s ON s.doc_id = d.id
+       WHERE d.layer = 'wiki' AND d.status = 'active'
+         AND (d.freshness_status = 'current' OR (? AND d.freshness_status != 'conflict'))
+         AND s.lexical_status = 'synced' AND s.head_status = 'synced'
+         AND s.target_generation = ? AND s.target_generation > 0
+         AND s.indexed_revision = d.revision AND s.indexed_hash = d.content_hash`
+    ).get(cfg.includeNeedsRefreshInRag === true ? 1 : 0, searchState.activeGeneration) : {};
     return {
       byLayer,
       byType,
+      ...wikiCoverage,
       searchPending,
       searchSearchable: Number(searchChannelState.searchable || 0),
       searchLexicalPending: Number(searchChannelState.lexical_pending || 0),
@@ -4952,7 +4968,7 @@ function wikiStats(dataRoot, config: any = {}) {
       searchSupport: searchIndexSupport(),
       searchFailed
     };
-  });
+  })());
 }
 
 module.exports = {

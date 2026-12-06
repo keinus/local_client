@@ -22,7 +22,15 @@ function conversationSourceGroups(messages, messageRagTrace, messageKey) {
       cached.content = message.content;
       return [cached.group];
     }
-    const diagnostics = trace || audit ? { ...(trace ? { search: trace } : {}), ...(audit ? { citations: audit } : {}) } : null;
+    const search = Array.isArray(trace?.included_hits) ? {
+      ...trace,
+      included_hits: trace.included_hits.map(hit => {
+        if (!hit?.packed_excerpt) return hit;
+        const { packed_excerpt, ...metadata } = hit;
+        return metadata;
+      })
+    } : trace;
+    const diagnostics = search || audit ? { ...(search ? { search } : {}), ...(audit ? { citations: audit } : {}) } : null;
     const group = { messageKey: key, citations, diagnostics, answerNumber };
     sourceGroupCache.set(message, { content: message.content, trace, audit, group });
     return [group];
@@ -63,7 +71,7 @@ function createChatSourcesView() {
               <button type="button" class="workspace-source-row" data-source-group="${groupIndex}" data-source-index="${citationIndex}">
                 <span class="workspace-source-id">[${esc(citation.citation_id)}]</span>
                 <span><strong>${esc(citation.title || citation.wiki_path || '검색 근거')}</strong><small>${esc(citation.wiki_path || citation.source_uri || citation.section_path)}</small></span>
-                <span class="workspace-source-open">원문 보기</span>
+                <span class="workspace-source-open">근거 보기</span>
               </button>
             `).join('')}
             ${group.diagnostics ? `<details class="chat-source-diagnostics"><summary>검색 진단 정보</summary><pre>${esc(JSON.stringify(group.diagnostics, null, 2))}</pre></details>` : ''}

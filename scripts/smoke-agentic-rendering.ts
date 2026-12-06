@@ -2072,7 +2072,7 @@ function buildContextCompressionRenderExpression() {
       await waitFor(() => document.querySelector('[data-agentic-context-recovery-group]')?.getAttribute('data-agentic-context-recovery-count') === '241');
       const group = document.querySelector('[data-agentic-context-recovery-group]');
       const cards = [...document.querySelectorAll('[data-agentic-context-recovery-item]')];
-      const activity = document.querySelector('[data-agentic-composer-status]');
+      const activity = document.querySelector('[data-agentic-current-activity]');
       const countersAfter = window.__agenticSmokeRender.snapshot();
       return {
         ok: true,
@@ -2419,8 +2419,8 @@ function buildFocusedWorkspaceExpression(width) {
           diffDock: rect(document.querySelector('[data-agentic-diff-dock]')),
           answer: rect(document.querySelector('.agentic-answer-viewer')),
           runCanvas: rect(runCanvas),
-          railLeft: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
-          railRight: runCanvas.getBoundingClientRect().left + runCanvas.clientLeft + runCanvas.clientWidth - Number.parseFloat(messagesStyle.getPropertyValue('--conversation-inset')),
+          railLeft: runCanvas.getBoundingClientRect().left + Math.max(16, Math.min(runCanvas.clientWidth * .03, 32), (runCanvas.clientWidth - 960) / 2),
+          railRight: runCanvas.getBoundingClientRect().right - Math.max(16, Math.min(runCanvas.clientWidth * .03, 32), (runCanvas.clientWidth - 960) / 2),
           messages: rect(messages),
           messagesPaddingInline: Math.round(
             Number.parseFloat(messagesStyle?.paddingLeft || '0') +
@@ -2457,6 +2457,7 @@ function buildFocusedWorkspaceExpression(width) {
       const historyToggle = () => document.getElementById('agenticTaskInboxToggle').click();
       const snapshot = () => window.__agenticSmokeRender.snapshot().workspace;
       if (historyDocked && !snapshot().taskInboxVisible) historyToggle();
+      if (inspectorDocked && !snapshot().workInspectorVisible) toggleInspector();
       await waitFor(() => document.querySelector('#agenticMessages [data-agentic-transcript-run-id="focused-run"] .agentic-live-output .markdown-document'), 'render focused narrative');
       const initial = snapshot();
       const initialContentGeometry = captureContentGeometry();
@@ -2492,7 +2493,7 @@ function buildFocusedWorkspaceExpression(width) {
       if (!historyDocked) {
         await waitFor(() => Boolean(document.activeElement?.closest?.('[data-agentic-task-inbox]')), 'inbox_focus_inside');
       }
-      const workspaceActionLabels = [...document.querySelectorAll('[data-agentic-workspace-actions="history"] button')]
+      const workspaceActionLabels = [...document.querySelectorAll('[data-agentic-workspace-actions="canvas"] button')]
         .map((item) => String(item.textContent || '').trim());
       if (historyDocked) document.querySelector('[data-agentic-history-close]').click();
       else document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -2602,7 +2603,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
   const opened = snapshot.openHistory;
-  const expectedWidth = historyDocked ? Math.min(280, Math.max(180, width * .16)) : Math.min(280, geometry.shell.width * .88);
+  const expectedWidth = historyDocked ? Math.min(236, Math.max(180, width * .16)) : Math.min(280, geometry.shell.width * .88);
   assert(Math.abs(opened.history.width - expectedWidth) <= 1,
     `history width mismatch at ${width}px: ${opened.history.width}, expected ${expectedWidth}`);
   assert(Math.abs(opened.history.left - geometry.shell.left) <= 1
@@ -2614,7 +2615,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.afterRunSelection?.taskInboxVisible === historyDocked, `history selection affected the dock at ${width}px`);
   assert(snapshot?.afterRunSelection?.historySearchValue === '', `history search did not clear after run selection at ${width}px`);
   assert(snapshot?.inboxFocusRestored === true, `history focus lifecycle failed at ${width}px`);
-  assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기|VS Code|프로젝트 변경', `direct workspace actions mismatch at ${width}px`);
+  assert(snapshot?.workspaceActionLabels?.join('|') === '탐색기에서 열기|VS Code에서 열기|프로젝트 변경', `project menu actions mismatch at ${width}px`);
   assert(snapshot?.compactGitSummary?.fileListPresent === false, `Git file list leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.refreshPresent === false, `Git refresh leaked into inspector at ${width}px`);
   assert(snapshot?.compactGitSummary?.stageAllPresent === false, `Git stage-all leaked into inspector at ${width}px`);
@@ -3854,8 +3855,8 @@ async function main() {
       assert(result.reasoningText === '### Step 1 Reasoning\n\n- first item\n\n### Step 2 Reasoning\n\n- second item\n\n### Step 3 Reasoning\n\n- third item',
         'all three reasoning steps must remain in order without duplication');
       const phoneTurns = result.messageViewportWidth < 720;
-      const turnGap = (phoneTurns ? 1.1 : 1.5) * result.messageFontSize;
-      const turnInset = (phoneTurns ? 1 : 1.5) * result.messageFontSize;
+      const turnGap = phoneTurns ? 1.1 * result.messageFontSize : 18;
+      const turnInset = phoneTurns ? result.messageFontSize : 18;
       assert(Math.abs(Number.parseFloat(result.messageGap) - turnGap) <= .1, `Agentic conversation turn gap should be ${turnGap}px, got ${result.messageGap}`);
       assert(Math.abs(Number.parseFloat(result.messagePaddingTop) - turnInset) <= .1, `Agentic conversation top padding should be ${turnInset}px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);

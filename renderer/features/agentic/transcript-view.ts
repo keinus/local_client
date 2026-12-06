@@ -525,7 +525,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         </article>
       `;
     }
-    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><span class="agentic-narrative-label">Agent</span><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${textHtml}</div></article>`;
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${textHtml}</div></article>`;
   }
 
   function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
@@ -773,14 +773,13 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return `
       ${prompt ? `
         <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
-          <span class="message-meta"><span class="message-role">사용자</span><span>${esc(formatTime(time))}</span></span>
+          <span class="message-meta"><span class="message-role" title="${escAttr(formatTime(time))}">사용자</span></span>
           <div class="message-body">${esc(prompt)}</div>
         </article>
       ` : ''}
       ${renderAssistant ? `<article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
         <span class="message-meta">
-          <span class="message-role">Agent</span>
-          <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
+          <span class="message-role" title="${escAttr(formatTime(run?.updatedAt || run?.completedAt || time))}">Agent</span>
           ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
         </span>
         <div class="message-body">
@@ -1247,7 +1246,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
             const streaming = message.streaming ? '<span class="message-streaming">스트리밍</span>' : '';
             return `
               <article class="message ${role}">
-                <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(message.created_at))}</span>${streaming}</span>
+                <span class="message-meta"><span class="message-role" title="${escAttr(formatTime(message.created_at))}">${roleName}</span>${streaming}</span>
                 <div class="message-body">${esc(message.content || '')}</div>
               </article>
             `;

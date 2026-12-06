@@ -44,6 +44,13 @@ async function main() {
   assert.equal(limited.packedHits.at(-1).context_pack_mode, 'clipped');
   assert.ok(limited.omittedHits.every((hit) => hit.omission_reason === 'context_token_budget_exhausted'));
   assert.ok(ragRequestState(limited.body, modelProfile, ragConfig).fits);
+  const delivered = limited.body.messages.find(message => message.content.includes('[D1] source=')).content;
+  const blocks = delivered.split(/(?=^\[D\d+\] source=)/m).slice(1);
+  assert.equal(limited.trace.included_hits.length, blocks.length);
+  assert.ok(blocks.every((block, index) => limited.trace.included_hits[index].packed_excerpt === block.slice(block.indexOf('\n') + 1).trimEnd()),
+    'citation snapshots must match the final prompt, including reversed order and clipping');
+  assert.ok(limited.trace.included_hits.every(hit => !('wiki_revision' in hit) && !('wiki_doc_id' in hit)),
+    'missing Wiki identity or version must stay absent');
   const forward = fitRagBodyToContextWindow({ baseBody, docHits: docs, ragConfig: { ...ragConfig, reversePacking: false }, modelProfile });
   assert.deepEqual(forward.packedHits.map((hit) => hit.source_uri), limited.packedHits.map((hit) => hit.source_uri));
 
@@ -92,10 +99,14 @@ async function main() {
   const worker = await buildRagResult({
     dataRoot: '', queryForRetrieval: '검색', safeDocTopK: 5, ragConfig: { ...ragConfig, finalContextChunkCount: 1 },
     model: baseBody.model, messages: richBody.messages, requestBody: richBody, modelProfile
-  }, { searchWikiDocs: async () => docs.map((doc) => ({ path: doc.source_uri, title: doc.title, retrieval_text: doc.text, search_score: doc.score })) });
+  }, { searchWikiDocs: async () => docs.map((doc, index) => ({ doc_id: `stable-${index + 1}`, revision: index + 8,
+    path: `wiki/rank-${index + 1}.md`, title: doc.title, retrieval_text: doc.text, search_score: doc.score })) });
   assert.equal(worker.error, undefined);
   assert.equal(worker.ragTrace.selected_before_budget_count, 5, 'configured document count overrides legacy chunk count');
   assert.equal(worker.ragTrace.output_reserve_tokens, 3000);
+  const wikiHit = worker.ragTrace.included_hits.find(hit => hit.source_uri === 'wiki:wiki/rank-1.md');
+  assert.equal(wikiHit.wiki_doc_id, 'stable-1');
+  assert.equal(wikiHit.wiki_revision, 8);
   const prepared = provider.prepareBudgetedAttemptBody({ ...richBody, messages: worker.messages }, { modelProfile, ragConfig, ragContextOnly: true });
   assert.ok(contextWindowState({ body: prepared, model: baseBody.model, modelProfile }).fits);
   console.log(JSON.stringify({ ok: true, fullDocs: full.packedHits.length, fullBytes: Buffer.byteLength(JSON.stringify(full.body)), limitedDocs: limited.packedHits.length, inputTokens: limited.trace.estimated_input_tokens, hardTokens: limited.trace.context_window_hard_tokens }));

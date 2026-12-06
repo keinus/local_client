@@ -18,7 +18,7 @@ function createKnowledgeReaderEvents({ host, document, resizeHost, state, layout
   } = actions;
 
   const focusDrawerTrigger = () => {
-    focusKnowledgeControlAfterRender(() => host.querySelector('[data-wiki-toggle-document-info]'));
+    focusKnowledgeControlAfterRender(() => host.querySelector('[data-wiki-toggle-document-info]') || host.querySelector('[data-knowledge-open-context]'));
   };
 
   function returnFromKnowledgeReader() {
@@ -179,6 +179,10 @@ function createKnowledgeReaderEvents({ host, document, resizeHost, state, layout
     const wikiOutlineLink = event.target.closest('[data-wiki-scroll-heading]');
     if (wikiOutlineLink) {
       const index = Number(wikiOutlineLink.dataset.wikiScrollHeading || 0);
+      if (wikiOutlineLink.closest('[data-context-layout="drawer"]')) {
+        layout.toggleDocumentInfo(false);
+        actions.syncLayout();
+      }
       const headings = host.querySelectorAll('.wiki-page-markdown-section h1, .wiki-page-markdown-section h2, .wiki-page-markdown-section h3, .wiki-page-markdown-section h4');
       headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       headings[index]?.setAttribute?.('tabindex', '-1');

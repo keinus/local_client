@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "target": "win32-x64",
+  "upstream": {
+    "version": "0.1.2",
+    "filename": "codegraph-0.1.2-windows-amd64.zip",
+    "url": "https://github.com/crowbett/codegraph/releases/download/v0.1.2/codegraph-0.1.2-windows-amd64.zip",
+    "sha256": "4b3e48d120999685dd45d22a4204ea902452c1187dd7e7f6a6904b24d077a585"
+  }
+}

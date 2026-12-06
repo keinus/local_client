@@ -170,7 +170,7 @@ const stateDefaults = {
   agenticDraftsByContext: {},
   agenticAttachmentPanelOpen: false,
   agenticComposerNotice: '',
-  agenticInspectorCollapsed: false,
+  agenticInspectorCollapsed: true,
   agenticCommandMenuOpen: false,
   agenticAttachments: [],
   agenticRuns: [],

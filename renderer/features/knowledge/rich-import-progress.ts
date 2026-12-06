@@ -7,10 +7,24 @@ function progressLabel(value) {
   return labels[value] || (/[가-힣]/.test(String(value || '')) ? value : '문서를 처리하고 있습니다');
 }
 
+function generationCountLabel(session) {
+  const progress = session?.generationProgress;
+  if (progress?.stage === 'writing' && progress.version !== 5 && progress.totalPlanned) {
+    return `작성 범위 ${progress.completedUnits || 0}/${progress.totalPlanned}개 완료`;
+  }
+  const count = session?.completedCount ?? session?.draft?.completedWikis?.length;
+  const parts = [];
+  if (count) parts.push(`완료한 초안 ${count}개 보관`);
+  if (progress?.version === 5 && progress.totalElements) {
+    parts.push(`원문 ${progress.processedElements || 0}/${progress.totalElements}자 처리`);
+  }
+  return parts.join(' · ');
+}
+
 function createKnowledgeImportProgress({
   api, getDialog, getSession, setSession, getDownloadId, isStaging, isRechecking, setError, render
 }: any) {
-  let busy = false, polling = null;
+  let busy = false, savingWiki = false, polling = null;
   let cancelOperation = false, cancelBatch = false, cancelStaging = false;
 
   const activityFolds = new Map();
@@ -35,8 +49,8 @@ function createKnowledgeImportProgress({
     activityRenderKey = key;
   }
 
-  async function withProgress(operation) {
-    busy = true; cancelOperation = false; setError(''); render();
+  async function withProgress(operation, kind = 'generate') {
+    busy = true; savingWiki = kind === 'save'; cancelOperation = false; setError(''); render();
     let inFlight = false;
     const operationId = Symbol();
     polling = operationId;
@@ -58,19 +72,15 @@ function createKnowledgeImportProgress({
           if (polling !== operationId || activeSession?.id !== sessionId) return;
           activeSession.activity = current.activity;
           const heading=getDialog()?.querySelector('[data-rich-progress-title]');
-          if (heading) heading.textContent=isRechecking() ? '원문과 Wiki를 다시 검수하고 있습니다' : current.snapshotId ? 'AI가 Wiki를 정리하고 있습니다' : '자료를 준비하고 있습니다';
+          if (heading) heading.textContent=isRechecking() ? '원문 대조 중' : current.snapshotId ? 'Wiki 초안 작성 중' : '자료 준비 중';
           const completed=getDialog()?.querySelector('[data-rich-completed-count]');
-          if (completed) completed.textContent=current.generationProgress?.version===5
-            ? `완료한 Wiki ${current.completedCount || 0}개 · 원문 ${current.generationProgress.processedElements || 0}/${current.generationProgress.totalElements || 0}자 처리`
-            : current.generationProgress?.stage==='writing'
-            ? `작성 범위 ${current.generationProgress.completedUnits || 0}/${current.generationProgress.totalPlanned || 0}개 완료 · 최종 Wiki 편수는 작성 후 결정됩니다.`
-            : `완료한 초안 ${current.completedCount || 0}개 보관 · 아직 KB에 저장되지 않았습니다.`;
+          if (completed) completed.textContent = generationCountLabel(current);
           label = current.activity?.phase || (current.progress ? progressLabel(current.progress.phase) : progressLabel(current.phase));
           updateActivityHost();
         }
         if (polling !== operationId) return;
         const status = getDialog()?.querySelector('[data-rich-progress]');
-        if (status) status.textContent = label;
+        if (status && status.textContent !== label) status.textContent = label;
       } catch {
         if (polling === operationId) {
           const status = getDialog()?.querySelector('[data-rich-progress]');
@@ -78,7 +88,7 @@ function createKnowledgeImportProgress({
         }
       } finally {inFlight = false;}
     };
-    const interval = setInterval(() => {void update();},500);
+    const interval = savingWiki ? null : setInterval(() => {void update();},500);
     // Start the operation before polling, so download/import IDs exist first.
     try { await operation(); }
     catch (error) {
@@ -86,7 +96,7 @@ function createKnowledgeImportProgress({
       if (sessionId) setSession(await api().knowledgeGetImport({ sessionId }).catch(getSession));
       throw error;
     }
-    finally { clearInterval(interval); polling = null; busy = false; render(); }
+    finally { clearInterval(interval); polling = null; busy = false; savingWiki = false; render(); }
   }
 
   async function cancel() {
@@ -117,10 +127,11 @@ function createKnowledgeImportProgress({
     resetBatchCancellation() { cancelBatch = false; },
     resetStagingCancellation() { cancelStaging = false; },
     get busy() { return busy; },
+    get savingWiki() { return savingWiki; },
     get operationCanceled() { return cancelOperation; },
     get batchCanceled() { return cancelBatch; },
     get stagingCanceled() { return cancelStaging; }
   };
 }
 
-module.exports = { createKnowledgeImportProgress, progressLabel };
+module.exports = { createKnowledgeImportProgress, progressLabel, generationCountLabel };

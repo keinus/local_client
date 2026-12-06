@@ -1,9 +1,11 @@
 const { EventEmitter } = require('node:events');
+const { ragTraceHeaderValue } = require('./chat/ragDiagnostics');
 
 // Preserve the chat stream format inside the main process without opening a socket.
 function createChatResponse(signal) {
   const res = new EventEmitter();
   const headers = new Headers();
+  let ragCitationHits = null;
   let streamController;
   let resolveResponse;
   let rejectResponse;
@@ -30,11 +32,17 @@ function createChatResponse(signal) {
   res.setHeader = (key, value) => {
     if (!res.headersSent) headers.set(key, String(value));
   };
+  res.setRagTrace = (trace) => {
+    // Keep full passages on the in-process response. HTTP diagnostics stay compact.
+    ragCitationHits = Array.isArray(trace.included_hits) ? trace.included_hits : null;
+    const header = ragTraceHeaderValue(trace);
+    if (header) res.setHeader('X-Rag-Trace', header);
+  };
   res.writeHead = (status, values = {}) => {
     if (res.headersSent || res.destroyed) return;
     for (const [key, value] of Object.entries(values)) headers.set(key, String(value));
     res.headersSent = true;
-    resolveResponse(new Response(stream, { status, headers }));
+    resolveResponse(Object.assign(new Response(stream, { status, headers }), { ragCitationHits }));
   };
   res.write = (chunk) => {
     if (res.writableEnded || res.destroyed) return false;

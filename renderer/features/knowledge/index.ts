@@ -238,6 +238,7 @@ function createKnowledgeFeature(dependencies: any = {}) {
     layout,
     library,
     callbacks: {
+      readIndexStats: () => dependencies.getAppApi()?.wikiStats?.(),
       renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
       pathLeaf: (...args) => pathLeaf(...args),
       ensureFilterDocs: (...args) => controller.ensureFilterDocs(...args),

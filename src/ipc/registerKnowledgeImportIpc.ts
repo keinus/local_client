@@ -39,6 +39,7 @@ function registerKnowledgeImportIpc({ipcMain, dataRoot, getConfig, getRuntime, d
   ipcMain.handle('knowledge:capture-begin', (event, input) => captures.begin(sender(event), input));
   ipcMain.handle('knowledge:capture-append', (event, input) => captures.append(sender(event), input));
   ipcMain.handle('knowledge:capture-finish', (event, input) => captures.finish(sender(event), input));
+  ipcMain.handle('knowledge:capture-release', (event, input) => captures.remove(sender(event), input?.captureId));
   ipcMain.handle('knowledge:capture-clipboard', (event, input) => {
     if (getConfig()?.wiki?.richImportEnabled === false) fail('knowledge_feature_disabled');
     return require('../knowledge/clipboardCapture').captureClipboardSupplement(clipboard || require('electron').clipboard, captures, sender(event), input);

@@ -186,7 +186,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
       <button type="button" class="knowledge-library-nav-item${active ? ' active' : ''}" data-knowledge-nav="${escAttr(key)}" aria-current="${active ? 'page' : 'false'}">
         ${icon(iconName)}
         <span>${esc(label)}</span>
-        <span class="knowledge-library-nav-count">${esc(formatNumber(count))}</span>
+        ${count > 0 ? `<span class="knowledge-library-nav-count">${esc(formatNumber(count))}</span>` : ''}
       </button>
     `;
   }
@@ -200,11 +200,8 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const sourceActive = state.knowledgeTab === 'raw' || state.knowledgeNavKey === 'source';
     return `
       <div class="knowledge-library-navigation">
-        <header class="knowledge-library-navigation-head">
-          <strong>지식 탐색</strong>
-        </header>
         <nav class="knowledge-library-primary-nav" aria-label="Knowledge Base 탐색">
-          ${navButton('all', '전체 지식', editor.statCount?.('byLayer', 'wiki') ?? rows.length, 'library')}
+          ${navButton('all', '전체 지식', null, 'library')}
           ${navButton('favorites', '즐겨찾기', favoriteSet.size, 'star')}
           ${navButton('recent', '최근 열람', recentSet.size, 'clock-3')}
           ${navButton('aged', '오래된 지식', state.knowledgeAged?.totalAged || 0, 'clock-3')}
@@ -224,7 +221,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
                 <button type="button" class="knowledge-collection-nav-item${active ? ' active' : ''}" data-knowledge-collection="${escAttr(collection.path)}" aria-current="${active ? 'page' : 'false'}">
                   ${icon(expanded ? 'folder-open' : 'folder')}
                   <span title="${escAttr(collectionLabel(collection.path, true))}">${esc(collection.label)}</span>
-                  <span>${esc(formatNumber(collection.count))}</span>
+                  ${collection.count ? `<span class="knowledge-library-nav-count">${esc(formatNumber(collection.count))}</span>` : ''}
                 </button>
                 <button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(collection.path)}" data-knowledge-organize-kind="collection" aria-label="${escAttr(`${collection.label} 컬렉션 관리`)}" title="컬렉션 관리 · 이동 및 삭제">${icon('ellipsis')}</button>
                 </div>
@@ -248,18 +245,17 @@ function createKnowledgeCatalog(dependencies: any = {}) {
   function renderCatalogRow(row, index) {
     const path = String(row?.path || '');
     const title = String(row?.title || path || '제목 없음');
-    const summary = String(row?.summary || '').replace(/\s+/g, ' ').trim() || '요약이 없습니다.';
+    const summary = state.wikiDocSearch ? String(row?.summary || '').replace(/\s+/g, ' ').trim() : '';
     const favorite = library.isFavorite?.(path) || false;
     const active = index === Number(state.wikiSearchActiveIndex);
     return `
       <tr id="wikiSearchResult-${index}" class="knowledge-catalog-row${active ? ' active' : ''}" data-wiki-catalog-open="${escAttr(path)}" data-wiki-search-result="${escAttr(path)}" tabindex="0" aria-selected="${active ? 'true' : 'false'}" aria-label="${escAttr(`${title} 열기`)}">
         <td class="knowledge-catalog-title-cell"><div class="knowledge-catalog-title-content">
+          <span class="knowledge-catalog-title-copy"><strong title="${escAttr(title)}">${esc(title)}</strong>${summary ? `<span title="${escAttr(summary)}">${esc(summary)}</span>` : ''}<small class="knowledge-catalog-row-meta">${esc(collectionLabel(collectionPathForDoc(row)))} · ${esc(formatUpdated(row?.updated_at))}</small></span>
           <button type="button" class="knowledge-favorite-button${favorite ? ' active' : ''}" data-wiki-toggle-favorite="${escAttr(path)}" aria-label="${escAttr(favorite ? `${title} 즐겨찾기 해제` : `${title} 즐겨찾기 추가`)}" aria-pressed="${favorite ? 'true' : 'false'}">${icon('star')}</button>
-          ${icon('file-text', 'knowledge-catalog-doc-icon')}
-          <span class="knowledge-catalog-title-copy"><strong title="${escAttr(title)}">${esc(title)}</strong><span title="${escAttr(summary)}">${esc(summary)}</span><small class="knowledge-catalog-row-meta">${esc(collectionLabel(collectionPathForDoc(row)))} · ${esc(formatUpdated(row?.updated_at))}</small></span>
         </div></td>
-        <td class="knowledge-catalog-collection-cell" title="${escAttr(collectionLabel(collectionPathForDoc(row), true))}">${icon('folder')}<span>${esc(collectionLabel(collectionPathForDoc(row)))}</span></td>
-        <td class="knowledge-catalog-updated-cell"><time>${esc(formatUpdated(row?.updated_at))}</time><button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(path)}" data-knowledge-organize-kind="document" aria-label="${escAttr(`${title} Wiki 위치 이동`)}" title="Wiki 위치 이동">${icon('ellipsis')}</button></td>
+        <td class="knowledge-catalog-collection-cell" title="${escAttr(collectionLabel(collectionPathForDoc(row), true))}">${esc(collectionLabel(collectionPathForDoc(row)))}</td>
+        <td class="knowledge-catalog-updated-cell"><div class="knowledge-catalog-row-end"><time>${esc(formatUpdated(row?.updated_at))}</time><button type="button" class="knowledge-icon-button knowledge-organize-button" data-knowledge-organize="${escAttr(path)}" data-knowledge-organize-kind="document" aria-label="${escAttr(`${title} Wiki 위치 이동`)}" title="Wiki 위치 이동">${icon('ellipsis')}</button></div></td>
       </tr>
     `;
   }
@@ -274,22 +270,34 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const cache = tree.filterCache?.('wiki');
     const loading = Boolean((state.wikiLibraryLoading || tree.filterLoading?.('wiki')) && !rows.length);
     const error = String(state.wikiFilterErrorByKey?.[tree.filterCacheKey?.('wiki')] || '');
+    const category = String(state.wikiCategoryFilter || 'all');
     const filterActive = Boolean(
       String(state.wikiDocSearch || '').trim()
-      || String(state.wikiCategoryFilter || 'all') !== 'all'
-      || String(state.wikiSortMode || 'sidebar') !== 'sidebar'
+      || category !== 'all'
       || String(state.wikiTagFilter || '').trim()
     );
+    const nav = state.knowledgeNavKey || 'all';
+    const unfilteredCatalog = nav === 'all' && !filterActive;
+    const total = unfilteredCatalog && Array.isArray(state.wikiStats?.byLayer) ? editor.statCount?.('byLayer', 'wiki') : null;
+    const optionsLabel = category !== 'all' ? category : '목록 옵션';
+    const emptyLabels = {
+      favorites: '즐겨찾는 문서에 별표를 표시하세요.',
+      recent: '최근 열람한 Wiki가 없습니다.',
+      trash: '휴지통이 비어 있습니다.'
+    };
+    const emptyLabel = filterActive ? '조건에 맞는 Wiki가 없습니다.' : emptyLabels[nav] || '아직 Wiki가 없습니다.';
     return `
       <section class="knowledge-catalog" aria-labelledby="knowledgeCatalogTitle">
         <header class="knowledge-catalog-head">
-          <div>
+          <div class="knowledge-catalog-heading">
             <h2 id="knowledgeCatalogTitle" tabindex="-1">${esc(navTitle())}</h2>
-            <p>${esc(formatNumber(visibleRows.length))}개의 Wiki${cache?.hasMore ? ' · 더 있음' : ''}${filterActive ? ' · 필터 적용 중' : ''}</p>
+            ${loading || error ? '' : `<span class="knowledge-catalog-count"${unfilteredCatalog ? ' id="knowledgeCatalogTotalCount"' : ''}>${esc(formatNumber(total ?? visibleRows.length))}${total == null && cache?.hasMore ? '+' : ''}개</span>`}
           </div>
-          <div class="knowledge-catalog-filters" aria-label="카탈로그 필터">
-            <label><span class="sr-only">카테고리</span><select id="wikiCategoryFilter">${tree.renderCategoryOptions?.(state.wikiCategoryFilter, { includeAll: true }) || ''}</select></label>
-            <label><span class="sr-only">정렬</span><select id="wikiSortMode"><option value="sidebar" ${!sortColumn ? 'selected' : ''}>컬렉션 순</option>${columns.map((column) => `<option value="${column.id}" ${sortColumn?.id === column.id ? 'selected' : ''}>${esc(column.sortLabel)}${sortColumn?.id === column.id ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : ''}</option>`).join('')}</select></label>
+          <button type="button" class="secondary knowledge-catalog-options" popovertarget="knowledgeCatalogFilters" aria-label="${escAttr(category === 'all' ? optionsLabel : `${category} · 목록 옵션`)}" title="카테고리와 정렬 선택">${icon('settings')}<span>${esc(optionsLabel)}</span></button>
+          <div id="knowledgeCatalogFilters" class="knowledge-catalog-filters" popover aria-label="목록 옵션">
+            <label>카테고리<select id="wikiCategoryFilter" autofocus>${tree.renderCategoryOptions?.(category, { includeAll: true }) || ''}</select></label>
+            <label>정렬<select id="wikiSortMode"><option value="sidebar" ${!sortColumn ? 'selected' : ''}>컬렉션 순</option>${columns.map((column) => `<option value="${column.id}" ${sortColumn?.id === column.id ? 'selected' : ''}>${esc(column.sortLabel)}${sortColumn?.id === column.id ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : ''}</option>`).join('')}</select></label>
+            ${state.wikiTagFilter ? `<button type="button" class="secondary" data-wiki-clear-tag-filter>${esc(state.wikiTagFilter)} 태그 필터 해제</button>` : ''}
           </div>
         </header>
         <div class="knowledge-catalog-scroll" tabindex="0" role="region" aria-label="Wiki 문서 목록">
@@ -309,10 +317,9 @@ function createKnowledgeCatalog(dependencies: any = {}) {
           ${cache?.hasMore ? `<button type="button" class="secondary" data-wiki-filter-load-more="wiki" ${tree.filterLoading?.('wiki') ? 'disabled' : ''}>문서 더 보기</button>` : ''}
           ${!loading && !error && !visibleRows.length ? `
             <div class="knowledge-catalog-empty" role="status">
-              ${icon('file-text')}
-              <strong>${state.knowledgeNavKey === 'trash' ? '휴지통이 비어 있습니다.' : '조건에 맞는 Wiki가 없습니다.'}</strong>
-              <p>${state.knowledgeNavKey === 'favorites' ? '자주 읽는 Wiki에 별표를 표시해 보세요.' : '검색어나 필터를 바꾸거나 새 지식을 추가하세요.'}</p>
+              <strong>${esc(emptyLabel)}</strong>
               ${filterActive ? '<button type="button" class="secondary" data-knowledge-clear-filters>필터 초기화</button>' : ''}
+              ${!filterActive && ['all', 'collection'].includes(nav) ? '<button type="button" class="secondary" data-knowledge-add-data>새 Wiki 작성</button>' : ''}
             </div>
           ` : ''}
         </div>

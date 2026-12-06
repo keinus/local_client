@@ -26,7 +26,7 @@ const fixtureSourcePath = 'raw/living-catalog-smoke-reference.md';
 const fixtureCollections = ['architecture', 'operations', 'research'];
 const selectedPath = `${fixtureRoot}/operations/검색과 근거 설계.md`;
 const kbRestorePath = 'wiki/living-catalog-restored.md';
-const fixtureDocs = Array.from({ length: 15 }, (_unused, index) => {
+const fixtureDocs = Array.from({ length: 32 }, (_unused, index) => {
   const number = index + 1;
   const collection = fixtureCollections[index % fixtureCollections.length];
   const title = index === 7 ? '검색과 근거 설계' : `지식 운영 노트 ${String(number).padStart(2, '0')}`;
@@ -363,6 +363,7 @@ async function exerciseCatalogAndReader(client) {
       await waitFor('reader_surface', () => document.querySelector('.knowledge-stage-body')?.dataset.knowledgeSurface === 'reader');
       const markdown = await waitFor('reader_markdown', () => document.querySelector('[data-wiki-markdown-doc="' + CSS.escape(selectedPath) + '"] .markdown-document'));
       const title = await waitFor('reader_title', () => document.querySelector('.wiki-page-title-block h2'));
+      document.querySelector('[data-knowledge-open-context]').click();
       const related = document.querySelector('[data-knowledge-context-tab="related"]');
       related.focus();
       related.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
@@ -495,6 +496,7 @@ async function exerciseChatHandoff(client) {
         }
         throw new Error('handoff_timeout:' + label);
       };
+      document.querySelector('[data-knowledge-open-context]').click();
       const query = await waitFor('query', () => document.querySelector('[data-knowledge-query-draft]'));
       query.value = questionText;
       query.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: questionText }));
@@ -523,17 +525,16 @@ async function exerciseKbZipRestore(client, zipPath) {
     });
     if (!jobId) throw new Error('kb_restore_job_missing');
   })()`, 'start_kb_restore');
-  // The header updates after job synchronization has reloaded the data.
+  // Job synchronization updates the current catalog without another navigation.
   await waitForEvaluation(client,
-    `Number(document.querySelector('#knowledgeHeaderMeta strong')?.textContent) === ${expectedCount}`, 16000);
+    `document.querySelector('.knowledge-catalog-count')?.textContent === '${expectedCount}개' && document.querySelectorAll('.knowledge-catalog-row').length === ${expectedCount}`, 16000);
   const catalog = await evaluate(client, `(() => ({
-    countLabel: document.querySelector('.knowledge-catalog-head p')?.textContent.trim(),
-    allCount: Number(document.querySelector('[data-knowledge-nav="all"] .knowledge-library-nav-count')?.textContent),
+    countLabel: document.querySelector('.knowledge-catalog-count')?.textContent.trim(),
     rows: document.querySelectorAll('.knowledge-catalog-row').length,
     restored: [...document.querySelectorAll('.knowledge-catalog-row')]
       .some(row => row.dataset.wikiCatalogOpen === ${JSON.stringify(kbRestorePath)})
   }))()`, 'kb_restored_catalog');
-  assert(catalog.countLabel === `${expectedCount}개의 Wiki` && catalog.allCount === expectedCount
+  assert(catalog.countLabel === `${expectedCount}개`
     && catalog.rows === expectedCount && catalog.restored,
     `KB ZIP restore must update the open catalog without navigation:${JSON.stringify(catalog)}`);
   return catalog;
@@ -616,7 +617,7 @@ async function run(port, kbRestoreZipPath) {
     assert(interaction.focusRestored && interaction.navRestored, `catalog focus/navigation was not restored:${JSON.stringify(interaction)}`);
 
     await openSelectedReader(client);
-    await evaluate(client, `document.querySelector('[data-knowledge-context-tab="related"]')?.click(); true;`, 'select_reader_related');
+    await evaluate(client, `document.querySelector('[data-knowledge-open-context]').click(); document.querySelector('[data-knowledge-context-tab="related"]')?.click(); true;`, 'select_reader_related');
     await sleep(100);
     const readerDark = await collectReaderEvidence(client);
     assert(readerDark.surface === 'reader' && readerDark.title === '검색과 근거 설계', `reader surface changed:${JSON.stringify(readerDark)}`);

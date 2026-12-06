@@ -23,7 +23,7 @@ const { contextWindowState, contextWindowTooLargeError, traceForContextWindow } 
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, textFromTextPartsOnly } = require('./thinkingContent');
 const { createTurnHistory, reasoningMetadata } = require('./chat/turnHistory');
-const { compactLogField, summarizeRagHit, summarizeRagTrace, ragTraceHeaderValue, compactRagTraceForHeader } = require('./chat/ragDiagnostics');
+const { compactLogField, summarizeRagHit, summarizeRagTrace, compactRagTraceForHeader } = require('./chat/ragDiagnostics');
 const { prepareAgenticChatWorkspace, runAgenticChat, compactAgenticEvent, agenticEventLogLabel, logAgenticRecoveryDetail } = require('./chat/agenticCompatibility');
 const {
   jsonError, writeJson, writeSseHeaders, startSseHeartbeat, createChunk, cryptoRandomId,
@@ -1103,6 +1103,13 @@ function annotateRagErrorFallback(trace: any = {}, details: any = {}) {
   const fallbackTrace = details.fallbackTrace && typeof details.fallbackTrace === 'object' ? details.fallbackTrace : {};
   return {
     ...trace,
+    ...(details.success === true ? {
+      ...fallbackTrace,
+      // The retry repacks only the hits that survived the initial budget.
+      selected_before_budget_count: trace.selected_before_budget_count ?? fallbackTrace.selected_before_budget_count,
+      omitted_hits: [...(trace.omitted_hits || []), ...(fallbackTrace.omitted_hits || [])],
+      omitted_count: Number(trace.omitted_count || 0) + Number(fallbackTrace.omitted_count || 0)
+    } : {}),
     rag_error_fallback_attempted: true,
     rag_error_fallback_reason: String(details.reason || trace.rag_error_fallback_reason || ''),
     rag_error_fallback_status: Number(details.status || trace.rag_error_fallback_status || 0),
@@ -1870,10 +1877,7 @@ function createChatService(options) {
     const { live, body, modelProfile, continuationSpec, ragEnabled, agenticEnabled, ragContextOnly } = turn;
     const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
     run.ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
-    const ragTraceHeader = ragTraceHeaderValue(run.ragTrace);
-    if (ragEnabled && ragTraceHeader) {
-      res.setHeader('X-Rag-Trace', ragTraceHeader);
-    }
+    if (ragEnabled) res.setRagTrace(run.ragTrace);
     if (ragResult?.error) {
       const status = Number(ragResult.error.status || 413);
       const code = String(ragResult.error.code || 'upstream_body_too_large');
@@ -1914,10 +1918,7 @@ function createChatService(options) {
         upstream_prompt_estimated_bytes: Buffer.byteLength(JSON.stringify(checkedBody), 'utf8')
       };
     }
-    if (ragEnabled) {
-      const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
-      if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
-    }
+    if (ragEnabled) res.setRagTrace(run.ragTrace);
     if (budgetedUpstreamBody.error) {
       const status = Number(budgetedUpstreamBody.error.status || 413);
       const code = String(budgetedUpstreamBody.error.code || 'upstream_body_too_large');
@@ -2058,8 +2059,7 @@ function createChatService(options) {
             ...run.ragTrace,
             large_rag_stream_mode: 'upstream_stream'
           };
-          const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
-          if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+          res.setRagTrace(run.ragTrace);
           onLog(
             `req_id=${reqId} large_rag_stream_mode=upstream_stream upstream_prompt_estimated_bytes=${Number(run.ragTrace.upstream_prompt_estimated_bytes || 0)}`
           );
@@ -2140,10 +2140,7 @@ function createChatService(options) {
             fallbackTrace: (fallbackCompleted as any).fallbackTrace,
             longContextSynthesis: (fallbackCompleted as any).longContextSynthesis
           });
-          const updatedTraceHeader = ragTraceHeaderValue(run.ragTrace);
-          if (preRagEnabled && updatedTraceHeader) {
-            res.setHeader('X-Rag-Trace', updatedTraceHeader);
-          }
+          res.setRagTrace(run.ragTrace);
           if (fallbackCompleted.ok) {
             onLog(`req_id=${reqId} rag_upstream_error_fallback_success status=${completed.status} strategy=${strategy}`);
             writeJson(res, fallbackCompleted.status || 200, fallbackCompleted.payload);

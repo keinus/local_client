@@ -32,7 +32,7 @@ const moduleContracts = [
   ['renderer/features/knowledge/editor-events.ts', ['createKnowledgeEditorEvents']],
   ['renderer/features/knowledge/review-events.ts', ['createKnowledgeReviewEvents']],
   ['renderer/features/knowledge/rich-import-drafts.ts', ['createKnowledgeImportDrafts']],
-  ['renderer/features/knowledge/rich-import-progress.ts', ['createKnowledgeImportProgress', 'progressLabel']],
+  ['renderer/features/knowledge/rich-import-progress.ts', ['createKnowledgeImportProgress', 'generationCountLabel', 'progressLabel']],
   ['renderer/features/knowledge/rich-import-preview.ts', ['createKnowledgeImportPreview']],
   ['renderer/features/knowledge/index.ts', ['createKnowledgeFeature']]
 ];
@@ -422,6 +422,9 @@ function checkKnowledgeLayoutPreferences() {
   layout.setPanelWidth('source', 420);
   layout.setPanelWidth('context', 560);
   layout.setPanelWidth('navigation', 480);
+  const closed = layout.panelWidths({ stageWidth: 956, viewportWidth: 1180, hasContext: true });
+  assert(closed.navigation.width === 480, 'a closed context panel must leave its space to the reader');
+  layout.toggleDocumentInfo(true);
   const narrow = layout.panelWidths({ stageWidth: 956, viewportWidth: 1180, hasContext: true });
   assert(narrow.navigation.width + narrow.context.width <= 956 - 360, 'resized side panels must leave room for the Wiki body');
   assert(state.wikiExplorerWidth === 480 && state.knowledgeContextWidth === 560, 'automatic fitting must preserve preferred widths');
@@ -1530,6 +1533,101 @@ async function checkVectorQueueLiveStats() {
   assert(calls === 2, 'background job updates must not poll Admin stats outside the operations screen');
 }
 
+async function checkKnowledgeIndexHeader() {
+  const header = { innerHTML: '' };
+  const count = { textContent: '' };
+  const timers = new Map();
+  let timerId = 0;
+  const headerNodes = { knowledgeHeaderMeta: header, knowledgeCatalogTotalCount: count };
+  const page = { hidden: false, getElementById: (id) => headerNodes[id] || null };
+  const { createKnowledgeFeature } = loadRendererModule(repoRoot, 'renderer/features/knowledge/index.ts', {
+    document: page,
+    setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout: (id) => timers.delete(id)
+  });
+  const active = { activeGeneration: 4, buildingGeneration: 0, requiresFullRebuild: false };
+  const search = { ok: true, ready: true, generation: 4, reason: '', manifest: { vectors_table: 'vectors' },
+    tables: { chunks: 7, vectors: 5, heads: 5 } };
+  const ready = { byLayer: [{ layer: 'wiki', count: 2 }, { layer: 'schema', count: 1 },
+    { layer: 'system', count: 2 }],
+    searchWikiSearchable: 2, searchWikiVectorSynced: 2, searchWikiVectorQueued: 0,
+    searchSearchable: 5, searchPending: 0, searchFailed: 0, searchLexicalPending: 0, searchVectorPending: 0,
+    searchVectorSynced: 2, searchVectorSkipped: 3, searchState: active, wikiSearchStatus: search };
+  const queued = { ...ready, searchPending: 2, searchLexicalPending: 2, searchSearchable: 0, searchWikiSearchable: 0 };
+  const state: any = { view: 'knowledge', wikiStats: null, wikiDocs: [{ layer: 'wiki', updated_at: '2099-05-06' }],
+    configSnapshot: { applied: { wiki: { semanticSearchEnabled: true } }, saved: { wiki: { semanticSearchEnabled: false } } } };
+  let reads = 0;
+  let catalogs = 0;
+  let next: any = ready;
+  const feature = createKnowledgeFeature({
+    state, esc: String, escAttr: String, formatNumber: String, safeDateLabel: String, jobService: {},
+    getAppApi: () => ({
+      async wikiStats() { reads += 1; return next; },
+      async wikiInit() { catalogs += 1; }
+    }),
+    renderSidebarSummary() {}
+  });
+  function expectStatus(stats, message) {
+    state.wikiStats = stats;
+    feature.renderSummary();
+    assert(header.innerHTML.includes(`>${message}</span>`) && !header.innerHTML.includes('2099-05-06'),
+      `Knowledge header expected "${message}" from index diagnostics, got ${header.innerHTML}`);
+  }
+  expectStatus(null, '색인 상태 미확인');
+  expectStatus({ ...ready, byLayer: [{ layer: 'schema', count: 1 }] }, '색인할 Wiki 없음');
+  expectStatus(queued, '색인 대기 2건');
+  expectStatus({ ...queued, searchSearchable: 3 }, '색인 대기 2건');
+  expectStatus({ ...queued, byLayer: [...ready.byLayer, { layer: 'raw', count: 100 }], searchPending: 1,
+    searchLexicalPending: 1, searchSearchable: 4, searchWikiSearchable: 1 }, '일부 검색 가능 · 색인 대기 1건');
+  expectStatus({ ...ready, searchPending: 1, searchVectorPending: 1, searchWikiVectorQueued: 1 }, '키워드 검색 가능 · 벡터 대기 1건');
+  expectStatus({ ...ready, searchPending: 3, searchVectorPending: 4, searchWikiVectorQueued: 1 }, '일부 검색 가능 · 색인 대기 3건 (벡터 1건)');
+  expectStatus({ ...ready, searchPending: 1, searchFailed: 1 }, '일부 검색 가능 · 색인 실패 1건');
+  expectStatus({ ...ready, searchSearchable: 0, searchWikiSearchable: 0, searchFailed: 2 }, '색인 실패 2건');
+  expectStatus({ ...ready, searchState: { ...active, requiresFullRebuild: true } }, '색인 재구축 필요');
+  expectStatus({ ...ready, searchState: { ...active, buildingGeneration: 5, requiresFullRebuild: true },
+    searchProjectionHost: { active: true } }, '색인 재구축 중');
+  expectStatus({ ...queued, searchState: { ...active, activeGeneration: 0, requiresFullRebuild: true },
+    wikiSearchStatus: { ready: false, generation: 0, reason: 'wiki_search_index_not_ready' } }, '색인 대기 2건');
+  expectStatus({ ...ready, wikiSearchStatus: { ...search, generation: 3 } }, '색인 확인 필요');
+  expectStatus({ ...ready, wikiSearchStatus: { ok: false, ready: false, reason: 'lancedb_unavailable' } }, '색인 사용 불가');
+  expectStatus({ ...ready, wikiSearchStatus: { ...search, ready: false, reason: 'wiki_search_required_index_missing' } }, '색인 확인 필요');
+  expectStatus({ ...ready, wikiSearchStatus: { ...search, reason: 'wiki_search_embedding_model_changed' } }, '키워드 검색 가능 · 벡터 재구축 필요');
+  expectStatus({ ...ready, searchWikiVectorSynced: 0 }, '키워드 검색 가능 · 벡터 미준비');
+  state.configSnapshot.applied.wiki.semanticSearchEnabled = false;
+  expectStatus(ready, '키워드 검색 가능 · 벡터 꺼짐');
+  state.configSnapshot.applied.wiki.semanticSearchEnabled = true;
+  expectStatus(ready, '키워드·벡터 검색 가능');
+  assert(count.textContent === '2개' && !header.innerHTML.includes('<strong>2</strong>'), 'show the refreshed total once in the catalog');
+
+  async function tick() {
+    assert(timers.size === 1, 'the open Knowledge screen must schedule one index check');
+    const [id, { fn }] = [...timers][0];
+    timers.delete(id);
+    await fn();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  state.wikiStats = queued;
+  feature.render();
+  await tick();
+  assert(reads === 1 && catalogs === 0 && header.innerHTML.includes('키워드·벡터 검색 가능'),
+    'an automatic drain must update the open KB header without a job change or catalog reload');
+  page.hidden = true;
+  await tick();
+  assert(reads === 1, 'a hidden window must skip index diagnostics');
+  page.hidden = false;
+  next = null;
+  await tick();
+  assert(header.innerHTML.includes('색인 상태 미확인'), 'an unavailable follow-up snapshot must clear a stale ready label');
+  state.view = 'workspace';
+  await tick();
+  assert(reads === 2 && timers.size === 0, 'leaving Knowledge must stop its diagnostics polling');
+
+  state.view = 'knowledge';
+  state.configSnapshot.applied.wiki.searchSyncMode = 'manual';
+  expectStatus(queued, '색인 대기 2건');
+  assert([...timers.values()][0].delay >= 30000, 'a manual queue must not trigger frequent diagnostics');
+}
+
 function checkKnowledgeCatalogColumns() {
   const { createKnowledgeLibrary } = loadRendererModule(repoRoot, 'renderer/features/knowledge/library.ts');
   const { createKnowledgeCatalog } = loadRendererModule(repoRoot, 'renderer/features/knowledge/catalog.ts');
@@ -1540,7 +1638,7 @@ function checkKnowledgeCatalogColumns() {
   library.hydrate();
   const docs = [
     { path: 'wiki/b/10.md', title: '문서 10', source_link_count: 12, updated_at: '2026-09-04T01:00:00Z' },
-    { path: 'wiki/a/2.md', title: '문서 2', source_link_count: 2, updated_at: '2026-09-04T09:30:00+09:00' },
+    { path: 'wiki/a/2.md', title: '문서 2', summary: '검색 결과 미리보기', source_link_count: 2, updated_at: '2026-09-04T09:30:00+09:00' },
     { path: 'wiki/a/1.md', title: '문서 1', linked_raw_paths: ['raw/a.md'], updated_at: null }
   ].map((row) => ({ ...row, layer: 'wiki' }));
   const catalog = createKnowledgeCatalog({ state, library, esc: String, escAttr: String, formatNumber: String,
@@ -1592,6 +1690,11 @@ function checkKnowledgeCatalogColumns() {
   assert(library.catalogColumns()[0].width === 340 && titles() === beforeResize, 'resetting a column must not change row order');
   const html = catalog.catalog(docs);
   assert(html.includes('aria-sort="descending"') && html.includes('data-knowledge-catalog-resize="updated"'), 'all table headers must expose accessible sorting and resizing');
+  assert(!html.includes('검색 결과 미리보기') && html.includes('popovertarget="knowledgeCatalogFilters"'), 'browsing must show document titles with filters on demand');
+  assert(!html.includes('knowledgeCatalogTotalCount'), 'a scoped collection must keep its own document count');
+  state.wikiDocSearch = '문서';
+  const results = catalog.catalog(docs);
+  assert(results.includes('검색 결과 미리보기') && !results.includes('요약이 없습니다'), 'search must preview only existing summaries');
   saved.set('knowledge.catalogColumnWidths', '{"title":-10,"collection":99999,"source":"invalid"}');
   restored.hydrate();
   assert(restored.catalogColumns()[0].width === 200 && restored.catalogColumns()[1].width === 1600 && restored.catalogColumns()[2].width === 160, 'invalid column preferences must be clamped or defaulted');
@@ -1635,7 +1738,7 @@ function checkCommonWikiEditor() {
   assert(generated.includes('1개 Wiki 저장') && generated.includes('저장 제외') && generated.includes('Wiki 초안 목록'), 'batch save must accurately reflect the included Wiki drafts');
   assert(!generated.includes('확인하고 다음') && !generated.includes('wiki-composer-reference'), 'AI results must not require per-page confirmation or show the reference panel by default');
   const agentDraft = renderWikiWorkspace({...base,item:items[0],session:{state:'reviewing',draft:{items,compositionVersion:5},coverage:{issues:[]}}});
-  assert(agentDraft.includes('원문 대조') && agentDraft.includes('원문 대조 미실행') && agentDraft.includes('1개 Wiki 저장'), 'unreviewed agent drafts must be directly editable and savable with optional review');
+  assert(agentDraft.includes('data-rich-action="toggle-quality"') && !agentDraft.includes('원문 대조 미실행') && agentDraft.includes('1개 Wiki 저장'), 'optional comparison stays in writing tools while unreviewed agent drafts can be saved');
   const {qualityBadgeLabel,qualityLabel}=loadRendererModule(repoRoot,'renderer/features/knowledge/quality-view.ts');
   assert(qualityBadgeLabel({status:'unreviewed'},{sizePolicy:{}})==='초안', 'new Wiki badges must not imply mandatory review');
   assert(qualityLabel({status:'unreviewed'},{sizePolicy:{},qualityReport:{}})==='편집 후 원문 대조 가능', 'edited v5 drafts must keep comparison optional');
@@ -1652,6 +1755,7 @@ async function main() {
   checkCommonWikiEditor();
   await checkDefaultCollectionManagement();
   await checkKnowledgeLazyCollections();
+  await checkKnowledgeIndexHeader();
   await checkVectorQueueLiveStats();
   await checkWikiEditorCreation();
   checkWikiEditorResizeKeepsInputs();

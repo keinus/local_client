@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { codexProcessOptions, codexThreadConfig } = require('./codexConfig');
+const { prepareCrowbettMcp } = require('./crowbettMcp');
 const { codexRuntimeKey } = require('./codexRuntimePool');
 const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
 const { createCodexClient } = require('./codexClient');
@@ -8,12 +9,18 @@ const { discoverCodexContextWindow } = require('./codexContext');
 const { openCodexAgenticGateway } = require('../codexResponsesGateway');
 const { userInput, textInput } = require('./codexRunInput');
 
-function prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd, approvalPolicy, dependencies }) {
+async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd,
+  approvalPolicy, dependencies, signal }) {
   const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, workspaceSession: Boolean(workspaceSession), ...(remote ? {
     noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
   } : {}) };
   const processOptions = codexProcessOptions(processSettings, codexHome);
-  const threadConfig = codexThreadConfig(scopedOptions);
+  const workspaceCrowbett = clearGoal ? null : await prepareCrowbettMcp(scopedOptions, signal).catch(error => {
+    if (signal?.aborted) throw error;
+    scopedOptions.onLog?.(`agentic_crowbett_index_failed:${error.code || error.message}`);
+    return null;
+  });
+  const threadConfig = codexThreadConfig(scopedOptions, workspaceCrowbett);
   const packagePath = [path.join(__dirname, '../../../package.json'), path.join(__dirname, '../../package.json')].find((file) => fs.existsSync(file));
   const key = codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots, experimentalApi: true })
     + (clearGoal ? ':goal-clear' : '');

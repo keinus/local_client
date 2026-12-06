@@ -107,7 +107,7 @@ async function main() {
         await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
         await waitFor("Boolean(document.querySelector('[data-knowledge-add-data-candidate]'))",'candidate');
         await client.evaluate("document.querySelector('[data-knowledge-add-data-next]').click()");
-        await waitFor("Boolean(document.querySelector('[data-rich-action=prepare-import]')) || Boolean(document.querySelector('dialog[open] [role=alert]'))",'project PDF extraction',180000);
+        await waitFor("Boolean(document.querySelector('[data-rich-action=save-input]')) || Boolean(document.querySelector('dialog[open] [role=alert]'))",'project PDF extraction',180000);
         const sessions = await api('knowledgeListImports');
         const current = sessions.find((row) => !run.documents.some((doc) => doc.sessionId===row.id));
         assert(current,'import session exists');
@@ -129,11 +129,11 @@ async function main() {
         await client.evaluate("document.querySelector('[data-knowledge-add-data]').click()");
         await waitFor('Boolean(document.querySelector(\'[data-rich-session="'+record.sessionId+'"]\'))','saved session');
         await client.evaluate('document.querySelector(\'[data-rich-session="'+record.sessionId+'"]\').click()');
-        await waitFor("Boolean(document.querySelector('[data-rich-action=prepare-import], [data-rich-action=resume], [data-rich-item]'))",'session open');
+        await waitFor("Boolean(document.querySelector('[data-rich-action=save-input], [data-rich-action=resume], [data-rich-item]'))",'session open');
         let before = await api('knowledgeGetImport',{sessionId:record.sessionId});
         if (before.state !== 'reviewing' && before.state !== 'committed') {
           if (mode==='off') await client.evaluate("if(document.querySelector('[data-rich-image-mode]')?.checked) document.querySelector('[data-rich-image-mode]').click()");
-          await client.evaluate("(()=>{const accept=document.querySelector('[data-rich-extraction-accept]'); if(accept && !accept.checked) accept.click(); document.querySelector('[data-rich-action=prepare-import], [data-rich-action=resume]').click()})()");
+          await client.evaluate("(()=>{const accept=document.querySelector('[data-rich-extraction-accept]'); if(accept && !accept.checked) accept.click(); document.querySelector('[data-rich-action=save-input], [data-rich-action=resume]').click()})()");
           const started = Date.now(); let lastProgress = '';
           while (Date.now()-started<45*60000) {
             await sleep(2000);

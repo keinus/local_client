@@ -111,7 +111,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'mount', 'render', 'resizePrompt', 'capturePrompt', 'finishComposition', 'setAttachmentPanelOpen', 'onModelsChanged',
     'renderAttachmentPreview', 'renderOutputApprovalPanel',
     'renderOutcome',
-    'renderTodoPanelMount', 'renderHistoryListMount', 'syncComposerStatus'
+    'renderTodoPanelMount', 'renderHistoryListMount', 'syncComposerStatus', 'syncRunActivity'
   ],
   controller: [
     'hasDuplicateAttachment', 'addAttachmentFiles', 'removeAttachment',
@@ -726,7 +726,8 @@ function assertCodexCommandVerification(factory, format) {
     runPresentation: runWorkspaceView.agenticRunPresentation });
   assert.match(history.renderAgenticHistoryList(), /명령 실패 1건/);
   assert.doesNotMatch(view.renderOutcome({ ...run, events: [native] }), /실패 1건/);
-  assert.match(view.renderOutcome({ ...run, events: [native] }), /명령 실행 기록 없음/);
+  assert.equal(view.renderOutcome({ ...run, events: [native] }), '', 'a plain reply needs no empty result summary');
+  assert.match(runWorkspaceView.renderAgenticVerificationView({ ...run, events: [native] }), /명령 실행 기록 없음/);
   const approval = { type: 'tool_result', tool: 'terminal', callId: 'cmd-1',
     output: { ok: false, approval_required: true, approval: { engine: 'codex', arguments: start.input } } };
   const waiting = { ...run, status: 'waiting_approval', events: [native, approval] };
@@ -840,7 +841,7 @@ async function assertControllerBehavior(createAgenticRunController) {
   let scheduleCount = 0;
   let structuredPatchCount = 0;
   let renderCount = 0;
-  let composerStatusSyncs = 0;
+  let activitySyncs = 0;
   let gitRefreshCount = 0;
   let api: any = {
     listAgenticApprovals: async () => ({ approvals: [] }),
@@ -890,7 +891,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     git: { refreshAgenticGit: async () => { gitRefreshCount += 1; } },
     view: {
       render: () => { renderCount += 1; },
-      syncComposerStatus: () => { composerStatusSyncs += 1; },
+      syncRunActivity: () => { activitySyncs += 1; },
       resizePrompt: () => undefined,
       renderAttachmentPreview: () => undefined
     },
@@ -949,12 +950,12 @@ async function assertControllerBehavior(createAgenticRunController) {
   });
   assert.equal(structuredPatchCount, 1, 'context compression should patch its structured group once');
   assert.equal(scheduleCount, 1, 'a successful structured group patch should not schedule a transcript render');
-  const syncsBeforeBatch = composerStatusSyncs;
+  const syncsBeforeBatch = activitySyncs;
   controller.handleRunEvent({
     runId: 'run-1', workspaceId: 'workspace-1', threadId: 'thread-1', sequence: 3,
     event: { type: 'tool_batch_start', step: 1, output: { count: 3 } }
   });
-  assert.equal(composerStatusSyncs, syncsBeforeBatch + 1, 'batch events must refresh the composer status immediately');
+  assert.equal(activitySyncs, syncsBeforeBatch + 1, 'batch events must refresh the current activity immediately');
   assert.equal(scheduleCount, 1, 'batch progress must not schedule a transcript render');
   state.agenticThreadId = 'thread-evaluation';
   state.agenticRunId = state.agenticSelectedRunId = 'run-evaluation';
@@ -1596,6 +1597,7 @@ function assertAuxiliaryContracts(sources) {
     recorder.registrations.map(({ type, options }) => [type, options]),
     [
       ['toggle', true],
+      ['focusout', undefined],
       ['click', undefined],
       ['submit', undefined],
       ['input', undefined],

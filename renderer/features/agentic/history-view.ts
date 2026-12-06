@@ -52,6 +52,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
 
   function renderAgenticWorkspaceActions(hasWorkspace, anchor = 'canvas') {
     const normalizedAnchor = anchor === 'history' ? 'history' : 'canvas';
+    const itemRole = normalizedAnchor === 'canvas' ? ' role="menuitem"' : '';
     const disabled = hasWorkspace ? '' : ' disabled';
     const descriptionId = `agentic-workspace-actions-description-${normalizedAnchor}`;
     const unavailableDescription = hasWorkspace ? '' : ` aria-describedby="${descriptionId}"`;
@@ -66,15 +67,15 @@ function createAgenticHistoryView(dependencies: any = {}) {
       closed: '연결 끊김'
     })[connectionState] || connectionState;
     return `
-      <div class="agentic-workspace-quick-actions" role="group" aria-label="workspace 작업" data-agentic-workspace-actions="${normalizedAnchor}">
+      <div class="agentic-workspace-quick-actions" role="${itemRole ? 'menu' : 'group'}" aria-label="프로젝트 작업" data-agentic-workspace-actions="${normalizedAnchor}">
         ${remote ? `<span class="pill agentic-ssh-state" data-state="${escAttr(connectionState)}">SSH · Linux · ${esc(connectionLabel)}</span>
-        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="reconnect">재연결</button>
-        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="disconnect">연결 끊기</button>
-        <button type="button" class="secondary slim-btn" data-agentic-ssh-workspace-action="logs">로그</button>` : `<button type="button" class="secondary slim-btn" data-agentic-workspace-action="explorer"
-          aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기</button>`}
-        <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode"
-          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code</button>
-        <button type="button" class="secondary slim-btn" data-agentic-workspace-picker
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="reconnect">재연결</button>
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="disconnect">연결 끊기</button>
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="logs">로그</button>` : `<button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-action="explorer"
+          aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기에서 열기</button>`}
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-action="vscode"
+          aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code에서 열기</button>
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-picker
           aria-label="프로젝트 변경" title="프로젝트 폴더 변경"${state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 ? ' disabled' : ''}>프로젝트 변경</button>
         ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}
       </div>
@@ -93,15 +94,22 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticProjectHeader(hasWorkspace) {
+    if (!hasWorkspace) return '';
     const identity = workspaceIdentity();
+    const open = state.agenticWorkspaceMenuOpen === 'canvas';
+    const branch = state.agenticGitStatus?.branch;
+    const remote = state.agenticWorkspaceKind === 'ssh';
     return `
-      <div class="agentic-workspace-breadcrumb" data-agentic-workspace-breadcrumb aria-label="현재 작업 프로젝트">
-        <svg class="agentic-project-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7V4h6l2 3h10v13H3V7Z" /></svg>
-        <div class="agentic-workspace-breadcrumb-main">
-          <div class="agentic-project-heading"><strong data-agentic-project-name title="${escAttr(identity.name)}">${esc(hasWorkspace ? identity.name : '프로젝트를 선택하세요')}</strong><span class="agentic-project-location">${esc(hasWorkspace ? identity.location : 'Agentic')}</span></div>
-          <div class="agentic-project-path" data-agentic-project-path tabindex="0" title="${escAttr(identity.path)}">${esc(hasWorkspace ? identity.path || '프로젝트 경로 정보 없음' : '작업할 폴더를 연결하면 대화를 시작할 수 있습니다.')}</div>
+      <div class="agentic-run-identity agentic-workspace-menu-shell agentic-workspace-breadcrumb" data-agentic-workspace-breadcrumb>
+        <button id="agenticProjectMenuToggle" type="button" class="agentic-project-toggle" data-agentic-workspace-menu-toggle="canvas"
+          aria-haspopup="menu" aria-expanded="${open}" aria-controls="agenticProjectMenu" title="${escAttr(identity.path || identity.name)}">
+          <strong class="agentic-run-project" data-agentic-project-name>${esc(identity.name)}</strong>${remote ? '<small>SSH</small>' : ''}<span class="sr-only"> 프로젝트 메뉴</span>
+        </button>
+        <div id="agenticProjectMenu" class="agentic-project-menu" data-agentic-workspace-menu="canvas"${open ? '' : ' hidden'}>
+          <div class="agentic-project-location">${esc(identity.location)}${branch ? ` · <span aria-label="Git 브랜치">${esc(branch)}</span>` : ''}</div>
+          <div class="agentic-project-path" data-agentic-project-path tabindex="0">${esc(identity.path || '프로젝트 경로 정보 없음')}</div>
+          ${renderAgenticWorkspaceActions(true)}
         </div>
-        ${renderAgenticWorkspaceActions(hasWorkspace, 'canvas')}
       </div>
     `;
   }
@@ -173,10 +181,9 @@ function createAgenticHistoryView(dependencies: any = {}) {
       const model = draft.model || (selected && state.agenticModel) || defaultAgenticModelId?.() || '모델 미선택';
       groups.get('작성 중').push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}" data-agentic-history-status="draft"
-          data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''}>
+          data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model)}">
           <span class="agentic-history-dot" aria-hidden="true"></span>
-          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong></span>
-          <span class="agentic-run-item-meta"><span class="agentic-history-model" title="${escAttr(model)}">${esc(model)}</span><span class="pill" data-agentic-history-label>초안</span></span>
+          <span class="agentic-run-item-main"><strong>${esc(title)}</strong></span>
           ${draft.attachments.length ? `<span class="agentic-history-detail">첨부 ${draft.attachments.length}개</span>` : ''}
         </button>`);
     }
@@ -201,12 +208,11 @@ function createAgenticHistoryView(dependencies: any = {}) {
         : date.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
       groups.get(group).push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}"
-          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''}>
+          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model + ' · ' + label)}">
           <span class="agentic-history-dot" aria-hidden="true"></span>
-          <span class="agentic-run-item-main"><strong title="${escAttr(title)}">${esc(title)}</strong>
+          <span class="agentic-run-item-main"><strong>${esc(title)}</strong>
             ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(runTimeLabel(timestamp))}">${esc(shortTime)}</time>` : ''}</span>
-          <span class="agentic-run-item-meta"><span class="agentic-history-model" title="${escAttr(model)}">${esc(model)}</span>
-            <span class="pill ${escAttr(presentation.tone)}" data-agentic-history-label>${esc(label)}</span></span>
+          <span class="${status === 'completed' ? 'sr-only' : 'agentic-history-detail'}" data-agentic-history-label>${esc(label)}</span>
           ${detail ? `<span class="agentic-history-detail" title="${escAttr(detail)}">${esc(detail)}</span>` : ''}
           <span class="agentic-history-detail" data-agentic-history-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel || '')}</span>
           ${drafts.some((draft) => draft.threadId === threadId) ? '<span class="agentic-history-detail">초안 있음</span>' : ''}
@@ -218,9 +224,9 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticHistoryOverlay(context: any = {}) {
-    const open = context.docked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen === true;
+    const open = context.hasWorkspace && (context.docked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen === true);
     const identity = workspaceIdentity();
-    const workspaceControl = context.hasWorkspace
+    const workspaceControl = context.hasWorkspace && !context.docked
       ? `<details class="agentic-history-project">
           <summary title="${escAttr(identity.path)}"><span class="agentic-history-project-name">${esc(identity.name)}</span><small class="agentic-history-location">${esc(identity.location)}</small></summary>
           <div class="agentic-project-path" title="${escAttr(identity.path)}">${esc(identity.path)}</div>
@@ -231,8 +237,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
       <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
         data-agentic-task-inbox aria-label="프로젝트 대화 목록" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
         <header class="agentic-history-brand">
-          <img src="assets/app-icon.png" width="38" height="38" alt="">
-          <div><strong>개인 기록</strong><small lang="en">Private Archive</small></div>
+          <strong>대화 목록</strong>
           <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span aria-hidden="true">×</span></button>
         </header>
         ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}</div>` : ''}

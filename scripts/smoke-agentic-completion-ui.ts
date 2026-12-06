@@ -91,8 +91,8 @@ function buildCompletionExpression() {
         const button = document.getElementById('startAgenticRunBtn');
         return current && !current.disabled && button ? current : null;
       });
-      if (document.querySelector('[data-agentic-continue-run]')?.disabled !== true) {
-        throw new Error('이어가기 must be disabled before the first run');
+      if (document.querySelector('[data-agentic-continue-run]')) {
+        throw new Error('이어가기 should appear only after there is a run to continue');
       }
       const runButton = document.getElementById('startAgenticRunBtn');
       if (!runButton.disabled) throw new Error('an empty task must not enable Run');

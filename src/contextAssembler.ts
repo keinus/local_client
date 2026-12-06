@@ -151,6 +151,8 @@ function normalizeDocHit(hit) {
   return {
     kind: 'doc',
     source_uri: String(hit.source_uri || ''),
+    wiki_doc_id: String(hit.wiki_doc_id || ''),
+    wiki_revision: Number(hit.wiki_revision || 0),
     title: String(hit.title || ''),
     section_path: String(hit.section_path || ''),
     excerpt: String(hit.excerpt || ''),
@@ -546,6 +548,9 @@ function applyGraphTokenBudget(orderedHits, maxTokens) {
 function traceIncludedHit(item, index) {
   return {
     citation_id: `D${index + 1}`,
+    packed_excerpt: item.text,
+    ...(item.wiki_doc_id ? { wiki_doc_id: item.wiki_doc_id } : {}),
+    ...(Number.isSafeInteger(item.wiki_revision) && item.wiki_revision > 0 ? { wiki_revision: item.wiki_revision } : {}),
     retrieval_order: item.retrieval_order,
     retrieval_tier: item.retrieval_tier,
     source_uri: String(item.source_uri || ''),

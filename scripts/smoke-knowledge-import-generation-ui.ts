@@ -11,7 +11,7 @@ const {createCaptureStore}=require('../src/knowledge/captureStore');
 const {parseDocument}=require('../src/knowledge/documentParser');
 const {simpleReply}=require('./knowledge-composition-simple-fixture');
 const {closeAllAppDbs}=require('../src/sqliteDb');
-const {findFreePort,waitForDebugger,pickPageTarget,CdpClient}=require('./cdp-smoke-utils');
+const {findFreePort,waitForDebugger,pickPageTarget,waitForEvaluation,CdpClient}=require('./cdp-smoke-utils');
 
 async function main() {
   const repo=path.resolve(__dirname,'../..');
@@ -32,8 +32,8 @@ async function main() {
     if(result.exceptionDetails)throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result?.value;
   };
-  const wait=async expression=>evaluate(`(async()=>{const end=Date.now()+15000;while(Date.now()<end){if(${expression})return true;await new Promise(r=>setTimeout(r,50));}throw new Error('UI timeout: '+${JSON.stringify(expression)});})()`);
-  const click=selector=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el || el.disabled)throw new Error('Unavailable control: '+${JSON.stringify(selector)});el.click();})()`);
+  const wait=expression=>waitForEvaluation(client,`Boolean(${expression})`,15000);
+  const click=selector=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el?.checkVisibility() || el.disabled)throw new Error('Unavailable control: '+${JSON.stringify(selector)});el.click();})()`);
   const fill=(selector,value)=>evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const capture=async name=>{
     const result=await client.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
@@ -48,6 +48,7 @@ async function main() {
     captures=createCaptureStore(root);
     const api={
       knowledgeCaptureBegin:p=>captures.begin(1,p),knowledgeCaptureAppend:p=>captures.append(1,{...p,bytes:new Uint8Array(p.bytes)}),knowledgeCaptureFinish:p=>captures.finish(1,p),
+      knowledgeCaptureRelease:p=>captures.remove(1,p.captureId),
       knowledgeCreateImport:p=>service.create({...p,capture:captures.get(1,p.captureId,true)}),
       knowledgeListImports:p=>service.list(p),knowledgeGetImport:p=>service.get(p),knowledgeReview:p=>service.review(p),
       knowledgeSourcePreview:p=>service.sourcePreview(p),knowledgePatchInput:p=>service.patchInput(p),knowledgePatchDraft:p=>service.patchDraft(p,runtime),
@@ -70,6 +71,7 @@ async function main() {
     const entry=`const {createKnowledgeRichImport}=require('./renderer/features/knowledge/rich-import');
       window.appApi=new Proxy({}, {get:(_target,name)=>async(input={})=>{const response=await fetch('/rpc',{method:'POST',body:JSON.stringify({name,input},(_key,value)=>value instanceof Uint8Array?Array.from(value):value)});const out=await response.json();if(out.error)throw new Error(out.error);return out.result;}});
       window.editor=createKnowledgeRichImport({getAppApi:()=>window.appApi,getCollectionPath:()=> 'wiki/tests',refresh:async()=>{}});
+      window.confirmRestore=require('./renderer/features/knowledge/restore-preview').confirmRestore;
       document.querySelector('#start').onclick=()=>window.editor.openWiki();window.testReady=true;`;
     const bundle=await require('esbuild').build({stdin:{contents:entry,resolveDir:repo,sourcefile:'import-ui-test.js'},bundle:true,write:false,platform:'browser'});
     const css=fs.readdirSync(path.join(repo,'renderer/styles-v3')).filter(file=>file.endsWith('.css')).map(file=>fs.readFileSync(path.join(repo,'renderer/styles-v3',file),'utf8')).join('\n');
@@ -91,7 +93,10 @@ async function main() {
     await client.send('Runtime.enable');await client.send('Page.enable');await wait('window.testReady');
     assert.equal(await evaluate('document.title'),'Wiki 가져오기 검증');
     await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
-    await click('#start');await click('[data-rich-action="import-entry"]');
+    await click('#start');await wait('document.querySelector(\'[data-wiki-draft-field="body"]\')');
+    assert.equal(await evaluate(`document.querySelector('[data-rich-action="toggle-metadata"]').checkVisibility()`),false);
+    assert.equal(await evaluate(`document.querySelector('[data-rich-action="generate-manual"]').checkVisibility()`),false);
+    await click('[data-rich-action="import-entry"]');
     await wait('document.querySelector(\'[data-rich-action="markdown-folder"]\')');
     assert.equal(await evaluate('Boolean(document.querySelector(\'[data-rich-action="import-archive"]\'))'),false,'ZIP has no generation entry');await capture('entry-desktop');
     await client.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -99,7 +104,11 @@ async function main() {
     await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
     await evaluate(`window.editor.openFiles([{file:new File(['backup fixture'],'backup.zip')}])`);
     await wait('document.body.textContent.includes("KB ZIP은 관리")');assert.equal(calls.length,0,'dropping a ZIP must not call the LLM');
-    await click('[data-rich-method="paste"]');await fill('[data-rich-paste]','# Paste source\n\nPreserve the design rationale.');await fill('[data-rich-entry-tags]','retained-tag');
+    await click('[data-rich-method="paste"]');
+    assert.equal(await evaluate(`document.querySelector('[data-rich-action="paste"]').disabled`),true);
+    assert.equal(await evaluate(`Boolean(document.querySelector('[data-rich-action="markdown-folder"]'))`),false);
+    assert.equal(await evaluate(`document.querySelector('[data-rich-entry-tags]').checkVisibility()`),false);
+    await fill('[data-rich-paste]','# Paste source\n\nPreserve the design rationale.');await click('[data-rich-paste-options] summary');await fill('[data-rich-entry-tags]','retained-tag');
     await click('[data-rich-action="paste"]');await ready();
     assert.equal(calls.length,1,'one agent task and no automatic source review for a short source');assert.equal(receipts.length,0,'no implicit save');
     assert(generations.at(-1).tags.includes('retained-tag'),'pasted source tags survive');await capture('generated-desktop');
@@ -115,7 +124,7 @@ async function main() {
     await click('[data-rich-action="generate-manual"]');await ready();
     assert.equal(calls.length,beforeAgentManual+1,'one click starts one agent task without an extra prompt');
     assert(await evaluate("Boolean(document.querySelector('.wiki-composer-pages'))"),'long source produces several Wiki drafts');
-    assert(await evaluate('document.body.textContent.includes("원문 대조 미실행")'),'source review is optional');
+    assert.equal(await evaluate(`document.querySelector('[data-rich-action="toggle-quality"]').checkVisibility()`),false,'optional source comparison starts in writing tools');
     await capture('agent-one-click-desktop');
     await client.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await capture('generated-mobile');
     await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
@@ -123,7 +132,8 @@ async function main() {
     const savedDoc=require('../src/wikiStore').getWikiDoc(root,receipts.at(-1).wikiIds[0],{semanticSearchEnabled:false,searchSyncMode:'manual'});
     await evaluate(`window.editor.openWiki(${JSON.stringify(savedDoc)})`);
     await fill('[data-wiki-draft-field="body"]',savedDoc.body_markdown+'\n저장한 문서를 대조 전에 편집합니다.');
-    await click('[data-rich-action="toggle-quality"]');
+    await click('[popovertarget="wiki-writing-options"]');await click('[data-rich-action="toggle-quality"]');
+    await wait('document.querySelector("[data-wiki-quality-panel]")?.innerText.includes("원문 대조 미실행")');
     const beforeSavedReview=generations.length;
     hold=true;await click('[data-rich-action="recheck"]');await ready();
     assert.equal(await evaluate('document.querySelector(\'[data-rich-action="recheck"]\').disabled'),true,'comparison button prevents duplicate requests');
@@ -139,8 +149,27 @@ async function main() {
     hold=true;await evaluate('window.editor.openWiki()');await click('[data-rich-action="import-entry"]');await click('[data-rich-method="paste"]');await fill('[data-rich-paste]','# Cancel source\n\nKeep this original.');await click('[data-rich-action="paste"]');await wait('document.querySelector(\'[data-rich-action="cancel"]\')');
     await click('[data-rich-action="cancel"]');await wait('document.querySelector(\'[data-rich-action="resume"]\')');hold=false;releaseHold?.();
     await click('[data-rich-action="resume"]');await ready();
+    const beforeWarning=calls.length;
+    await evaluate(`window.editor.openFiles([{file:new File(['<p>원문</p><img src="https://example.test/missing.png">'],'warning.html')}])`);
+    await wait(`document.querySelector('[data-rich-extraction-accept]')?.checkVisibility()`);
+    assert.equal(calls.length,beforeWarning);
+    assert.equal(await evaluate(`document.querySelector('[data-rich-action="save-input"]').disabled`),true);
+    await click('[data-rich-extraction-accept]');await click('[data-rich-action="save-input"]');await ready();
+    await click('[data-rich-action="close"]');await wait('!document.querySelector("dialog[open]")');
+    for (const conflictCount of [0,1]) {
+      await evaluate(`void (window.restoreResult=window.confirmRestore({newCount:2,conflictCount:${conflictCount},conflictPaths:['wiki/a.md']},'KB.zip'))`);
+      const policy='[data-restore-policy]',warning='[data-restore-warning]';
+      assert.equal(await evaluate(`Boolean(document.querySelector('${policy}'))`),Boolean(conflictCount));
+      if (conflictCount) {
+        assert.equal(await evaluate(`document.querySelector('${warning}').checkVisibility()`),false);
+        await evaluate(`{const el=document.querySelector('${policy}');el.value='overwrite';el.dispatchEvent(new Event('change'));}`);
+        assert.equal(await evaluate(`document.querySelector('${warning}').checkVisibility()`),true);
+      }
+      await click('[data-restore-confirm]');
+      assert.equal(await evaluate('window.restoreResult'),conflictCount ? 'overwrite' : 'skip');
+    }
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation-ui',browser:'Chrome',checks:['paste tags','file and HTML batch','folder','ZIP restore guidance, no LLM','URL','sequential generation','no implicit save','prepared draft navigation','one-click long source','saved source comparison','edit/save during comparison','cancel and resume','desktop/mobile'],llmFixtureCalls:calls.length,screenshots}));
+    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation-ui',browser:'Chrome',checks:['conditional writing tools','paste tags','file and HTML batch','folder','ZIP restore guidance, no LLM','URL','sequential generation','no implicit save','prepared draft navigation','one-click long source','saved source comparison','edit/save during comparison','cancel and resume','extraction confirmation','conditional restore policy','desktop/mobile'],llmFixtureCalls:calls.length,screenshots}));
   } finally {
     hold=false;releaseHold?.();
     if(client){await client.send('Browser.close').catch(()=>{});client.close();}

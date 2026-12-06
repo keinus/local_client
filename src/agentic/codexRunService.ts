@@ -163,8 +163,8 @@ function createCodexRunService(dependencies: any = {}) {
         const connectThread = async (resumeId) => {
           checkAbort();
           threadReady = false;
-          const connection = prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd,
-            approvalPolicy, dependencies });
+          const connection = await prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd,
+            approvalPolicy, dependencies, signal });
           lease = await getRuntimePool().acquire({ key: connection.key, start: connection.start, threadId: resumeId, handlers, signal });
           run.client = lease.client;
           runtime = lease.runtime;

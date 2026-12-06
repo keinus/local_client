@@ -16,8 +16,51 @@ const {
   wikiStats,
   slugify
 } = require('../src/wikiStore');
-const { closeAppDb } = require('../src/sqliteDb');
+const { getAppDb, closeAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+
+function assertWikiIndexCoverage() {
+  const root = tempDataRoot('wiki-header-coverage');
+  const config = { wiki: { searchSyncMode: 'manual' } };
+  const db = getAppDb(root, config);
+  const doc = db.prepare(`INSERT INTO wiki_docs
+    (id, path, layer, type, title, body_markdown, body_text, content_hash, freshness_status, created_at, updated_at)
+    VALUES (?, ?, ?, 'concept', 'fixture', 'body', 'body', 'hash', ?, '', '')`);
+  const state = db.prepare(`INSERT INTO wiki_search_doc_state
+    (doc_id, target_generation, indexed_revision, indexed_hash, lexical_status, head_status, vector_status)
+    VALUES (?, ?, ?, 'hash', 'synced', 'synced', ?)`);
+  const queue = db.prepare(`INSERT INTO search_index_sync_queue
+    (id, doc_id, target_layer, op, required_mask, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', '')`);
+  db.transaction(() => {
+    db.prepare('UPDATE wiki_search_state SET active_generation = 4 WHERE id = 1').run();
+    for (const [id, layer, generation, revision, vector, freshness] of [
+      ['ready', 'wiki', 4, 1, 'pending', 'current'],
+      ['old-generation', 'wiki', 3, 1, 'synced', 'current'],
+      ['old-revision', 'wiki', 4, 0, 'synced', 'current'],
+      ['needs-review', 'wiki', 4, 1, 'synced', 'needs_refresh'],
+      ['original', 'raw', 4, 1, 'skipped', 'current'],
+      ['system', 'system', 4, 1, 'skipped', 'current']
+    ]) {
+      doc.run(id, `${layer}/${id}.md`, layer, freshness);
+      state.run(id, generation, revision, vector);
+    }
+    for (const [id, layer, op, mask] of [
+      ['ready', 'wiki', 'upsert', 2], ['old-generation', 'wiki', 'upsert', 15],
+      ['old-revision', 'wiki', 'upsert', 12], ['removed', 'wiki', 'delete', 8],
+      ['original', 'raw', 'upsert', 13]
+    ]) queue.run(id, id, layer, op, mask);
+  })();
+  try {
+    const stats = wikiStats(root, config, { includeWikiCoverage: true });
+    assert(stats.searchWikiSearchable === 1 && stats.searchWikiVectorSynced === 0 && stats.searchWikiVectorQueued === 1,
+      `header must count searchable Wiki revisions and vector-only Wiki work separately: ${JSON.stringify(stats)}`);
+    assert(stats.searchSearchable === 6 && stats.searchPending === 5, 'Admin must retain all-layer and all-operation totals');
+    const relaxed = wikiStats(root, { wiki: { ...config.wiki, includeNeedsRefreshInRag: true } }, { includeWikiCoverage: true });
+    assert(relaxed.searchWikiSearchable === 2 && relaxed.searchWikiVectorSynced === 1, 'Wiki coverage must use applied search freshness rules');
+  } finally {
+    closeAppDb(root, config);
+  }
+}
 
 function assertDerivedIndexRepair() {
   const repairRoot = tempDataRoot('local-rag-wiki-store-index-repair');
@@ -230,6 +273,7 @@ function assertLazyWikiTreeChildren() {
 }
 
 function main() {
+  assertWikiIndexCoverage();
   const dataRoot = tempDataRoot('local-rag-wiki-store');
   const init = initWiki(dataRoot);
   assert(init.ok, 'wiki init should succeed');

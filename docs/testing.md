@@ -47,6 +47,8 @@ npm.cmd run smoke:all
 | 로컬 실행 승인과 loopback·LAN 접근 | `npm run smoke:agentic-codex-network` |
 | SSH OS·셸 문맥, 원격 파일과 명령 승인 | `npm run smoke:agentic-codex-ssh` |
 | 스킬·MCP·공급자 스키마 호환 | `npm run smoke:agentic-codex-extensions` |
+| crowbett Windows ZIP 설치·캐시 격리·증분 조회 | `npm run smoke:mcp:crowbett` |
+| 로컬 Agentic의 작업공간별 crowbett 도구 호출 | `npm run smoke:agentic-crowbett` |
 | native Goal 시작·진행·중지와 상태 표시 | `npm run smoke:agentic-codex-goals`, `npm run smoke:agentic-goal-ui` |
 | 로컬 Agentic의 Markdown·KB ZIP 등록과 승인 | `npm run smoke:agentic-kb-registration` |
 | Windows 초기 환경 | `npm run smoke:agentic-codex-windows` |

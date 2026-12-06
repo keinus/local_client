@@ -18,7 +18,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   function restoreOpener(host, origin) {
     if (!host || state.view !== 'agentic') return;
     const source = origin?.node?.isConnected ? origin.node : origin?.selector ? host.querySelector(origin.selector) : null;
-    const alternatives = host.querySelectorAll('.agentic-empty-state [data-agentic-workspace-picker], [data-agentic-workspace-actions="canvas"] [data-agentic-workspace-picker]');
+    const alternatives = host.querySelectorAll('.agentic-empty-state [data-agentic-workspace-picker], #agenticProjectMenuToggle');
     for (const control of [source, ...alternatives]) {
       if (!control || control === document.body || control.disabled || control.closest('[inert]') || !control.getClientRects().length) continue;
       control.focus({ preventScroll: true });

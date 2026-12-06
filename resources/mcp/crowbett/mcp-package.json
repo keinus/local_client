@@ -1,0 +1,22 @@
+{
+  "id": "crowbett",
+  "title": "Crowbett Code Graph MCP",
+  "version": "0.1.2",
+  "server": {
+    "id": "crowbett",
+    "title": "Crowbett Code Graph MCP",
+    "enabled": true,
+    "command": "{packageRoot}/codegraph.exe",
+    "args": ["mcp"],
+    "cwd": "{packageRoot}/probe",
+    "envFromHost": ["SYSTEMROOT", "WINDIR", "TEMP", "TMP"],
+    "env": {
+      "KIT_CONFIG_DIR": "{packageRoot}/probe",
+      "KIT_DATA_DIR": "{packageRoot}/probe",
+      "RAYON_NUM_THREADS": "2"
+    },
+    "allowTools": ["codegraph_find", "codegraph_def", "codegraph_refs", "codegraph_callers", "codegraph_callees", "codegraph_outline", "codegraph_impact", "codegraph_status"],
+    "autoApproveReadOnly": true,
+    "ragSearchEnabled": false
+  }
+}

@@ -71,6 +71,13 @@ function main() {
   assert(!threadConfig.mcp_servers.disabled);
   assert.deepEqual(threadConfig.mcp_servers.docs.enabled_tools, ['search']);
   assert.deepEqual(threadConfig.mcp_servers.docs.disabled_tools, ['delete']);
+  const crowbett = { id: 'crowbett', enabled: true, command: 'codegraph.exe', args: ['mcp'],
+    env: { KIT_DATA_DIR: 'unbound' } };
+  const graphOptions = { ...base, agenticConfig: { mcp: { enabled: true, servers: [crowbett] } } };
+  assert.equal(codexThreadConfig(graphOptions).mcp_servers.crowbett, undefined,
+    'workspace graph must not be exposed through unscoped MCP configuration');
+  const boundGraph = { ...crowbett, cwd: workspaceRoot, env: { KIT_DATA_DIR: 'selected-cache' } };
+  assert.equal(codexThreadConfig(graphOptions, boundGraph).mcp_servers.crowbett.env.KIT_DATA_DIR, 'selected-cache');
   const permissions = codexPermissionConfig(base.workspaceContext);
   assert.equal(permissions.default_permissions, 'privatearchive');
   const filesystem = permissions['permissions.privatearchive.filesystem'];

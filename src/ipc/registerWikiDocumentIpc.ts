@@ -67,7 +67,7 @@ function registerWikiDocumentIpc({
       errors: [err?.message || String(err || '')]
     }));
     return {
-      ...wikiStats(dataRoot, appliedConfig),
+      ...wikiStats(dataRoot, appliedConfig, { includeWikiCoverage: true }),
       wikiSearchStatus,
       embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
         ? getEmbeddingHostTelemetry(appliedConfig)

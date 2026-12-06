@@ -962,8 +962,9 @@ function createKnowledgeController({
         filters: [{ name: 'ZIP files', extensions: ['zip'] }]
       });
       if (picked?.canceled || !picked?.path) return null;
-      showIngestNotice('복원 파일을 검사하고 있습니다. KB는 아직 변경되지 않습니다.', 'neutral');
+      showIngestNotice('백업 파일 검사 중…', 'neutral');
       const preview=await api.knowledgePreviewArchive({zipPath:picked.path});
+      showIngestNotice('');
       const conflictPolicy=await require('./restore-preview').confirmRestore(preview,picked.path.split(/[\\/]/).pop());
       if (!conflictPolicy) {showIngestNotice('KB 복원을 취소했습니다.', 'neutral');return null;}
       const out = await api.startWikiKbImportJob({ zipPath: picked.path, conflictPolicy,expectedArchiveHash:preview.archiveHash });

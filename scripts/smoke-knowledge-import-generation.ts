@@ -10,6 +10,26 @@ const {readBlob}=require('../src/knowledge/assetStore');
 const {closeAllAppDbs}=require('../src/sqliteDb');
 const wiki=require('../src/wikiStore');
 
+async function verifyLargeFolder(root, service) {
+  const folder = path.join(root, 'large-folder');
+  fs.mkdirSync(folder);
+  const first = path.join(folder, 'part-0.txt');
+  fs.writeFileSync(first, Buffer.alloc(4 * 1024 * 1024, 'Folder notes.\n'));
+  // Each hard link is a separate source, with just one 4 MiB fixture on disk.
+  for (let index = 1; index < 128; index++) fs.linkSync(first, path.join(folder, 'part-' + index + '.txt'));
+  fs.writeFileSync(path.join(folder, 'z-last.txt'), 'Z');
+
+  const batch = await service.stageSources({requestId:id(), kind:'folder', path:folder});
+  const members = service.list({batchId:batch.batchId});
+  assert.equal(members.length, 129);
+  const bytes = members.reduce((sum, row) => sum + row.original.size, 0);
+  assert.equal(bytes, 512 * 1024 * 1024 + 1);
+  const last = members.at(-1).original;
+  assert.equal(last.name, 'z-last.txt');
+  assert.equal(readBlob(root, service.db, last.blobId).toString(), 'Z');
+  return bytes;
+}
+
 async function main() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'knowledge-import-generation-'));
   const config={semanticSearchEnabled:false,searchSyncMode:'manual'};
@@ -123,7 +143,8 @@ async function main() {
     assert.equal(service.list({batchId:staged.batchId}).length,3,'batch membership survives restart');
     const restart=await service.generateImport({sessionId:canceled.id,expectedRevision:service.get({sessionId:canceled.id}).revision,resume:true,imageMode:'off'},runtime);
     assert.equal(restart.state,'reviewing');
-    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation',checks:['folder and HTML','reference images and code fences','stable folder links','V4 sequential generation','20K limit','no direct save','concurrent idempotent retry','ZIP restore only, no LLM calls','extraction gate','legacy job bridge','failure and early cancellation','restart recovery'],calls:requests.length}));
+    const folderBytes = await verifyLargeFolder(root, service);
+    console.log(JSON.stringify({ok:true,suite:'knowledge-import-generation',checks:['folder and HTML','reference images and code fences','stable folder links','V4 sequential generation','20K limit','no direct save','concurrent idempotent retry','ZIP restore only, no LLM calls','extraction gate','legacy job bridge','failure and early cancellation','restart recovery'],folderBytes,calls:requests.length}));
   } finally {
     await service?.shutdown();closeAllAppDbs();
     assert(root.startsWith(path.join(os.tmpdir(),'knowledge-import-generation-')));fs.rmSync(root,{recursive:true,force:true});

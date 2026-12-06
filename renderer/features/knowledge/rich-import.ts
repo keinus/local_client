@@ -65,7 +65,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (!dialog?.open || session?.state!=='reviewing' || ![3,4,5].includes(session?.draft?.compositionVersion)) return;
     const item=currentItem(),shown={...item,...drafts.itemEdits(item?.id)},qualities=itemQualities(),quality=qualities[item?.id];
     const summary=dialog.querySelector('[data-wiki-quality-summary]');
-    if (summary) summary.innerHTML=session.draft.compositionVersion===5 ? '' : renderQualitySummary(quality,shown);
+    if (summary) summary.innerHTML=renderQualitySummary(quality,shown,session.draft.compositionVersion===5);
     const panel=dialog.querySelector('[data-wiki-quality-panel]');
     if (panel) panel.innerHTML=renderQualityPanel({item:shown,quality,source:qualitySource,rechecking,agentDraft:session?.draft?.compositionVersion===5});
     dialog.querySelectorAll('[data-wiki-quality-item]').forEach(el=>{
@@ -79,6 +79,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   async function openWiki(doc = null, resumeKey = '') {
     if (progress.busy || starting) return;
     await flush(); persistManual();
+    resetEntry(); inputMethod = 'file'; importReturnDraft = null;
     const key = resumeKey || (doc?.id ? 'doc:' + doc.id : crypto.randomUUID());
     manualDraft = savedDrafts()[key] || {key,doc,title:doc?.title || '',body:doc?.body_markdown || '',tags:doc?.tags || [],summary:doc?.summary || '',
       collectionPath:doc?.path ? doc.path.split('/').slice(0,-1).join('/') : dependencies.getCollectionPath?.() || 'wiki'};
@@ -92,7 +93,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (!manualDraft?.title.trim()) fieldErrors.title='제목을 입력하세요.';
     if (!manualDraft?.body.trim()) fieldErrors.body='본문을 입력하세요.';
     if (Object.keys(fieldErrors).length) {
-      error='';render();dialog.querySelector('[data-wiki-draft-field="'+Object.keys(fieldErrors)[0]+'"]')?.focus();return;
+      error=''; aiOpen=false; metadataOpen=false; qualityOpen=false; wikiView='edit';
+      render(); dialog.querySelector('[data-wiki-draft-field="'+Object.keys(fieldErrors)[0]+'"]')?.focus(); return;
     }
     persistManual();
     let saved;
@@ -106,7 +108,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       if (!saved?.path) throw new Error('Wiki 저장 결과를 확인하지 못했습니다.');
       persistManual(true); manualDraft = null; undoGeneration = null;
       session = {state:'committed',title:saved.title,receipt:{kind:'wiki_batch',paths:[saved.path]}};
-    });
+    }, 'save');
     await dependencies.refresh?.(session.receipt);
   }
   async function generateFromEditor() {
@@ -148,6 +150,11 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     entryTitles = {paste:'',url:''}; pasteTags = ''; error = '';
   }
 
+  function selectedImportCollection() {
+    if (dialog?.open && showImportEntry && !session && !manualDraft) return importCollectionPath;
+    return dependencies.getCollectionPath?.() || 'wiki';
+  }
+
   async function openAddData(showDrafts = false) {
     try {
       if (!progress.busy && !starting && !showDrafts) return await openWiki();
@@ -183,14 +190,14 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   async function open() {
     if (dialog?.open) return;
-    if (!session) importCollectionPath = dependencies.getCollectionPath?.() || '';
+    if (!session) importCollectionPath = manualDraft?.collectionPath || importCollectionPath || dependencies.getCollectionPath?.() || 'wiki';
     entryVisible = false;
     returnFocus = document.querySelector('[data-knowledge-add-data]') || document.activeElement;
     dependencies.beforeOpen?.();
     if (!dialog) {
       dialog = document.createElement('dialog');
-      dialog.className = 'wiki-composer-dialog';
-      dialog.setAttribute('aria-label', 'Wiki 편집기');
+      dialog.className = 'wiki-composer-dialog wiki-authoring-dialog';
+      dialog.setAttribute('aria-labelledby', 'wiki-composer-heading');
       document.body.appendChild(dialog);
       dialog.addEventListener('click', (event) => { void click(event).catch(showError); });
       dialog.addEventListener('input', input);
@@ -219,6 +226,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
           event.preventDefault();
           const keys = ['file','url','paste'], index = keys.indexOf(inputMethod);
           inputMethod = keys[event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + (event.key === 'ArrowRight' ? 1 : 2)) % 3];
+          error = '';
           render(); dialog.querySelector('[data-rich-method="' + inputMethod + '"]')?.focus();
         }
         if (event.target.matches('[data-rich-divider]') && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
@@ -257,7 +265,9 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     (document.querySelector('[data-knowledge-add-data]') || returnFocus)?.focus?.();
   }
   function statusLabel() {
-    return progress.busy ? '처리 중…' : error ? error.split('\n')[0] : drafts.saving ? '초안 저장 중…' : session ? '진행 상태 저장됨' : '';
+    if (drafts.storageError || error) return drafts.storageError || error.split('\n')[0];
+    if (drafts.saving) return '초안 저장 중…';
+    return manualDraft && !manualDraft.doc && (manualDraft.title.trim() || manualDraft.body.trim()) ? '초안 보관됨' : '';
   }
   function resetSource() {
     preview.reset();
@@ -268,7 +278,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   function updateStatus() {
     const status = dialog?.querySelector('[data-rich-status]');
-    if (status) status.textContent = statusLabel();
+    if (status && !progress.busy && !starting) {
+      const message = statusLabel();
+      status.textContent = dialog.querySelector('.wiki-composer-error')?.textContent === message ? '' : message;
+    }
   }
   async function patch(operations) {
     await flush();
@@ -366,12 +379,13 @@ function createKnowledgeRichImport(dependencies: any = {}) {
   }
   function input(event) {
     const target = event.target;
-    if (target.matches('[data-wiki-instructions]')) {instructions = target.value; persistManual();}
+    if (target.matches('[data-wiki-instructions]')) {instructions = target.value; persistManual(); updateStatus();}
     if (target.dataset.wikiDraftField && manualDraft) {
       const field = target.dataset.wikiDraftField;
-      delete fieldErrors[field];target.removeAttribute('aria-invalid');target.closest('label')?.querySelector('.wiki-field-error')?.remove();
+      delete fieldErrors[field];target.removeAttribute('aria-invalid');target.removeAttribute('aria-describedby');target.closest('label')?.querySelector('.wiki-field-error')?.remove();
       manualDraft[field] = field === 'tags' ? target.value.split(',').map((value) => value.trim()).filter(Boolean) : target.value;
-      persistManual(); return;
+      if (field === 'body') dialog.querySelectorAll('[data-wiki-needs-body]').forEach(button => {button.hidden = !target.value.trim();});
+      persistManual(); updateStatus(); return;
     }
     if (target.dataset.wikiInputField) {
       const field = target.dataset.wikiInputField;
@@ -392,15 +406,20 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       paste = {...paste, text: target.value, imageHtml: paste.imageHtml || paste.html, html: '', warnings: paste.html || paste.rtf || paste.files.length
         ? [...new Set([...paste.warnings, 'clipboard_image_positions_unknown'])] : paste.warnings};
     }
-    if (entryVisible && boundHost) {
-      boundHost.querySelectorAll('[data-rich-action="paste"], [data-rich-action="url"]').forEach((button) => {button.disabled = !canStart(button.dataset.richAction);});
+    if (target.matches('[data-rich-paste], [data-rich-url]')) {
+      const host = dialog?.open ? dialog : entryVisible ? boundHost : null;
+      host?.querySelectorAll('[data-rich-action="paste"], [data-rich-action="url"]').forEach(button => {button.disabled = !canStart(button.dataset.richAction);});
     }
     const field = target.dataset.richField;
     if (field) queueEdit(field, field === 'tags' ? target.value.split(',').map((tag) => tag.trim()).filter(Boolean) : target.value);
   }
   async function change(event) {
     const target = event.target;
-    if (target.matches('[data-rich-extraction-accept]')) accepted = target.checked;
+    if (target.matches('[data-rich-extraction-accept]')) {
+      accepted = target.checked;
+      const generate = dialog.querySelector('[data-rich-action="save-input"]');
+      if (generate) generate.disabled = !accepted;
+    }
     if (target.matches('[data-rich-image-mode]')) imageMode = target.checked ? 'auto' : 'off';
     if (target.matches('[data-rich-source-scope]')) preview.changeScope(target.value);
     if (target.matches('[data-rich-image-mode]')) render();
@@ -470,8 +489,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if(progress.busy || starting)return;
     starting=true;progress.resetStagingCancellation();
     try {
+      importCollectionPath=selectedImportCollection();
       await flush();persistManual();session=null;manualDraft=null;pendingDocuments=[];
-      importCollectionPath=dependencies.getCollectionPath?.() || 'wiki';
       await open();staging=true;
       let result;
       await withProgress(async()=>{result=await api().knowledgeChooseImportSource({kind,requestId:crypto.randomUUID(),collectionPath:importCollectionPath});});
@@ -488,26 +507,29 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     if (progress.busy || starting || !rows?.length) return;
     starting = true;
     try {
+      importCollectionPath = selectedImportCollection();
       await flush();
       pendingDocuments = [];
       session = null; manualDraft=null; error = ''; resetSource();
-      importCollectionPath=dependencies.getCollectionPath?.() || 'wiki';
       await open();
       staging = true; progress.resetStagingCancellation();
       const batchId=rows.length>1 ? crypto.randomUUID() : '';
       const batchFolder=batchId && importCollectionPath+'/import-'+batchId.slice(0,12);
-      if(rows.length>200)throw new Error('knowledge_import_document_limit');
       await withProgress(async () => {
         for (const [index,row] of rows.entries()) {
           if (progress.stagingCanceled) break;
           title = row.title || '';
           const file = row.file || new File([row.bodyMarkdown], (row.title || '문서') + '.md', {type:'text/markdown'});
           const captureId = await uploadKnowledgeFile(api(), file, fileKind(file.name));
-          if (progress.stagingCanceled) break;
-          const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[], collectionPath:importCollectionPath, wikiOnly:true,
-            ...(batchId ? {importBatch:{id:batchId,label:'선택한 파일',index,targetPath:batchFolder+'/'+String(index+1).padStart(3,'0')+'.md'}} : {})});
-          pendingDocuments.push({id:created.id, tags:row.tags || []});
-          session = created;
+          try {
+            if (progress.stagingCanceled) break;
+            const created = await api().knowledgeCreateImport({requestId:crypto.randomUUID(), title, captureId, attachments:[], collectionPath:importCollectionPath, wikiOnly:true,
+              ...(batchId ? {importBatch:{id:batchId,label:'선택한 파일',index,targetPath:batchFolder+'/'+String(index+1).padStart(3,'0')+'.md'}} : {})});
+            pendingDocuments.push({id:created.id, tags:row.tags || []});
+            session = created;
+          } finally {
+            await api().knowledgeCaptureRelease({captureId});
+          }
         }
       });
       staging = false;
@@ -641,9 +663,11 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       await flush(); persistManual();
       if (drafts.storageError) throw new Error(drafts.storageError);
       importReturnDraft = manualDraft;
+      importCollectionPath = manualDraft.collectionPath;
       showImportEntry = true; aiOpen = false; metadataOpen = false; sourceVisible = false;
       error='';fieldErrors={};qualityOpen=false;
-      session = null; manualDraft = null; title = ''; inputDraft = {}; render(); return;
+      session = null; manualDraft = null; title = ''; inputDraft = {}; render();
+      dialog.querySelector('[data-rich-method][aria-selected="true"]')?.focus(); return;
     }
     if (action === 'import-back') {
       if (!importReturnDraft) return openWiki();
@@ -659,7 +683,10 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       ({session,manualDraft,selected,inputDraft} = undoGeneration); undoGeneration = null; resetSource(); wikiView = 'edit'; render(); return;
     }
     if (action === 'save-input') {await saveAndGenerate();return;}
-    if (target.dataset.richMethod) {inputMethod = target.dataset.richMethod; error=''; render(); return;}
+    if (target.dataset.richMethod) {
+      inputMethod = target.dataset.richMethod; error=''; render();
+      dialog.querySelector('[data-rich-method][aria-selected="true"]')?.focus(); return;
+    }
     if (target.dataset.richSession) {
       starting = true;
       try {
@@ -715,9 +742,6 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       const capture = await api().knowledgeChooseDocument();
       if (!capture.canceled) { if (!title) title = capture.name.replace(/\.[^.]+$/, ''); await createFromCapture(capture.captureId); }
     }
-    if (action === 'prepare-import') {
-      await saveAndGenerate();
-    }
     if (action === 'resume') {
       if(session?.original || session?.importBatch) {
         await withProgress(()=>generateCurrentImport(true));return;
@@ -748,7 +772,8 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     }
     if (action === 'preview' || action === 'edit') {
       await flush(); wikiView = action === 'edit' ? 'edit' : 'preview';
-      sourceVisible = false; aiOpen = false; metadataOpen = false; render();
+      sourceVisible = false; aiOpen = false; metadataOpen = false; qualityOpen = false; render();
+      dialog.querySelector(wikiView === 'preview' ? '[data-rich-preview]' : '.wiki-composer-body textarea')?.focus({preventScroll:true});
     }
     if (action === 'apply') {
       await applyWikiDraft();
@@ -779,7 +804,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
       await withProgress(async () => {
         await api().knowledgeApply(applyRequest);
         session = await api().knowledgeGetImport({sessionId: session.id});
-      });
+      }, 'save');
       await dependencies.refresh?.(session?.receipt);
       if (undoGeneration?.manualDraft) {
         const previous = manualDraft; manualDraft = undoGeneration.manualDraft; persistManual(true); manualDraft = previous;
@@ -800,16 +825,22 @@ function createKnowledgeRichImport(dependencies: any = {}) {
     const focusAttribute = focused?.getAttributeNames().find((name) => name.startsWith('data-rich-') || name.startsWith('data-wiki-'));
     const focusValue = focusAttribute ? focused.getAttribute(focusAttribute) : '';
     const focusRadioValue = focused?.type === 'radio' ? focused.value : '';
+    const pasteOptionsOpen = preserve && dialog.querySelector('[data-rich-paste-options]')?.open;
     const selection = typeof focused?.selectionStart === 'number' ? [focused.selectionStart,focused.selectionEnd] : null;
     const shownItem = item ? {...item,...drafts.itemEdits(item.id)} : null;
     const sourceView = preview.sourceView(sourceVisible);
     preview.unmount();
     dialog.innerHTML = renderImportWorkspace({esc,session,item:shownItem,source:sourceView.current,busy:progress.busy || starting,error,
+      savingWiki:progress.savingWiki, importCollectionPath, canStartImport:canStart(inputMethod),
       qualityOpen,qualitySource,rechecking,itemQuality:itemQualities(),fieldErrors,
       manualDraft,inputDraft,instructions,undoAvailable:Boolean(undoGeneration),sourceVisible,showImportEntry,draftStorageError:drafts.storageError,savedDrafts:Object.values(savedDrafts()),
       inputMethod,wikiView,mobilePane,metadataOpen,aiOpen,paneRatio:preview.paneRatio,sourceScope:preview.sourceScope,wikiListOpen,sourceBusy:sourceView.busy,
       sessions,paste,title,pasteTags,downloadUrl,downloadId,sourceTags,granularity,mode,imageMode,accepted,clipboardImages,
       readableError,progressLabel,saving:drafts.saving,statusLabel:statusLabel(),remainingDocuments:pendingDocuments.length,batchProgress});
+    if (pasteOptionsOpen) {
+      const options = dialog.querySelector('[data-rich-paste-options]');
+      if (options) options.open = true;
+    }
     progress.renderActivity();
     lastRenderKey = renderKey;
     const list = dialog.querySelector('.wiki-composer-pages');
@@ -832,6 +863,7 @@ function createKnowledgeRichImport(dependencies: any = {}) {
         }
       }
     }
+    if (document.activeElement === document.body) dialog.querySelector('#wiki-composer-heading')?.focus({preventScroll:true});
     preview.ensureSource(sourceView);
   }
   function bind(host) {

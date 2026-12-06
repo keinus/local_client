@@ -18,7 +18,7 @@ const inspectExpression = `(() => {
   const elements = [...root.querySelectorAll('*')].filter(visible).map(el=>({tag:el.tagName,id:el.id,className:el.getAttribute('class'),rect:rect(el),styles:Object.fromEntries(properties.map(k=>[k,getComputedStyle(el)[k]]))}));
   const info = selector => {const el=document.querySelector(selector);return el ? {...rect(el),scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,color:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor,fontSize:getComputedStyle(el).fontSize,display:getComputedStyle(el).display,clip:getComputedStyle(el).clip,outline:getComputedStyle(el).outline}:null;};
   return {view:document.body.dataset.activeView,theme:document.documentElement.dataset.theme,width:innerWidth,height:innerHeight,title:document.title,bodyLength:root.innerText.length,overflow:document.documentElement.scrollWidth-innerWidth,elements,
-    header:info('.knowledge-shell-header'),toolbar:info('.knowledge-shell-toolbar'),stage:info('.knowledge-stage-body'),table:info('.knowledge-catalog-table'),scroll:info('.knowledge-catalog-scroll'),filters:info('.knowledge-catalog-filters'),summary:info('.knowledge-catalog-title-copy > span'),searchIcon:info('.knowledge-global-search-icon'),
+    header:info('.knowledge-shell-header'),toolbar:info('.knowledge-shell-toolbar'),stage:info('.knowledge-stage-body'),table:info('.knowledge-catalog-table'),scroll:info('.knowledge-catalog-scroll'),options:info('.knowledge-catalog-options'),row:info('.knowledge-catalog-row'),rowTitle:info('.knowledge-catalog-title-copy strong'),summary:info('.knowledge-catalog-title-copy > span'),searchIcon:info('.knowledge-global-search-icon'),
     columns:[...document.querySelectorAll('.knowledge-catalog-table th')].map(el=>({rect:rect(el),handle:rect(el.querySelector('[data-knowledge-catalog-resize]')),after:getComputedStyle(el.querySelector('[data-knowledge-catalog-resize]'),'::after').left})),
     rawEditorCount:document.querySelectorAll('#chatCitationModal textarea, #chatCitationModal [data-wiki-save-source-body]').length,
     contextLayout:document.querySelector('.knowledge-stage-body')?.dataset.contextLayout,folder:document.querySelector('.knowledge-collection-nav-item .knowledge-icon')?.className,
@@ -45,6 +45,24 @@ async function capture(client, key) {
 }
 
 async function checkCatalogInteractions(client) {
+  const rowCount = await client.evaluate("document.querySelectorAll('.knowledge-catalog-row').length");
+  await client.evaluate("document.querySelector('.knowledge-catalog-options').click();true;");
+  await waitForEvaluation(client, "document.activeElement?.id === 'wikiCategoryFilter'");
+  const chooseCategory = (value) => client.evaluate(`(() => {
+    const select = document.getElementById('wikiCategoryFilter');
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await chooseCategory('operations');
+  await waitForEvaluation(client, `document.querySelector('#knowledgeCatalogFilters:popover-open') &&
+    document.activeElement?.id === 'wikiCategoryFilter' && document.querySelectorAll('.knowledge-catalog-row').length > 0 &&
+    document.querySelectorAll('.knowledge-catalog-row').length < ${rowCount}`);
+  await chooseCategory('all');
+  await waitForEvaluation(client, `document.querySelectorAll('.knowledge-catalog-row').length === ${rowCount}`);
+  await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await waitForEvaluation(client, "!document.querySelector('#knowledgeCatalogFilters:popover-open') && document.activeElement?.matches('.knowledge-catalog-options')");
   const missingIcons = await client.evaluate(`(async () => {
     const masks=[...new Set([...document.querySelectorAll('#view-knowledge .knowledge-icon')].map(el=>getComputedStyle(el).maskImage))];
     const results=await Promise.all(masks.map(mask=>new Promise(resolve=>{
@@ -131,12 +149,13 @@ async function main() {
         const data = await capture(client, `${theme}-catalog-${width}`);
         if (!baseline) {
           assert(data.overflow <= 1 && data.scroll.scrollWidth <= data.scroll.clientWidth + 1, `${theme}/${width}: catalog overflow`);
-          assert(data.filters.scrollWidth <= data.filters.clientWidth + 1, `${theme}/${width}: filter overflow`);
+          assert(data.options.width > 0 && data.options.right <= width, `${theme}/${width}: list options must be reachable`);
           assert(data.searchIcon.width >= 16 && data.searchIcon.height >= 16, `${theme}/${width}: hidden search icon`);
           assert(data.actionIcons.every((icon) => icon.width >= 16 && icon.height >= 16 && icon.display !== 'none'), `${theme}/${width}: hidden toolbar icon`);
-          assert(Number.parseFloat(data.summary.fontSize) >= 12, `${theme}/${width}: summary too small`);
+          assert(!data.summary && data.row.height <= (width <= 760 ? 60 : 44), `${theme}/${width}: catalog must show compact rows`);
+          assert(Number.parseFloat(data.rowTitle.fontSize) >= 13, `${theme}/${width}: title too small`);
           const background = theme === 'dark' ? 'rgb(23, 27, 30)' : 'rgb(255, 255, 255)';
-          assert(contrast(data.summary.color, background) >= 4.5, `${theme}/${width}: summary contrast`);
+          assert(contrast(data.rowTitle.color, background) >= 4.5, `${theme}/${width}: title contrast`);
           assert(Math.abs(data.header.bottom - data.stage.y) <= 1, `${theme}/${width}: header seam`);
           if (width >= 1024) for (const column of data.columns) {
             assert(Math.abs(column.handle.x + Number.parseFloat(column.after) + 0.5 - column.rect.right) <= 1, `${theme}/${width}: column seam`);
@@ -147,7 +166,7 @@ async function main() {
       if (!baseline && theme === 'dark') await checkCatalogInteractions(client);
       await fixture.openSelectedReader(client);
       await capture(client, `${theme}-reader-1586`);
-      await client.evaluate(`document.querySelector('[data-knowledge-context-tab="outline"]').click();true;`);
+      await client.evaluate(`document.querySelector('[data-knowledge-open-context]').click(); document.querySelector('[data-knowledge-context-tab="outline"]').click();true;`);
       assert(await client.evaluate(`document.querySelector('[data-knowledge-context-tab="outline"]').getAttribute('aria-selected')==='true'`), 'outline tab');
       if (!baseline) {
         await fixture.setViewport(client, 390, 844);

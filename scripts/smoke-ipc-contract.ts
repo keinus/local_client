@@ -67,7 +67,7 @@ function checkPreloadBridge(handlers) {
   for (const method of Object.keys(bridge)) {
     if (!Object.hasOwn(events, method)) bridge[method]({});
   }
-  strictAssert.equal(invoked.length, 179);
+  strictAssert.equal(invoked.length, 180);
   strictAssert.deepEqual(invoked.sort(), [...handlers.keys()].sort());
 }
 

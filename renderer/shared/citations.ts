@@ -46,6 +46,9 @@ function buildRagCitationMap(trace, markdown) {
     if (!citationId || !usedIds.has(citationId)) continue;
     out[citationId] = {
       citation_id: citationId,
+      packed_excerpt: typeof row.packed_excerpt === 'string' ? row.packed_excerpt : '',
+      wiki_doc_id: String(row.wiki_doc_id || ''),
+      wiki_revision: Number(row.wiki_revision) || 0,
       source_uri: String(row?.source_uri || ''),
       title: String(row?.title || ''),
       section_path: String(row?.section_path || ''),

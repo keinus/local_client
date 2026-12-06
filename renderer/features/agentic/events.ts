@@ -93,8 +93,18 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     else finish(result);
   }
 
+  function dismissProjectMenu(target) {
+    if (!state.agenticWorkspaceMenuOpen || target?.closest?.('.agentic-workspace-menu-shell')) return;
+    state.agenticWorkspaceMenuOpen = '';
+    actions.render({ preserveMessages: true });
+  }
+
+  host.addEventListener('focusout', event => {
+    if (event.relatedTarget && event.target?.closest?.('.agentic-workspace-menu-shell')) dismissProjectMenu(event.relatedTarget);
+  });
   host.addEventListener('click', (event) => {
     const target = event.target;
+    dismissProjectMenu(target);
     if (target?.closest?.('[data-question-previous]')) {
       handleAgenticQuestionStep(state, target.closest('[data-agentic-user-input]'), actions, true);
       return;
@@ -266,8 +276,10 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.preventDefault();
       event.stopPropagation();
       if (workspaceActionButton.disabled) return;
+      const fromMenu = Boolean(state.agenticWorkspaceMenuOpen);
       state.agenticWorkspaceMenuOpen = '';
       actions.render({ preserveMessages: true });
+      if (fromMenu) host.querySelector('#agenticProjectMenuToggle')?.focus({ preventScroll: true });
       actions.openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
@@ -436,10 +448,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       state.agenticCommandMenuOpen = false;
       actions.render();
       return;
-    }
-    if (state.agenticWorkspaceMenuOpen && !target?.closest?.('.agentic-workspace-menu-shell')) {
-      state.agenticWorkspaceMenuOpen = '';
-      actions.render({ preserveMessages: true });
     }
   });
   host.addEventListener('submit', (event) => {

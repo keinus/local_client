@@ -1895,6 +1895,7 @@ function registerIpc({
     try {
       const resp = await chatService.request(requestBody, { signal: controller.signal });
       const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
+      if (ragTrace && Array.isArray(resp.ragCitationHits)) ragTrace.included_hits = resp.ragCitationHits;
 
       if (!requestBody.stream) {
         return {

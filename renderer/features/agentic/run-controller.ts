@@ -1183,7 +1183,7 @@ function createAgenticRunController(dependencies: any = {}) {
       if (['context_compression', 'runtime_retry'].includes(type)) {
         structuredGroupPatched = patchAgenticStructuredEventGroup(runId, type, agentic.step);
       }
-      view.syncComposerStatus?.();
+      view.syncRunActivity?.();
       // Settle the text above an image before another delta can patch that text node.
       if (type === 'artifact_created' && renderAgenticRunMessagesFromState(runId)) return;
       if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence',

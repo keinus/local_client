@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { normalizeWorkspacePolicy } = require('./workspacePolicy');
+const { CROWBETT_MCP_ID } = require('./crowbettMcp');
 const { codexContextConfig } = require('./codexContext');
 const { normalizeApiPaths, joinBaseUrlAndApiPath } = require('../apiPaths');
 
@@ -132,13 +133,15 @@ function codexProcessOptions(options, home) {
     args: Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]) };
 }
 
-function codexThreadConfig(options) {
+function codexThreadConfig(options, workspaceCrowbett = null) {
   const config: any = { 'tools.update_plan.enabled': true };
   const mcp = options.agenticConfig?.mcp;
   if (mcp?.enabled) {
     config.mcp_servers = {};
-    for (const server of mcp.servers || []) {
-      if (!server.enabled || !server.command) continue;
+    for (const configured of mcp.servers || []) {
+      if (!configured.enabled || !configured.command) continue;
+      const server = configured.id === CROWBETT_MCP_ID ? workspaceCrowbett : configured;
+      if (!server) continue;
       config.mcp_servers[server.id] = {
         command: server.command, args: server.args || [], env: server.env || {}, env_vars: server.envFromHost || [],
         default_tools_approval_mode: codexApprovalPolicy(options).mcpApprovalMode,

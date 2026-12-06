@@ -14,7 +14,7 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.7.41`
+- 현재 버전: `0.8.0`
 - 문서 기준일: `2026-11-29`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -94,7 +94,7 @@ Knowledge에서 자료를 넣는 방법은 다음과 같습니다.
 - `새 Wiki`를 눌러 제목·본문을 입력하고 저장합니다.
 - `새 Wiki → 가져오기`로 파일·붙여넣기·인터넷 문서를 편집기에 불러옵니다.
 - 필요하면 `AI로 정리`한 뒤 결과를 수정하고 저장합니다.
-- 자료 폴더는 가져오기의 추가 메뉴에서 순차 작성합니다. KB ZIP은 관리 메뉴의 `백업 복원`에서 LLM 호출 없이 원본 그대로 복원합니다.
+- 자료 폴더는 `가져오기 → 파일 → 폴더 선택`으로 순차 작성합니다. KB ZIP은 관리 메뉴의 `백업 복원`에서 LLM 호출 없이 원본 그대로 복원합니다.
 
 ### 질문하기
 
@@ -150,7 +150,7 @@ Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행
 - 프로젝트별 대화 목록에서 같은 서버의 여러 모델에 동시에 질의하고, 대화별로 진행 상태 확인·후속 질문·중지
 - `작업 검토`의 파일별 Git diff 미리보기, 작업 진행, 검증 결과
 - 실행 상태의 `완료`로 Codex 턴 종료 확인, `검증` 탭에서 명령 출력과 종료 코드 확인
-- `변경 검토`로 여는 전체 Git 파일·diff·stage/worktree 화면
+- `변경` 탭에서 프로젝트의 Git 파일·diff·stage/worktree 확인
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
 - `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect
 - host fingerprint와 password/passphrase/2FA prompt, SFTP 원격 폴더 탐색

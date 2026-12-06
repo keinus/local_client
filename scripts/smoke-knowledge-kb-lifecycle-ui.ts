@@ -33,6 +33,7 @@ async function main() {
       knowledgeCreateWikiDraft:async p=>service.createWikiDraft(p),knowledgePrepareImportSnapshot:async p=>service.prepareImportSnapshot(p),knowledgePlan:async p=>service.plan(p,runtime),
       knowledgeApply:async p=>service.apply(p),knowledgeCancelImport:async p=>service.cancel(p),
       knowledgeCaptureBegin:p=>captures.begin(1,p),knowledgeCaptureAppend:p=>captures.append(1,p),knowledgeCaptureFinish:p=>captures.finish(1,p),
+      knowledgeCaptureRelease:p=>captures.remove(1,p.captureId),
       knowledgeCreateImport:p=>service.create({...p,capture:captures.get(1,p.captureId,true)}),
       knowledgeGenerateImport:p=>service.generateImport(p,runtime)};
     const {createKnowledgeRichImport}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/rich-import.ts',{
@@ -46,9 +47,10 @@ async function main() {
     await editor.openWiki();click('save-manual');
     await until(()=>dialog.innerHTML.includes('aria-invalid="true"'),'required fields have inline errors');
     assert.equal(document.activeElement,element('[data-wiki-draft-field="title"]'),'first invalid field receives focus');
-    click('import-entry');await until(()=>dialog.innerHTML.includes('자료에서 Wiki 시작하기'),'import opens');
+    click('import-entry');await until(()=>dialog.innerHTML.includes('자료 가져오기'),'import opens');
     assert(!dialog.innerHTML.includes('제목을 입력하세요.'),'previous step errors are cleared');
-    click('entry');await until(()=>dialog.innerHTML.includes('작성 중인 초안'),'draft list opens');
+    click('import-back');await until(()=>dialog.innerHTML.includes('id="wiki-writing-options"'),'return to editor tools');
+    click('entry');await until(()=>dialog.innerHTML.includes('data-rich-session='),'draft list opens with the resumable import');
     click('',{richSession:initial.id});await until(()=>dialog.innerHTML.includes('data-rich-field="body"'),'review opens in the single editor');
     click('toggle-quality');await until(()=>dialog.innerHTML.includes('이 Wiki 다시 검수'),'quality lives in an optional panel');
     const first=initial.draft.items[0],second=initial.draft.items[1],body=first.body+'\n사용자 편집';
@@ -87,26 +89,39 @@ async function main() {
       collectionPath = destination;
       await editor.openWiki();
       click('import-entry');
-      await until(() => dialog.innerHTML.includes('자료에서 Wiki 시작하기'), 'file import opens');
+      await until(() => dialog.innerHTML.includes('자료 가져오기'), 'file import opens');
       await editor.openFiles([importFile('lantern-notes')]);
       const folders = await saveImport();
       assert(folders.length && folders.every((folder) => folder === destination),
         `a single file saves directly under ${destination}, got ${folders.join(', ')}`);
     }
-    await editor.openFiles([importFile('batch-one'), importFile('batch-two')]);
+    const files = Array.from({length: 201}, (_, index) => importFile('batch-' + (index + 1)));
+    // Deliver fixture replies asynchronously like the real model transport.
+    control.delay = 1;
+    await editor.openFiles(files);
+    const batch = service.list().find(row => row.importBatch)?.importBatch;
+    assert(batch, 'the large selection creates one resumable batch');
+    const members = service.list({batchId: batch.id});
+    assert.deepEqual(members.map(row => row.title), files.map(row => row.title), 'every selected file is available in selection order');
+    for (const row of members) assert.equal(row.state, 'reviewing', 'draft generation for ' + row.title);
+    assert.deepEqual(fs.readdirSync(path.join(root,'wiki_assets','staging','captures')), [], 'finished file uploads release their temporary captures');
     const batchFolder = (await saveImport())[0];
     assert.match(batchFolder, /^wiki\/research\/import-[^/]+$/);
     click('next-document');
     await until(() => dialog.innerHTML.includes('data-rich-field="body"'), 'next batch document opens');
     const secondFolders = await saveImport();
     assert(secondFolders.length && secondFolders.every((folder) => folder === batchFolder), 'multiple files share one batch folder');
+    const {createKnowledgeImport} = loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/import.ts');
+    const imports = createKnowledgeImport({esc:String,escAttr:String,formatNumber:String,terminalJobStatuses:new Set(['completed'])});
+    const status = imports.renderImportStatusHtml({status:'completed',result:{sessionIds:members.map(row => row.id)}});
+    assert(status.includes('data-rich-session="' + members.at(-1).id + '"'), 'the folder job offers its last draft');
     const {renderWikiWorkspace}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/wiki-workspace-view.ts');
     const progress=renderWikiWorkspace({esc:String,session:{state:'planning',snapshotId:'s',completedCount:1},busy:true});
-    assert(progress.includes('완료한 초안 1개 보관')&&progress.includes('아직 KB에 저장되지 않았습니다.'));
+    assert(progress.includes('완료한 초안 1개 보관') && !progress.includes('data-rich-open='),'unfinished generation shows drafts and no saved document links');
     const {renderGenerationActivity}=loadRendererModule(path.resolve(__dirname,'../..'),'renderer/features/knowledge/generation-activity-view.ts');
     const activity=renderGenerationActivity({calls:1,startedAt:Date.now(),entries:[{id:'a',status:'running',phase:'검수',prompt:'raw prompt'}]},true);
     assert(activity.includes('data-rich-activity-key="all"')&&!/<details[^>]*data-rich-activity-key="all"[^>]*\bopen\b/.test(activity),'raw request details stay collapsed by default');
-    console.log(JSON.stringify({ok:true,suite:'knowledge-kb-lifecycle-ui',mode:'renderer-handler-integration',checks:['inline validation','error reset','single editor','immediate and persisted quality','per-Wiki navigation','recheck focus','source jump','warning save','history','single-file collection','multi-file grouping','progress disclosure']}));
+    console.log(JSON.stringify({ok:true,suite:'knowledge-kb-lifecycle-ui',mode:'renderer-handler-integration',checks:['inline validation','error reset','single editor','immediate and persisted quality','per-Wiki navigation','recheck focus','source jump','warning save','history','single-file collection','multi-file grouping','released uploads','folder job draft links','progress disclosure'],selectedFileCount:members.length}));
   } finally {
     await editor?.close();captures?.close();await service?.shutdown();closeAllAppDbs();
     assert(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep+'knowledge-lifecycle-'));

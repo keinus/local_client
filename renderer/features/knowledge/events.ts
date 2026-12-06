@@ -228,8 +228,6 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     }
     const wikiFieldMap = {
       wikiSearchScope: 'wikiSearchScope',
-      wikiCategoryFilter: 'wikiCategoryFilter',
-      wikiSortMode: 'wikiSortMode',
       wikiImportFolderPath: 'wikiImportFolderPath',
       wikiImportTargetPath: 'wikiImportTargetPath'
     };
@@ -237,7 +235,7 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
     if (wikiStateKey) {
       state[wikiStateKey] = event.target.value || '';
       if (event.target.id === 'wikiImportTargetPath') addDataEvents.syncAddDataInputs();
-      if (['wikiSearchScope', 'wikiCategoryFilter', 'wikiSortMode'].includes(wikiStateKey)) {
+      if (wikiStateKey === 'wikiSearchScope') {
         renderKnowledgeWorkbench();
       }
       return;

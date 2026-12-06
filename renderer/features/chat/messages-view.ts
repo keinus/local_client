@@ -29,6 +29,7 @@ function createChatMessagesView({
 }) {
   const sourcesView = createChatSourcesView();
   const messageModels = new WeakMap();
+  let latestCitationRequest = 0;
   const { pendingMessagesForThread } = history;
   const {
     messageRagTrace,
@@ -512,7 +513,7 @@ function createChatMessagesView({
       ['MCP server', citation?.mcp_server_title || citation?.mcp_server_id || ''],
       ['MCP tool', citation?.mcp_tool_name || ''],
       ['Result', citation?.matched_child_id || ''],
-      ['Lines', citation?.start_line && citation?.end_line ? `${citation.start_line}-${citation.end_line}` : ''],
+      ['일치 구절의 줄 번호', citation?.start_line && citation?.end_line ? `${citation.start_line}-${citation.end_line}` : ''],
       ['Pack', citation?.pack || '']
     ].filter((row) => String(row[1] || '').trim());
     return rows.length
@@ -520,11 +521,19 @@ function createChatMessagesView({
       : '';
   }
 
-  function showChatCitationModal({ citationId, citation, doc }) {
+  function showChatCitationModal({ citationId, citation, doc = null }) {
     closeChatCitationModal();
     const pathValue = String(doc?.path || citation?.wiki_path || '').trim();
     const title = String(doc?.title || citation?.title || citationId || '근거 문서').trim();
-    const markdown = String(doc?.body_markdown || doc?.bodyMarkdown || doc?.body_text || '').trim();
+    const excerpt = typeof citation?.packed_excerpt === 'string' ? citation.packed_excerpt : '';
+    const hasExcerpt = Boolean(excerpt.trim());
+    let markdown = hasExcerpt ? excerpt : String(doc?.body_markdown || doc?.bodyMarkdown || doc?.body_text || '');
+    if (hasExcerpt && ['full', 'clipped', 'compacted'].includes(citation.pack)) {
+      // The packer prefixes the first passage with its section label.
+      markdown = excerpt.replace(/^(?:Matched chunk|Document body):\n/, '');
+    }
+    const sourceLabel = hasExcerpt ? '답변 당시 근거' : pathValue ? '현재 Wiki 본문' : 'MCP 출처 정보';
+    const revision = hasExcerpt && pathValue && citation.wiki_revision > 0 ? ` · Wiki v${citation.wiki_revision}` : '';
     const modal = document.createElement('div');
     modal.id = 'chatCitationModal';
     modal.className = 'knowledge-modal-backdrop chat-citation-backdrop';
@@ -532,17 +541,19 @@ function createChatMessagesView({
       <section class="knowledge-modal-card chat-citation-modal-card" role="dialog" aria-modal="true" aria-label="${escAttr(`${citationId} 근거 문서`)}" tabindex="-1">
         <div class="chat-citation-modal-head">
           <div>
-            <p class="eyebrow">${esc(citationId)}</p>
+            <p class="eyebrow">${esc(citationId)} · ${esc(sourceLabel)}${esc(revision)}</p>
             <h2>${esc(title)}</h2>
+            <p class="chat-source-feedback warning" data-chat-citation-notice role="status" hidden></p>
           </div>
           <div class="toolbar wrap">
-            ${pathValue ? `<button type="button" class="secondary" data-chat-citation-open-doc="${escAttr(pathValue)}">Knowledge에서 열기</button>` : ''}
+            ${pathValue ? `<button type="button" class="secondary" data-chat-citation-open-doc="${escAttr(pathValue)}">현재 Wiki 열기</button>` : ''}
             <button type="button" class="secondary" data-chat-citation-close>닫기</button>
           </div>
         </div>
-        ${citationMetaHtml(citation, doc)}
         <div class="knowledge-modal-body chat-citation-modal-body">
+          ${!hasExcerpt && citation?.pack !== 'kb-generation' ? '<p class="empty-note">이 답변에는 당시 구절이 저장되어 있지 않습니다.</p>' : ''}
           <div class="wiki-markdown-render-host chat-citation-markdown" data-chat-citation-markdown></div>
+          <details class="chat-citation-details"><summary>출처 정보</summary>${citationMetaHtml(citation, doc)}</details>
         </div>
       </section>
     `;
@@ -560,7 +571,7 @@ function createChatMessagesView({
         : '<p class="empty-note">본문이 없습니다.</p>';
     }
 
-    modal.addEventListener('click', (event) => {
+    modal.addEventListener('click', async (event) => {
       const closeTarget = event.target.closest('[data-chat-citation-close]');
       if (closeTarget) {
         closeChatCitationModal();
@@ -568,11 +579,24 @@ function createChatMessagesView({
       }
 
       const openDocButton = event.target.closest('[data-chat-citation-open-doc]');
-      if (openDocButton) {
-        const nextPath = String(openDocButton.dataset.chatCitationOpenDoc || '').trim();
+      if (!openDocButton || openDocButton.disabled) return;
+      openDocButton.disabled = true;
+      const notice = modal.querySelector('[data-chat-citation-notice]');
+      try {
+        const current = hasExcerpt ? await getWikiDoc(citation.wiki_doc_id || pathValue) : doc;
+        if (document.getElementById('chatCitationModal') !== modal) return;
+        if (!current?.path) {
+          notice.textContent = '현재 Wiki 문서를 찾을 수 없습니다.';
+          notice.hidden = false;
+          return;
+        }
+        openKnowledgeDoc(current.path);
         closeChatCitationModal();
-        if (!nextPath) return;
-        void openKnowledgeDoc(nextPath);
+      } catch {
+        notice.textContent = '현재 Wiki 문서를 열 수 없습니다. 다시 시도해 주세요.';
+        notice.hidden = false;
+      } finally {
+        openDocButton.disabled = false;
       }
     });
     const modalCard = modal.querySelector('.chat-citation-modal-card');
@@ -586,6 +610,7 @@ function createChatMessagesView({
   }
 
   async function handleChatCitationClick(event) {
+    const request = ++latestCitationRequest;
     const detail = event?.detail && typeof event.detail === 'object' ? event.detail : {};
     const citationId = normalizeRagCitationId(detail.citationId || detail.citation?.citation_id);
     const citation = detail.citation && typeof detail.citation === 'object' ? detail.citation : null;
@@ -596,6 +621,11 @@ function createChatMessagesView({
       return;
     }
     const wikiPath = String(citation.wiki_path || wikiPathFromCitation(citation)).trim();
+    if (typeof citation.packed_excerpt === 'string' && citation.packed_excerpt.trim()) {
+      setChatCitationFeedback(citationId, '', 'neutral', messageKey);
+      showChatCitationModal({ citationId, citation: { ...citation, wiki_path: wikiPath } });
+      return;
+    }
     if (!wikiPath) {
       if (String(citation.source_uri || '').startsWith('mcp://')) {
         const mcpSummary = [
@@ -622,6 +652,7 @@ function createChatMessagesView({
 
     try {
       const doc = await getWikiDoc(wikiPath);
+      if (request !== latestCitationRequest) return;
       if (!doc) {
         setChatCitationFeedback(citationId, `${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning', messageKey);
         return;
@@ -629,6 +660,7 @@ function createChatMessagesView({
       setChatCitationFeedback(citationId, '', 'neutral', messageKey);
       showChatCitationModal({ citationId, citation: { ...citation, wiki_path: wikiPath }, doc });
     } catch (err) {
+      if (request !== latestCitationRequest) return;
       setChatCitationFeedback(citationId, `근거 문서 열기 실패: ${err.message}`, 'danger', messageKey);
     }
   }

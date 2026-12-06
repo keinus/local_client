@@ -172,8 +172,10 @@ async function main() {
     assert.notEqual(runA, runB);
     await waitForStatus(runA, 'running');
     await waitForStatus(runB, 'running');
-    assert.equal(await rowFor(firstPrompt).locator('.agentic-history-model').innerText(), modelA);
-    assert.equal(await rowFor(secondPrompt).locator('.agentic-history-model').innerText(), modelB);
+    assert((await rowFor(firstPrompt).getAttribute('title')).includes(modelA));
+    assert((await rowFor(secondPrompt).getAttribute('title')).includes(modelB));
+    assert.equal(await page.locator('#agenticInspectorToggle').getAttribute('aria-expanded'), 'false');
+    await page.locator('#agenticInspectorToggle').click();
     assert.equal(await reviewStatus.innerText(), '진행 중');
     streamPartialAnswer(requestA, partial);
     await waitFor(() => electronMock.sentRunEvents.some(({ payload }) =>

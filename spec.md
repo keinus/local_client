@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.7.41` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.8.0` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -477,7 +477,7 @@ Renderer의 호출 목록은 `preload.ts`, 처리·검증은 `src/ipc.ts`와 `sr
 | Chat | `provider:prepare-rag-chat`, `provider:test-chat` | 사전 RAG context·trace 준비, Provider 요청·stream 전달 |
 | History | `history:list-threads`, `history:list`, `history:set-active-thread` | thread·메시지 목록과 활성 thread 복원 |
 | Wiki | `wiki:create-doc`, `wiki:update-doc`, `wiki:get-doc`, `wiki:list-docs`와 move/delete/folder 채널 | 문서 CRUD·트리·revision 기반 편집 |
-| Knowledge | `knowledge:capture-begin/append/finish`, `knowledge:generate-import`, `knowledge:patch-draft`, `knowledge:apply` | 입력 chunk 수신, 비동기 구성, 검수 초안 변경·저장 |
+| Knowledge | `knowledge:capture-begin/append/finish/release`, `knowledge:generate-import`, `knowledge:patch-draft`, `knowledge:apply` | 입력 chunk 수신 및 임시 파일 정리, 비동기 구성, 검수 초안 변경·저장 |
 | Agentic 시작 | `agentic:start-run` | `workspaceId`, `prompt` 필수, `threadId`·`model` 등 선택. 접수한 `runId`·`running` 상태 반환 |
 | Agentic 제어 | `agentic:get-run`, `agentic:list-runs`, `agentic:cancel-run`, `agentic:decide-approval`, `agentic:resume-run` | snapshot·이력, 취소, 승인 replay와 session 재개 |
 | Agentic 이벤트 | `agentic:run-event` | main→renderer의 run 식별·순번이 있는 실행 event |

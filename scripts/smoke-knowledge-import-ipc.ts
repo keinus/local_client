@@ -18,7 +18,15 @@ async function main() {
   const event={sender:Object.assign(new EventEmitter(),{id:1})};
   const call=(name,input={})=>handlers.get('knowledge:'+name)(event,input);
   try {
-    const folder=path.join(root,'input');fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'a.txt'),'# First source\n\nKeep every condition.');selected=folder;
+    const folder=path.join(root,'input');
+    fs.mkdirSync(folder);
+    const names=Array.from({length:201},(_,index)=>'source-'+String(index+1).padStart(3,'0')+'.txt');
+    for (const name of names) fs.writeFileSync(path.join(folder,name),'# First source\n\nKeep every condition in '+name+'.');
+    const folderEntryCount = 10001;
+    for (let index = names.length; index < folderEntryCount; index++) {
+      fs.writeFileSync(path.join(folder,'ignored-' + index + '.tmp'), '');
+    }
+    selected=folder;
     server=http.createServer(async(req,res)=>{
       if(req.method!=='POST'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[]}));return;}
       if(disconnectProvider){req.socket.destroy();return;}
@@ -49,14 +57,23 @@ async function main() {
     config={wiki:{richImportEnabled:true,semanticSearchEnabled:false,searchSyncMode:'manual',databaseMode:'file'},upstream:{baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'ipc-import-fixture'}};
     bridge=registerKnowledgeImportIpc({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},dataRoot:root,getConfig:()=>config,getRuntime:()=>buildKnowledgeRuntime(config),onErrorLog:logger.error,
       dialog:{showOpenDialog:async(_parent,options)=>{assert(options.properties.includes('openDirectory') || options.properties.includes('openFile'));return {canceled,filePaths:canceled?[]:[selected]};}}});
+    const upload=await call('capture-begin',{name:'selected.txt',kind:'text',size:1});
+    await call('capture-append',{...upload,sequence:0,bytes:Uint8Array.of(65)});
+    const otherWindow={sender:Object.assign(new EventEmitter(),{id:2})};
+    await handlers.get('knowledge:capture-release')(otherWindow,upload);
+    assert.equal((await call('capture-finish',upload)).captureId,upload.captureId);
+    await call('capture-release',upload);
+    await assert.rejects(call('capture-finish',upload),/knowledge_capture_not_found/);
     const batch=await call('choose-import-source',{requestId:id(),kind:'folder',collectionPath:'wiki/ipc'});
-    assert.equal(batch.sessions.length,1);assert.equal(requests.length,0);
-    let session=await call('get-import',{sessionId:batch.sessions[0].id});
+    assert.equal(batch.sessions.length,names.length);assert.equal(requests.length,0);
+    const listed=await call('list-imports',{batchId:batch.batchId});
+    assert.deepEqual(listed.map(row=>row.original.name),names,'resuming the batch returns every file in order');
+    let session=await call('get-import',{sessionId:batch.sessions.at(-1).id});
+    assert.equal(session.original.name,names.at(-1));
     session=await call('generate-import',{sessionId:session.id,expectedRevision:session.revision,imageMode:'off'}).catch(error=>{throw providerFailure || error;});
     if(providerFailure)throw providerFailure;
     assert.equal(session.state,'reviewing');assert.equal(session.draft.compositionVersion,5);assert.equal(requests.length,4);assert(requests.every(row=>row.model===config.upstream.model),'IPC uses current app model');
     assert.equal(session.coverage?.qualityReport?.status || session.draft.qualityReport?.status,'unreviewed','source review is optional');
-    assert.equal((await call('list-imports',{batchId:batch.batchId})).length,1);
     assert.equal((await call('generate-import',{sessionId:session.id,expectedRevision:session.revision})).state,'reviewing');assert.equal(requests.length,4);
     const reviewed=await call('review',{sessionId:session.id});
     const receipt=await call('apply',{requestId:id(),sessionId:session.id,expectedDraftRevision:reviewed.draft.draftRevision,expectedPlanRevision:reviewed.draft.planRevision,
@@ -89,7 +106,7 @@ async function main() {
     await assert.rejects(call('generate-import',{sessionId:session.id,expectedRevision:session.revision}),/knowledge_feature_disabled/);
     await assert.rejects(call('choose-import-source',{requestId:id(),kind:'folder'}),/knowledge_feature_disabled/);
     assert.equal((await call('get-import',{sessionId:session.id})).state,'committed','feature switch does not prevent reading saved work');
-    console.log(JSON.stringify({ok:true,suite:'knowledge-import-ipc',checks:['native picker adapter','real isolated service','app runtime','V5 restricted authoring','optional source review','idempotency','explicit apply','connection failure and cause log','ZIP generation blocked','canceled picker','feature switch'],modelCalls:requests.length}));
+    console.log(JSON.stringify({ok:true,suite:'knowledge-import-ipc',checks:['native picker adapter','ordered folder batch','sender-owned capture release','real isolated service','app runtime','V5 restricted authoring','optional source review','idempotency','explicit apply','connection failure and cause log','ZIP generation blocked','canceled picker','feature switch'],folderEntryCount,folderFileCount:listed.length,modelCalls:requests.length}));
   } finally {
     await require('../src/wikiStore').stopBackgroundSearchProjectionDrains(root,config || {});
     await require('../src/wikiSearchProjectionHost').closeWikiSearchProjectionHost();

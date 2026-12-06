@@ -214,17 +214,15 @@ function createAgenticView(dependencies: any = {}) {
         const messageStage = panel.querySelector('.agentic-message-stage');
         const nextClass = nextPanel.querySelector('.agentic-message-stage').className;
         if (messageStage.className !== nextClass) messageStage.className = nextClass;
-        for (const selector of ['.agentic-empty-state', '.agentic-answer-meta']) {
-          const previous = panel.querySelector(selector);
-          const next = nextPanel.querySelector(selector);
-          if (previous && next) syncPanelNode(previous, next);
-          else if (previous) previous.remove();
-          else if (next) (selector === '.agentic-empty-state' ? messageStage : panel.querySelector('.agentic-answer-viewer')).appendChild(next);
-        }
+        const previous = messageStage.querySelector('.agentic-empty-state');
+        const next = nextPanel.querySelector('.agentic-empty-state');
+        if (previous && next) syncPanelNode(previous, next);
+        else if (previous) previous.remove();
+        else if (next) messageStage.prepend(next);
       }
     }
     if (composer.hidden !== nextComposer.hidden) composer.hidden = nextComposer.hidden;
-    for (const selector of ['.agentic-workspace-breadcrumb', '[data-agentic-follow-up-queue]', '.agentic-composer-heading', '.agentic-composer-hint']) {
+    for (const selector of ['[data-agentic-follow-up-queue]', '.agentic-composer-hint']) {
       syncPanelNode(composer.querySelector(selector), nextComposer.querySelector(selector));
     }
     const question = composer.querySelector('[data-agentic-user-input]');
@@ -239,7 +237,7 @@ function createAgenticView(dependencies: any = {}) {
     const nextInputShell = nextComposer.querySelector('.composer-input-shell');
     const nextPrompt = nextInputShell.querySelector('pa-prompt-editor');
     if (prompt.disabled !== nextPrompt.hasAttribute('disabled')) prompt.disabled = nextPrompt.hasAttribute('disabled');
-    for (const name of ['placeholder', 'aria-label']) {
+    for (const name of ['placeholder', 'aria-label', 'aria-description', 'title']) {
       if (prompt.getAttribute(name) !== nextPrompt.getAttribute(name)) prompt.setAttribute(name, nextPrompt.getAttribute(name) || '');
     }
     // All controls follow the editor. Retain the editor even when a control is inserted/removed.
@@ -538,7 +536,6 @@ function createAgenticView(dependencies: any = {}) {
     if (!['completed', 'failed', 'error', 'cancelled', 'canceled'].includes(status)) return '';
     const normalized = status === 'completed' ? 'completed' : status.startsWith('cancel') ? 'cancelled' : 'failed';
     const progress = runWorkspaceView.agenticTodoProgress(run);
-    const dirty = changedFileCount();
     const incomplete = Math.max(0, progress.total - progress.completed);
     const verification = runWorkspaceView.agenticVerificationSummary(run);
     const completion = verification.completion;
@@ -548,8 +545,6 @@ function createAgenticView(dependencies: any = {}) {
     const outcomeStatus = normalized === 'completed' && presentation.taskStatus !== 'complete' ? presentation.taskStatus : normalized;
     const missing = Math.max(incomplete, (completion?.assessment?.requirements || []).filter(row => row.status === 'missing').length
       + (completion?.assessment?.unmetUserRequests || []).length);
-    const remainingLabel = presentation.taskStatus === 'needs_reply' ? '사용자 답변 대기'
-      : missing ? `${formatNumber(missing)}개` : presentation.taskStatus === 'complete' ? '0개' : '확인 필요';
     const failure = normalized === 'failed'
       ? String(run?.error || run?.statusDetail || '활동 로그에서 실패 원인을 확인하세요.')
       : '';
@@ -559,20 +554,16 @@ function createAgenticView(dependencies: any = {}) {
     const original = failure && sameContext ? failedAgenticInput(run, agenticThreadModel(threadId)) : null;
     const retry = original?.canRetry && workspaceId && !transcript.agenticThreadUserInput(threadId);
     const recoveryBusy = original && (agenticInputBlocked(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0);
+    if (!showHeading && !verification.rows.length && !missing) return '';
     return `
       <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${outcomeStatus}" aria-live="polite">
         ${showHeading ? `<header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>` : ''}
-        <dl class="agentic-outcome-summary">
-          <div><dt>현재 workspace 변경</dt><dd>${formatNumber(dirty)}개 파일</dd></div>
-          <div><dt>검증</dt><dd>${esc(verification.label)}</dd></div>
-          <div><dt>남은 작업</dt><dd>${remainingLabel}</dd></div>
-        </dl>
+        ${missing ? `<p>남은 작업 ${formatNumber(missing)}개</p>` : ''}
         <div class="agentic-outcome-actions">
           ${failure && isAgenticConnectionFailure(run) ? '<button type="button" class="secondary slim-btn" data-agentic-connection-settings>연결 설정 열기</button>' : ''}
           ${original?.prompt.trim() && agenticRunIdValue(run) ? `<button type="button" class="secondary slim-btn" data-agentic-recover-run="${escAttr(agenticRunIdValue(run))}" data-agentic-recovery-mode="${retry ? 'retry' : 'restore'}"${recoveryBusy ? ' disabled' : ''}>${retry ? '원래 지시로 재시도' : '원래 지시 불러오기'}</button>` : ''}
-          ${dirty ? '<button type="button" class="secondary slim-btn" data-agentic-git-details>변경 검토</button>' : ''}
+          ${verification.rows.length ? `<button type="button" class="secondary slim-btn" data-agentic-center-view="verification">${esc(verification.label)}</button>` : ''}
           ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="logs">실패 로그 보기</button>' : ''}
-          <button type="button" class="secondary slim-btn" data-agentic-workspace-action="vscode">VS Code에서 열기</button>
         </div>
       </section>
     `;
@@ -611,7 +602,7 @@ function createAgenticView(dependencies: any = {}) {
     if (dock) syncContents(dock, renderAgenticDiffPreview(hasWorkspace));
     const count = changedFileCount();
     const tab = host.querySelector('#agenticCenterTab-changes');
-    if (tab) tab.textContent = `변경 ${formatNumber(count)}`;
+    if (tab) tab.textContent = count ? `변경 ${formatNumber(count)}` : '변경';
     const reviewTab = host.querySelector('[data-agentic-review-tab="changes"]');
     if (reviewTab) reviewTab.textContent = count ? `변경 ${formatNumber(count)}` : '변경';
   }
@@ -720,12 +711,18 @@ function createAgenticView(dependencies: any = {}) {
       status.dataset.agenticRunStatus = presentation.status;
       status.textContent = presentation.statusLabel;
     }
-    const activity = document.querySelector<HTMLElement>('[data-agentic-current-activity]');
-    if (activity) {
-      activity.dataset.agenticActivitySource = presentation.activitySource;
-      activity.textContent = presentation.activityLabel;
-      activity.hidden = presentation.activityLabel === presentation.statusLabel;
-    }
+    syncAgenticCurrentActivity(presentation);
+  }
+
+  function syncAgenticCurrentActivity(presentation = null) {
+    const label = document.querySelector<HTMLElement>('[data-agentic-current-activity]');
+    if (!label) return;
+    const { source, activityLabel, runLabel } = presentation
+      ? { source: presentation.activitySource, activityLabel: presentation.activityLabel, runLabel: presentation.statusLabel }
+      : agenticCurrentActivity(selectedAgenticRun());
+    if (label.dataset.agenticActivitySource !== source) label.dataset.agenticActivitySource = source;
+    if (label.textContent !== activityLabel) label.textContent = activityLabel;
+    label.hidden = activityLabel === runLabel;
   }
 
   function renderAgenticHistoryListMount() {
@@ -744,13 +741,11 @@ function createAgenticView(dependencies: any = {}) {
           <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage is-empty">
             ${context.hasWorkspace ? `
               <div class="agentic-empty-state" data-agentic-ready-state>
-                <h3>${esc(historyView.workspaceIdentity().name)}에서 무엇을 할까요?</h3>
-                <p>예: 프로젝트 구조 설명하기 · 오류 원인 찾기 · 변경 코드 검토하기</p>
+                <h3>어떤 작업을 할까요?</h3>
               </div>
             ` : `
               <div class="agentic-empty-state">
                 <h3>작업할 프로젝트를 선택하세요</h3>
-                <p>프로젝트의 파일을 살펴보고, 코드를 수정하고, 결과를 함께 검토하세요.</p>
                 <button type="button" class="primary" data-agentic-workspace-picker>프로젝트 폴더 선택</button>
               </div>
             `}
@@ -760,14 +755,11 @@ function createAgenticView(dependencies: any = {}) {
       `;
     }
 
-    const finishedAt = agenticRunTimeLabel(run.completedAt || run.updatedAt || run.startedAt);
-
     return `
       <section class="agentic-answer-viewer">
         <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
           <div id="agenticMessages" class="messages chat-messages agentic-messages" data-scroll-owner="agentic" role="log" aria-label="Agentic 실행 대화"></div>
         </div>
-        ${finishedAt ? `<div class="agentic-answer-meta"><span>${esc(finishedAt)}</span></div>` : ''}
       </section>
     `;
   }
@@ -888,7 +880,6 @@ function createAgenticView(dependencies: any = {}) {
   }
 
   function renderAgenticComposer(context: any = {}) {
-    const activity = ['running', 'waiting_approval'].includes(context.run?.status) ? agenticCurrentActivity(context.run).activityLabel : '';
     const writeMode = state.agenticWorkspacePolicy?.writeMode === 'deny' ? 'deny' : 'allow';
     const writeLabel = writeMode === 'deny' ? '쓰기 차단' : '쓰기 허용';
     const applied = state.configSnapshot?.applied;
@@ -901,31 +892,31 @@ function createAgenticView(dependencies: any = {}) {
     }[approvalMode];
     const canContinue = context.canStart && agenticRunMatchesCurrentThread(context.run);
     const promptLabel = context.userInput ? '질문에 답변' : context.run ? '후속 지시' : '작업 지시';
+    const shortcut = context.canFollowUp ? 'Enter 대기열 추가' : context.userInput ? 'Enter 답변 보내기' : 'Enter 실행';
+    const keyboardHelp = `슬래시로 명령과 스킬 열기 · ${shortcut} · Shift+Enter 줄바꿈`;
     const placeholder = context.userInput?.kind === 'secret' ? '비밀 값은 서비스에서 설정하고 완료 여부를 알려 주세요'
       : context.userInput?.kind === 'elicitation' ? '서비스 설정을 완료했는지 알려 주세요'
       : context.userInput ? '질문에 대한 답변을 입력하세요' : context.run ? '후속 지시를 입력하세요' : '작업을 입력하세요';
     return `
       <div class="composer-shell agentic-composer-panel" data-agentic-composer="true" ${context.hasWorkspace ? '' : 'hidden'}>
-        ${historyView.renderAgenticProjectHeader(context.hasWorkspace)}
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         ${renderAgenticUserInput(context.liveQuestion, context.run?.runId || context.run?.run_id, { esc, escAttr }, context.run?.userInputDraft)}
         ${renderFollowUpQueue(context)}
         <div class="composer-field">
-          <div class="agentic-composer-heading"><label class="composer-label" for="agenticTaskPrompt"><span>${promptLabel}</span><span data-agentic-composer-status role="status" aria-live="polite" title="${escAttr(activity)}" ${activity ? '' : 'hidden'}>${activity ? ` · ${esc(activity)}` : ''}</span></label></div>
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
-            <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="${promptLabel}" aria-description="슬래시로 명령과 스킬 열기" aria-expanded="false" placeholder="${placeholder}">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
+            <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="${promptLabel}" aria-description="${keyboardHelp}" title="${keyboardHelp}" aria-expanded="false" placeholder="${placeholder}">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.attachmentBusy || context.followUpPending || (context.inputBlocked && !context.canFollowUp))}
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" title="${approvalHint}">
               <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${approvalLabel}</span>
             </span>
             ${renderAgenticModelControl()}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
-            ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
+            ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput || !context.run ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
             ${renderAgenticRunAction(context)}
           </div>
         </div>
-        <div class="agentic-composer-hint"><span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>${context.canFollowUp ? (context.steeringBlocked ? 'Enter 대기열 추가' : 'Enter 대기열 추가 · Ctrl+Shift+Enter 스티어링') : context.userInput ? 'Enter 답변 보내기' : 'Enter 실행'} <span>·</span> Shift+Enter 줄바꿈</div>
+        <div class="agentic-composer-hint"><span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span></div>
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
       </div>
     `;
@@ -935,14 +926,6 @@ function createAgenticView(dependencies: any = {}) {
     const draftStatus = document.querySelector('#view-agentic [data-agentic-draft-storage]');
     const notice = composerState?.storageStatus?.() || '';
     if (draftStatus && draftStatus.textContent !== notice) draftStatus.textContent = notice;
-    const host = document.querySelector('#view-agentic [data-agentic-composer-status]');
-    if (!host) return;
-    const run = activeAgenticRun();
-    const activity = ['running', 'waiting_approval'].includes(run?.status) ? agenticCurrentActivity(run).activityLabel : '';
-    const text = activity ? ` · ${activity}` : '';
-    if (host.textContent !== text) host.textContent = text;
-    host.title = activity;
-    host.hidden = !activity;
   }
 
   function syncAgenticElapsedClock(run) {
@@ -1037,8 +1020,8 @@ function createAgenticView(dependencies: any = {}) {
       : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
     const historyDocked = agenticHistoryDocked();
-    const historyExpanded = historyDocked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen;
-    const inspectorExpanded = agenticReviewDocked() ? Boolean(run) && !state.agenticInspectorCollapsed : state.agenticWorkInspectorOpen;
+    const historyExpanded = hasWorkspace && (historyDocked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen);
+    const inspectorExpanded = Boolean(run) && (agenticReviewDocked() ? !state.agenticInspectorCollapsed : state.agenticWorkInspectorOpen);
     const mode = agenticLayoutMode();
     const showDiffDock = mode === 'ultrawide' && inspectorExpanded && Boolean(run);
     const pendingApprovals = agenticApprovalRowsForRun(activeRun, state.agenticApprovals).length;
@@ -1054,8 +1037,7 @@ function createAgenticView(dependencies: any = {}) {
         <div class="agentic-workbench-header">
           ${runWorkspaceView.renderAgenticRunHeader({
             run, runTitle: run ? agenticRunTitle(run) : '',
-            workspaceName: hasWorkspace ? historyView.workspaceIdentity().name : '', workspaceKind: state.agenticWorkspaceKind,
-            branch: state.agenticGitStatus?.branch || '', pendingApprovals: headerApprovals,
+            projectHeader: historyView.renderAgenticProjectHeader(hasWorkspace), pendingApprovals: headerApprovals,
             historyExpanded, inspectorExpanded
           })}
         </div>
@@ -1094,8 +1076,9 @@ function createAgenticView(dependencies: any = {}) {
     const retainedPrompt = promptNodes.get(draftKey);
     if (retainedPrompt && placeholderPrompt && retainedPrompt !== placeholderPrompt) {
       retainedPrompt.disabled = placeholderPrompt.disabled;
-      retainedPrompt.setAttribute('placeholder', placeholderPrompt.getAttribute('placeholder') || '');
-      retainedPrompt.setAttribute('aria-label', placeholderPrompt.getAttribute('aria-label') || '');
+      for (const name of ['placeholder', 'aria-label', 'aria-description', 'title']) {
+        retainedPrompt.setAttribute(name, placeholderPrompt.getAttribute(name) || '');
+      }
       if (retainedPrompt.value !== String(state.agenticTaskDraft || '')) retainedPrompt.value = String(state.agenticTaskDraft || '');
       if (retainedPrompt.isConnected && typeof placeholderPrompt.parentElement.moveBefore === 'function') {
         placeholderPrompt.parentElement.moveBefore(retainedPrompt, placeholderPrompt);
@@ -1164,7 +1147,8 @@ function createAgenticView(dependencies: any = {}) {
     renderOutcome: renderAgenticOutcome,
     renderTodoPanelMount: renderAgenticTodoPanelMount,
     renderHistoryListMount: renderAgenticHistoryListMount,
-    syncComposerStatus: syncAgenticComposerStatus
+    syncComposerStatus: syncAgenticComposerStatus,
+    syncRunActivity: syncAgenticCurrentActivity
   };
 }
 

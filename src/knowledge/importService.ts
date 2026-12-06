@@ -838,7 +838,7 @@ async function createImportService(root, config: any = {}, dependencies: any = {
     },
     get: (input) => publicSession(input.sessionId,true,input.progressOnly === true),
     list: (input:any={}) => (input.batchId
-      ? db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' AND json_extract(input_json,'$.importBatch.id')=? ORDER BY json_extract(input_json,'$.importBatch.index') LIMIT 200").all(boundedText(input.batchId,100,'batch_id'))
+      ? db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' AND json_extract(input_json,'$.importBatch.id')=? ORDER BY json_extract(input_json,'$.importBatch.index')").all(boundedText(input.batchId,100,'batch_id'))
       : db.prepare("SELECT id FROM wiki_import_sessions WHERE state!='discarded' ORDER BY updated_at DESC LIMIT 100").all()).map((value) => {
       const session = publicSession(value.id,false,true); delete session.draft; return session;
     }),

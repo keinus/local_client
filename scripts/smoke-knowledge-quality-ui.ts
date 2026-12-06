@@ -40,7 +40,7 @@ async function main() {
   const noFindings=renderQualityPanel({item:{...item,qualityReport:{version:4,complete:true,issues:[]}},quality:{version:4,status:'reviewed',statuses:{covered:1}}});
   assert(noFindings.includes('지적 없음 1') && !noFindings.includes('반영됨 1'),'absence of findings does not prove full preservation');
   const writing=renderWikiWorkspace({esc,busy:true,session:{...session,generationProgress:{stage:'writing',completedUnits:3,totalPlanned:7},completedCount:3}});
-  assert(writing.includes('작성 범위 3/7개 완료') && writing.includes('최종 Wiki 편수는 작성 후 결정'));
+  assert(writing.includes('작성 범위 3/7개 완료') && !writing.includes('완료한 초안 3개'),'writing progress reports source units, not saved pages');
   const packed=renderWikiWorkspace({esc,busy:true,session:{...session,generationProgress:{stage:'packed',completedUnits:7,totalPlanned:7,finalWikiCount:1},completedCount:1}});
   assert(packed.includes('완료한 초안 1개 보관') && !packed.includes('작성 범위 1/7'),'packed progress reports final pages rather than units');
   for (const [included,nextIncluded] of [[false,true],[true,false],[true,true]]) {
