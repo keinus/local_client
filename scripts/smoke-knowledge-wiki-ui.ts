@@ -573,7 +573,7 @@ async function main() {
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(!readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should not render a standalone management strip');
   assert(
-    readDetailBlock.includes('wiki-page-header-badges') && readDetailBlock.includes('${statusHtml}${favoriteActionHtml}${editActionHtml}${actionsHtml}'),
+    readDetailBlock.includes('wiki-page-header-badges">${favoriteActionHtml}${editActionHtml}${actionsHtml}</div>'),
     'wiki read detail should keep Favorite and Edit in the right header group'
   );
   assert(/#view-knowledge \.wiki-reader-content[^}]*\{[^}]*width:\s*auto;/.test(knowledgeStylesText), 'wiki reader should use the full reference reading surface');
