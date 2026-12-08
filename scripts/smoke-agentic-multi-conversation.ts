@@ -68,7 +68,8 @@ async function loadRenderer(page: Page, electronMock, baseUrl) {
 
 async function main() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentic-multi-conversation-'));
-  const upstream = await startCodexResponseServer(() => {}, [{ id: modelA }, { id: modelB }]);
+  const models = [{ id: modelA }, { id: modelB }];
+  const upstream = await startCodexResponseServer(() => {}, models);
   const electronMock = installElectronMock();
   let browser, lifecycle;
   try {
@@ -133,6 +134,16 @@ async function main() {
     const requestA = await waitForRequest(firstPrompt);
     assert.equal(requestA.body.model, modelA);
     await typeDraft(draftA);
+
+    const addedModel = 'gpt-4.1';
+    models.splice(0, 1, { id: addedModel });
+    await page.locator('[data-view="workspace"]').click();
+    await page.locator('[data-view="agentic"]').click();
+    await model.locator(`option[value="${addedModel}"]`).waitFor({ state: 'attached', timeout: 5000 });
+    assert.equal(await model.inputValue(), modelA, 'refresh must keep the model locked to the running conversation');
+    assert(await model.isDisabled());
+    assert.equal(await readDraft(), draftA);
+
     await openHistory();
     const runA = await rowFor(firstPrompt).getAttribute('data-agentic-run-id');
     await waitForStatus(runA, 'running');
@@ -145,6 +156,9 @@ async function main() {
     assert.equal(await readDraft(), '');
     assert.equal(await action.getAttribute('data-agentic-run-action'), 'start');
     assert(await model.isEnabled(), 'the new conversation needs its own editable model');
+    assert.equal(await model.locator(`option[value="${modelA}"]`).count(), 0, 'new conversations must exclude models removed from the server');
+    await model.selectOption(addedModel);
+    assert.equal(await model.inputValue(), addedModel);
     assert.equal(await page.locator('[data-agentic-review-summary]').count(), 0);
     await openHistory();
     await newChat.click();

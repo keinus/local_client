@@ -146,7 +146,7 @@ async function checkModels() {
   state.modelOptions = [{ id: 'blocked', recommendedForAgentic: false }];
   assert(service.defaultAgenticModelId() === '', 'default Agentic model must be empty without a capable model');
   state.modelOptions = [];
-  state.configSnapshot = null;
+  state.configSnapshot = { applied: { upstream: { baseUrl: 'http://models' } } };
   await service.refreshRuntimeModels();
   assert(JSON.stringify(calls) === JSON.stringify([
     ['runtime', true, 0],
@@ -163,9 +163,12 @@ async function checkModels() {
 
   calls.length = 0;
   state.modelOptions = [{ id: 'prior' }];
-  response = { models: [], sourceUrl: 'http://models', error: 'offline' };
+  const unavailableCatalog = {
+    models: [{ id: 'saved-model' }], sourceUrl: '', fallbackReason: 'model_catalog_fetch_failed', error: 'offline'
+  };
+  response = unavailableCatalog;
   await service.refreshRuntimeModels();
-  assert(state.modelOptions[0].id === 'prior', 'runtime error response no longer preserves prior models');
+  assert(state.modelOptions[0].id === 'prior', 'a failed refresh must preserve the applied server catalog even when IPC returns a fallback');
   assert(state.modelOptionsError === 'offline', 'runtime error response text changed');
 
   calls.length = 0;
@@ -173,6 +176,11 @@ async function checkModels() {
   await service.refreshRuntimeModels();
   assert(state.modelOptions[0].id === 'prior', 'thrown runtime request no longer preserves prior models');
   assert(state.modelOptionsError === 'runtime failed', 'thrown runtime request error changed');
+
+  state.configSnapshot = { applied: { upstream: { baseUrl: 'http://new-server' } } };
+  response = unavailableCatalog;
+  await service.refreshRuntimeModels();
+  assert(state.modelOptions[0].id === 'saved-model', 'a failed refresh for a new connection must clear the previous server catalog');
 
   calls.length = 0;
   await service.refreshAdminModelCatalog({ strict: true, baseUrl: '' });

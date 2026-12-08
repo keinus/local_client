@@ -304,6 +304,10 @@ shellFeature = createShellFeature({
   showChatNotice: (...args) => chatFeature.showNotice(...args),
   mountChat: (...args) => chatFeature.mount(...args),
   mountAgentic: (...args) => agenticFeature.mount(...args),
+  onAgenticOpen() {
+    if (state.modelOptionsLoading || typeof getAppApi()?.listProviderModels !== 'function') return;
+    void refreshRuntimeModels().catch((err) => console.warn('[PrivateArchive renderer] 모델 목록 갱신 실패', err));
+  },
   mountKnowledge: (...args) => knowledgeFeature.mount(...args),
   mountAdmin: (...args) => adminFeature.mount(...args),
   renderChatSidebar: (...args) => chatFeature.renderSidebar(...args),

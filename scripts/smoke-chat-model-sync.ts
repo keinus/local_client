@@ -40,6 +40,10 @@ async function main() {
       adminAgenticMcpJsonDraft: ''
     },
     getAppApi: () => appApi,
+    configForm: {
+      adminConnectionSaveError: () => '',
+      getDraftConnectionRequest: () => null
+    },
     readConfigForm: () => ({
       upstream: { model: 'new-default-model' },
       wiki: {}

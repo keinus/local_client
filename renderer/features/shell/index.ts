@@ -29,6 +29,7 @@ function createShellFeature(dependencies: any = {}) {
     showChatNotice: dependencies.showChatNotice,
     mountChat: dependencies.mountChat,
     mountAgentic: dependencies.mountAgentic,
+    onAgenticOpen: dependencies.onAgenticOpen,
     mountKnowledge: dependencies.mountKnowledge,
     mountAdmin: dependencies.mountAdmin,
     renderChatSidebar: dependencies.renderChatSidebar,

@@ -7,6 +7,7 @@ function createModelService({
 }) {
   let runtimeModelRequest = 0;
   let adminModelRequest = 0;
+  let runtimeCatalogConnection = '';
 
   function fallbackModelId() {
     return String(state.model || state.configSnapshot?.saved?.upstream?.model || 'local-mvp-model').trim() || 'local-mvp-model';
@@ -139,7 +140,10 @@ function createModelService({
 
   async function refreshRuntimeModels() {
     const request = ++runtimeModelRequest;
-    const previousModelOptions = Array.isArray(state.modelOptions) ? state.modelOptions : [];
+    const applied = state.configSnapshot?.applied;
+    const connection = JSON.stringify([applied?.upstream?.baseUrl, applied?.upstream?.profileId, applied?.apiPaths]);
+    const sameConnection = !runtimeCatalogConnection || runtimeCatalogConnection === connection;
+    const previousModelOptions = sameConnection && Array.isArray(state.modelOptions) ? state.modelOptions : [];
     state.modelOptionsLoading = true;
     state.modelOptionsError = '';
     state.modelOptionsSourceUrl = '';
@@ -150,11 +154,8 @@ function createModelService({
       const nextModelOptions = Array.isArray(result?.models) ? result.models : [];
       state.modelOptionsSourceUrl = String(result?.sourceUrl || '').trim();
       state.modelOptionsError = String(result?.error || '').trim();
-      state.modelOptions = nextModelOptions.length
-        ? nextModelOptions
-        : state.modelOptionsError && previousModelOptions.length
-          ? previousModelOptions
-          : [fallbackModelRecord()];
+      if (state.modelOptionsError && previousModelOptions.length) state.modelOptions = previousModelOptions;
+      else state.modelOptions = nextModelOptions.length ? nextModelOptions : [fallbackModelRecord()];
     } catch (err) {
       if (request !== runtimeModelRequest) return;
       if (previousModelOptions.length) state.modelOptions = previousModelOptions;
@@ -162,6 +163,7 @@ function createModelService({
       state.modelOptionsError = err.message;
     } finally {
       if (request === runtimeModelRequest) {
+        runtimeCatalogConnection = connection;
         state.modelOptionsLoading = false;
         onRuntimeModelsChanged();
       }

@@ -26,6 +26,7 @@ function createShellNavigation({
   showChatNotice,
   mountChat,
   mountAgentic,
+  onAgenticOpen,
   mountKnowledge,
   mountAdmin,
   renderChatSidebar,
@@ -144,6 +145,7 @@ function createShellNavigation({
     state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
     setPrimaryNavigationOpen(false);
     render();
+    if (state.view === 'agentic') onAgenticOpen?.();
   }
 
   function renderSidebarSummary() {
