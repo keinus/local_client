@@ -1022,14 +1022,14 @@ function createAgenticTranscript(dependencies: any = {}) {
         if (text || expired) {
           reasoningIsLast = false;
           segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_answers', event.output.requestId),
-            kind: 'user_answers', step, text: text || '답변 요청이 종료되었습니다.', expired });
+            kind: 'user_answers', step, text: text || '답변 요청이 종료되었습니다.', expired, at: event.at });
         }
         continue;
       }
       if (type === 'user_steer') {
         reasoningIsLast = false;
         segments.push({ id: agenticTranscriptSegmentId(runId, step, 'user_steer', event.ipcSequence || index),
-          kind: 'user_steer', step, text: event.text, output: event.output });
+          kind: 'user_steer', step, text: event.text, output: event.output, at: event.at });
         continue;
       }
       if (type === 'workspace_memory') {

@@ -39,7 +39,6 @@ function createAgenticView(dependencies: any = {}) {
     agenticRunTimeLabel,
     agenticRunIdValue,
     agenticRunEventList,
-    agenticConversationRuns,
     agenticThreadUserInput,
     agenticEventRequiresApproval,
     agenticSegmentDataText,
@@ -934,7 +933,6 @@ function createAgenticView(dependencies: any = {}) {
         </div>
         <div class="agentic-composer-hint">
           <span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>
-          ${runWorkspaceView.renderAgenticRunTiming(selectedAgenticRun(), agenticConversationRuns())}
           <span data-agentic-context-window${contextWindow ? ` title="${escAttr(contextWindow.title)}"` : ' hidden'}>${esc(contextWindow?.label || '')}</span>
         </div>
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
@@ -946,8 +944,6 @@ function createAgenticView(dependencies: any = {}) {
     const draftStatus = document.querySelector('#view-agentic [data-agentic-draft-storage]');
     const notice = composerState?.storageStatus?.() || '';
     if (draftStatus && draftStatus.textContent !== notice) draftStatus.textContent = notice;
-    const timing = document.querySelector('#view-agentic [data-agentic-run-timing]');
-    if (timing) syncPanelMarkup(timing, runWorkspaceView.renderAgenticRunTiming(selectedAgenticRun(), agenticConversationRuns()));
     const contextStatus = document.querySelector<HTMLElement>('#view-agentic [data-agentic-context-window]');
     if (!contextStatus) return;
     const contextWindow = agenticContextWindowStatus(activeAgenticRun());

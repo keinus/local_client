@@ -368,7 +368,19 @@
   .agentic-composer-panel #startAgenticRunBtn:is(:disabled, [aria-disabled='true']) { opacity: 1; color: var(--v3-text-soft); border: 1px solid var(--v3-line); background: var(--v3-surface-soft); }
   .agentic-composer-hint { min-height: 0; text-align: end; }
   .agentic-composer-hint:not(:has(> span:not(:empty))) { display: none; }
-  [data-agentic-run-timing] > span { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .message-footer:has(.agentic-response-timing) { align-items: center; gap: 10px; }
+  .agentic-response-timing {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px 10px;
+    color: var(--v3-text-soft);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .agentic-response-timing > span,
+  .agentic-response-timing + .message-copy-footer { white-space: nowrap; flex-shrink: 0; }
   .agentic-composer-panel .composer-input-shell:has(.agentic-follow-up-actions) { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
   .agentic-follow-up-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; }
   .agentic-follow-up-actions button { min-height: 34px; padding-inline: 7px; font-size: 13px; white-space: nowrap; }

@@ -111,9 +111,9 @@ async function main() {
     const action = page.locator('#startAgenticRunBtn');
     const transcript = page.locator('#agenticMessages');
     const contextStatus = page.locator('[data-agentic-context-window]');
-    const timing = page.locator('[data-agentic-run-timing]');
-    const elapsed = timing.locator('[data-agentic-elapsed]');
-    const lastAnswer = timing.locator('[data-agentic-last-answer] time');
+    const inputTime = transcript.locator('.message.user .message-meta [data-agentic-input-time]');
+    const lastAnswer = transcript.locator('.message-footer [data-agentic-response-time]');
+    const elapsed = transcript.locator('.message-footer [data-agentic-response-elapsed]');
     const reviewStatus = page.locator('[data-agentic-review-status]');
     const newChat = page.locator('#newAgenticConversationBtn');
     const history = page.locator('#agenticTaskInbox');
@@ -200,13 +200,10 @@ async function main() {
     const requestB = await waitFor(() => upstream.requests.find(row => row.body.input.some(item =>
       item.type === 'function_call_output' && item.call_id === planCallId)), 20000);
     await contextStatus.filter({ hasText: '컨텍스트 25/243.2k' }).waitFor({ timeout: 5000 });
-    await elapsed.waitFor({ timeout: 5000 });
-    const startedAtB = await timing.locator('[data-agentic-run-start] time').getAttribute('datetime');
+    await inputTime.waitFor({ timeout: 5000 });
+    const startedAtB = await inputTime.getAttribute('datetime');
     assert(Number.isFinite(Date.parse(startedAtB)));
-    await page.waitForFunction(previous => {
-      const current = document.querySelector('[data-agentic-run-timing] [data-agentic-elapsed]')?.textContent;
-      return current && current !== previous;
-    }, await elapsed.innerText(), { timeout: 4000 });
+    assert.equal(await lastAnswer.count(), 0, 'a running task must not have a completion time');
     streamPartialAnswer(requestA, partial);
     await waitFor(() => electronMock.sentRunEvents.some(({ payload }) =>
       payload.runId === runA && (payload.event?.text || payload.event?.delta || '').includes(partial)), 15000);
@@ -263,11 +260,20 @@ async function main() {
     assert(await model.isDisabled());
     assert.equal(await reviewStatus.innerText(), '완료');
     await contextStatus.filter({ hasText: '컨텍스트 12k/243.2k' }).waitFor({ timeout: 5000 });
+    await lastAnswer.waitFor({ timeout: 5000 });
     const runEventsB = electronMock.sentRunEvents.filter(({ payload }) => payload.runId === runB).map(({ payload }) => payload.event);
     assert.equal(await lastAnswer.getAttribute('datetime'), runEventsB.find(event => event.type === 'final_text').at);
     const completedAtB = runEventsB.find(event => event.type === 'run_terminal').output.completedAt;
     const elapsedSeconds = (await elapsed.innerText()).split(':').reduce((total, value) => total * 60 + Number(value), 0);
     assert.equal(elapsedSeconds, Math.floor((Date.parse(completedAtB) - Date.parse(startedAtB)) / 1000));
+    assert(await lastAnswer.evaluate(time => {
+      const footer = time.closest('.message-footer');
+      const copy = footer?.querySelector('.message-copy-footer');
+      const duration = footer?.querySelector('[data-agentic-response-elapsed]');
+      return copy && duration && time.getBoundingClientRect().right <= copy.getBoundingClientRect().left
+        && duration.getBoundingClientRect().right <= copy.getBoundingClientRect().left;
+    }), 'response completion time and duration must be to the left of its copy button');
+    assert.equal(await page.locator('[data-agentic-composer] [data-agentic-run-timing]').count(), 0);
     await page.screenshot({ path: path.join(outputDir, 'completed-chrome.png') });
 
     await newChat.click();

@@ -1,6 +1,7 @@
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 const { codexCommandResults } = require('../../../src/agentic/codexCommandResults');
 const { pendingAgenticUserInput } = require('./user-input');
+const { runElapsedLabel } = require('./run-timing');
 
 function createAgenticRunWorkspaceView(dependencies: any = {}) {
   const { state, transcript, esc, escAttr, formatNumber, executionLogView } = dependencies;
@@ -44,27 +45,13 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return characters.length > limit ? `${characters.slice(0, limit - 3).join('').trimEnd()}...` : summary;
   }
 
-  function runStartedAt(run) {
-    return run?.startedAt || run?.started_at || run?.createdAt || run?.created_at || undefined;
-  }
-
   function runLastUpdatedAt(run) {
     return run?.completedAt || run?.completed_at || run?.updatedAt || run?.updated_at || undefined;
   }
 
-  function elapsedLabel(milliseconds) {
-    const seconds = Math.max(0, Math.floor(Number(milliseconds || 0) / 1000));
-    const hours = String(Math.floor(seconds / 3600)).padStart(2, '0');
-    const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
-    const remaining = String(seconds % 60).padStart(2, '0');
-    return `${hours}:${minutes}:${remaining}`;
-  }
-
   function agenticRunPresentation(run, nowMs = Date.now(), relatedRuns = undefined) {
     const activity = agenticCurrentActivity(run, relatedRuns);
-    const startedMs = new Date(runStartedAt(run)).getTime();
     const active = ['running', 'waiting_approval'].includes(String(activity.status || ''));
-    const endMs = active ? Number(nowMs) : new Date(runLastUpdatedAt(run)).getTime();
     const events = agenticRunEventList(run);
     const failedCommands = events.length ? runCommands(run, events).filter(row => row.status === 'failed').length : run?.failedCommandCount;
     const status = String(activity.status || 'idle');
@@ -78,42 +65,9 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       failedCommandLabel: failedCommands > 0 ? `명령 실패 ${formatNumber(failedCommands)}건` : '',
       tone: String(activity.tone || 'subtle'),
       activityLabel: String(activity.activityLabel || '대기 중'),
-      elapsedLabel: endMs >= startedMs ? elapsedLabel(endMs - startedMs) : '—',
+      elapsedLabel: runElapsedLabel(run, active ? Number(nowMs) : runLastUpdatedAt(run)),
       live: active
     };
-  }
-
-  function runAnswerTime(run) {
-    const answer = agenticRunEventList(run).findLast(event =>
-      (event?.type || event?.event) === 'final_text' &&
-      (!event.output?.phase || event.output.phase === 'final_answer') &&
-      String(event.text ?? event.finalText ?? event.final_text ?? event.output?.text ?? event.output?.message ?? '').trim() &&
-      event.at != null && Number.isFinite(new Date(event.at).getTime()));
-    if (answer) return new Date(answer.at).getTime();
-    const savedAnswer = String(run?.finalText || run?.final_text || run?.answer || run?.result || '').trim();
-    if (savedAnswer && ['completed', 'succeeded', 'success'].includes(run?.status)) {
-      return new Date(run.completedAt || run.completed_at).getTime();
-    }
-    return NaN;
-  }
-
-  function renderRunClock(label, value, attribute) {
-    const date = new Date(value);
-    const time = Number.isFinite(date.getTime())
-      ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(date.toLocaleTimeString('ko-KR', { hour12: false }))}</time>`
-      : '—';
-    return `<span ${attribute}>${label} ${time}</span>`;
-  }
-
-  function renderAgenticRunTiming(run, conversationRuns = []) {
-    if (!run) return '<span data-agentic-run-timing></span>';
-    const lastAnswer = Math.max(...[run, ...conversationRuns].map(runAnswerTime).filter(Number.isFinite));
-    const { elapsedLabel: elapsed } = agenticRunPresentation(run);
-    return `<span data-agentic-run-timing>
-      ${renderRunClock('실행 시작', runStartedAt(run), 'data-agentic-run-start')}
-      ${renderRunClock('마지막 답변', lastAnswer, 'data-agentic-last-answer')}
-      <span>작업 경과 <span data-agentic-elapsed>${esc(elapsed)}</span></span>
-    </span>`;
   }
 
   function renderAgenticReviewSummary(run, approvals = [], presentation = agenticRunPresentation(run)) {
@@ -502,7 +456,6 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   return {
     agenticTodoProgress,
     agenticRunPresentation,
-    renderAgenticRunTiming,
     renderAgenticReviewSummary,
     agenticApprovalPresentation,
     renderAgenticRunHeader,

@@ -1,3 +1,5 @@
+const { runStartedAt, runAnswerTiming, runClockLabel } = require('./run-timing');
+
 function createAgenticTranscriptView(dependencies: any = {}) {
   const {
     state,
@@ -31,6 +33,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     agenticInlineSummary,
     agenticLatestReasoningSegment,
     agenticRunIdValue,
+    agenticRunEventList,
     agenticRunMessages,
     agenticRunThinkingText,
     agenticRunTranscriptSegments,
@@ -474,13 +477,13 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (kind === 'user_answers') {
       if (segment.expired) return `<p class="agentic-transcript-segment empty-note" ${attrs}>${textHtml}</p>`;
       return `<article class="agentic-transcript-segment agentic-steered-message" ${attrs}>
-        <div class="message-meta"><span class="message-role">사용자 · 질문 답변</span></div><div class="message-body">${textHtml}</div>
+        <div class="message-meta"><span class="message-role">사용자 · 질문 답변</span>${renderAgenticInputTime(segment.at)}</div><div class="message-body">${textHtml}</div>
       </article>`;
     }
     if (kind === 'user_steer') {
       const attachments = Number(segment.output?.attachmentCount) || 0;
       return `<article class="agentic-transcript-segment agentic-steered-message" ${attrs}>
-        <div class="message-meta"><span class="message-role">사용자 · 스티어링</span>${attachments ? `<span>첨부 ${attachments}개</span>` : ''}</div>
+        <div class="message-meta"><span class="message-role">사용자 · 스티어링</span>${renderAgenticInputTime(segment.at)}${attachments ? `<span>첨부 ${attachments}개</span>` : ''}</div>
         <div class="message-body">${textHtml}</div>
       </article>`;
     }
@@ -525,7 +528,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         </article>
       `;
     }
-    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${textHtml}</div></article>`;
+    const responseTiming = options.responseTiming;
+    const timingAttrs = responseTiming
+      ? ` data-agentic-answer-at="${escAttr(responseTiming.at)}" data-agentic-answer-elapsed="${escAttr(responseTiming.elapsed)}"` : '';
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-message-key="${escAttr(segment.streamKey || '')}"${timingAttrs} ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${textHtml}</div></article>`;
   }
 
   function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
@@ -537,6 +543,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     const contextRecoveryRowsByStep = new Map();
     const activityGroups = agenticActivityGroups(segments);
     const runLive = isAgenticRunLive(run);
+    const responseTiming = runLive ? null : runAnswerTiming(run, agenticRunEventList(run));
+    const answerKey = responseTiming?.event ? agenticAssistantMessageKey(responseTiming.event) : '';
+    const answerRows = responseTiming ? segments.filter(segment => segment.kind === 'assistant_text' && segment.text?.trim()) : [];
+    const answerSegment = (answerKey && answerRows.findLast(segment => segment.streamKey === answerKey)) || answerRows.at(-1);
     segments.forEach((segment) => {
       if (agenticSegmentKind(segment) === 'context_compression') {
         const step = Number(segment?.step || 0) || 0;
@@ -596,7 +606,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         segments: [segment],
         render: () => renderAgenticTranscriptSegment(segment, run, isActive, {
           liveOutput: isActive && liveOutput?.id === segment.id,
-          liveThinking: isActive && liveReasoning?.id === segment.id
+          liveThinking: isActive && liveReasoning?.id === segment.id,
+          responseTiming: segment === answerSegment ? responseTiming : null
         })
       });
     }
@@ -618,14 +629,16 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const liveId = isActive ? [liveOutput?.id, liveReasoning?.id]
         .find((id) => id && segments.some((segment) => segment.id === id)) || '' : '';
       const previous = previousGroups[index];
-      const unchanged = previous && previous.step === group.step && previous.active === isActive && previous.liveId === liveId &&
+      const timingKey = answerSegment && segments.includes(answerSegment)
+        ? `${answerSegment.id}:${responseTiming.at}:${responseTiming.elapsed}` : '';
+      const unchanged = previous && previous.step === group.step && previous.active === isActive && previous.liveId === liveId && previous.timingKey === timingKey &&
         previous.key === key && previous.status === status &&
         previous.segments.length === segments.length && segments.every((segment, i) => sameSegment(segment, previous.segments[i]));
       if (unchanged) return previous;
       const card = group.activityId ? agenticActivityCard(group.rows[0].activityGroup, run, status,
         previous?.key === key ? previous.card : null) : null;
       const content = card ? '' : group.rows.map((row) => row.render()).join('');
-      return { step: group.step, segments, active: isActive, liveId, key, status, card, content };
+      return { step: group.step, segments, active: isActive, liveId, key, status, timingKey, card, content };
     });
     stepRenderCache.set(runId, nextGroups);
     return nextGroups;
@@ -671,9 +684,12 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     if (markdownViewer()?.renderMarkdown) {
       const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
       const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+      const answerAt = host.dataset.agenticAnswerAt;
       markdownViewer().renderMarkdown(host, {
         content,
         showCopyButton: segmentKind === 'assistant',
+        responseTiming: answerAt ? { at: answerAt, label: runClockLabel(answerAt),
+          title: formatTime(answerAt), elapsed: host.dataset.agenticAnswerElapsed } : undefined,
         preserveScroll: false,
         emptyText: '',
         messageKey: `agentic-${segmentKind}-${runId}${segmentId ? `-${segmentId}` : ''}`
@@ -757,11 +773,18 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         host.dataset.agenticReasoningKey === latest.streamKey && host.dataset.agenticLiveThinking === 'true') || null;
   }
 
+  function renderAgenticInputTime(timestamp) {
+    if (timestamp == null) return '';
+    const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime())) return '';
+    return `<time data-agentic-input-time datetime="${date.toISOString()}" title="${escAttr(formatTime(timestamp))}">${esc(runClockLabel(timestamp))}</time>`;
+  }
+
   function renderAgenticConversationRun(run, activeRunId, includeSteps = true) {
     const runId = agenticRunIdValue(run, 'pending');
     const prompt = String(run?.prompt || run?.task || '').trim();
     const status = String(run?.status || '').trim().toLowerCase();
-    const time = run?.startedAt || run?.createdAt;
+    const time = runStartedAt(run);
     const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
     const segments = agenticRunTranscriptSegments(run, { active: isActive });
     const steps = renderAgenticTranscriptSegmentsFromRows(segments, run, isActive);
@@ -773,7 +796,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     return `
       ${prompt ? `
         <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
-          <span class="message-meta"><span class="message-role" title="${escAttr(formatTime(time))}">사용자</span></span>
+          <span class="message-meta"><span class="message-role">사용자</span>${renderAgenticInputTime(time)}</span>
           <div class="message-body">${esc(prompt)}</div>
         </article>
       ` : ''}
@@ -849,6 +872,8 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const nextContent = String(nextHost.textContent || '');
       if (currentHost.dataset.agenticLivePlain !== 'true') {
         if (nextHost.dataset.agenticLiveThinking === 'true' || nextHost.dataset.agenticLiveOutput === 'true' ||
+          currentHost.dataset.agenticAnswerAt !== nextHost.dataset.agenticAnswerAt ||
+          currentHost.dataset.agenticAnswerElapsed !== nextHost.dataset.agenticAnswerElapsed ||
           renderedMarkdownContent.get(currentHost) !== nextContent) return;
         currentSegment.dataset.agenticPreservedRender = 'true';
         nextSegment.replaceWith(currentSegment);

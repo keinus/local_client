@@ -862,6 +862,12 @@ function renderMarkdownElement(payload, layoutTier) {
     />
     {payload.showCopyButton && String(payload.content || '').trim() ? (
       <div className="message-footer">
+        {payload.responseTiming ? (
+          <span className="agentic-response-timing">
+            <span>응답 완료 <time data-agentic-response-time dateTime={payload.responseTiming.at} title={payload.responseTiming.title}>{payload.responseTiming.label}</time></span>
+            <span>작업 경과 <span data-agentic-response-elapsed>{payload.responseTiming.elapsed}</span></span>
+          </span>
+        ) : null}
         <CopyButton text={payload.content} label="본문 복사" className="message-action message-copy-footer" />
       </div>
     ) : null}
@@ -960,7 +966,8 @@ function renderMarkdown(container, payload = {}) {
     citations: payload.citations,
     messageKey: payload.messageKey,
     assetOwner: payload.assetOwner,
-    showCopyButton: payload.showCopyButton === true
+    showCopyButton: payload.showCopyButton === true,
+    responseTiming: payload.responseTiming
   };
   applyResponsiveLayout(container);
   viewer.render({ preserveScroll: payload.preserveScroll !== false });

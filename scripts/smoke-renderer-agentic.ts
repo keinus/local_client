@@ -96,7 +96,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'restoreAgenticWorkspaceSelection'
   ],
   runWorkspaceView: [
-    'agenticTodoProgress', 'agenticRunPresentation', 'renderAgenticRunTiming', 'renderAgenticReviewSummary',
+    'agenticTodoProgress', 'agenticRunPresentation', 'renderAgenticReviewSummary',
     'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
@@ -611,17 +611,18 @@ function assertRunWorkspaceViewBehavior(factory) {
   assert.equal(presentation.activityLabel, '문서 분류 중');
   assert.equal(api.agenticTodoProgress(run).label, '1/3 완료');
   assert.equal(presentation.elapsedLabel, '00:03:18');
-  const priorReply = { status: 'completed', finalText: '준비를 마쳤습니다.', completedAt: '2026-08-08T00:02:30.000Z', events: [
+  const { runAnswerTiming } = loadRendererModule(repoRoot, 'renderer/features/agentic/run-timing.ts');
+  const priorReply = { status: 'completed', finalText: '준비를 마쳤습니다.',
+    startedAt: '2026-08-08T00:01:03.000Z', completedAt: '2026-08-08T00:02:30.000Z', events: [
     { type: 'final_text', at: '2026-08-08T00:02:15.000Z', text: '준비를 마쳤습니다.', output: { phase: 'final_answer' } },
     { type: 'final_text', at: '2026-08-08T00:02:20.000Z', text: '진행 상황', output: { phase: 'commentary' } }
   ] };
-  const stoppedRun = { status: 'cancelled', startedAt: '2026-08-08T00:05:00.000Z', completedAt: '2026-08-08T00:06:27.000Z' };
-  const timing = api.renderAgenticRunTiming(stoppedRun, [priorReply, stoppedRun]);
-  assert(timing.includes('datetime="2026-08-08T00:05:00.000Z"'));
-  assert(timing.includes('datetime="2026-08-08T00:02:15.000Z"'), 'the latest actual answer must survive a cancelled follow-up');
-  assert.match(timing, /data-agentic-elapsed>00:01:27</, 'elapsed time must cover the selected task from start to stop');
-  assert(api.renderAgenticRunTiming({ ...priorReply, events: [] }).includes('datetime="2026-08-08T00:02:30.000Z"'),
+  const timing = runAnswerTiming(priorReply, priorReply.events);
+  assert.equal(timing.at, '2026-08-08T00:02:15.000Z', 'commentary must not replace the answer completion time');
+  assert.equal(timing.elapsed, '00:01:27', 'elapsed time must cover the task from start to stop');
+  assert.equal(runAnswerTiming(priorReply, []).at, '2026-08-08T00:02:30.000Z',
     'older completed runs with a saved answer can use their completion time');
+  assert.equal(runAnswerTiming({ ...priorReply, status: 'cancelled' }, []), null);
   const longInstruction = '스텝 액티비티 상태 표시를 간결하게 정리해 주세요.\n' + '원래 지시문과 실행 기록은 그대로 보존해야 합니다. '.repeat(30);
   const compactRun = { ...run, todoOutput: { todos: [
     { status: 'in_progress', content: longInstruction },
