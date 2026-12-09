@@ -757,6 +757,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     const supersededAttemptIds = new Set<string>();
     const supersededTextSteps = new Set<number>();
     const approvalDecisions = new Map<string, 'running' | 'declined'>();
+    const legacyDynamicStarts = new Map<string, TranscriptEvent>();
     for (const raw of agenticRunEventList(run)) {
       const event = raw && typeof raw === 'object' ? raw : {};
       const type = String(event.type || event.event || '').trim();
@@ -764,7 +765,18 @@ function createAgenticTranscript(dependencies: any = {}) {
       const step = Number(event.step || 0) || 0;
       const callId = String(event.callId || event.call_id || '').trim();
       const tool = String(event.tool || '').trim();
-      events.push({ event, index: events.length, type, attemptId, step, callId, tool });
+      const row: TranscriptEvent = { event, index: events.length, type, attemptId, step, callId, tool };
+      events.push(row);
+
+      if (tool === 'dynamicToolCall') {
+        const item = type === 'tool_start' ? event.input : event.output;
+        if (item?.type === tool && typeof item.tool === 'string') row.tool = item.tool.trim() || tool;
+        if (type === 'tool_start' && callId && row.tool === tool) legacyDynamicStarts.set(callId, row);
+      }
+      if (type === 'tool_result' && event.output?.type === 'dynamicToolCall' && row.tool && row.tool !== 'dynamicToolCall') {
+        const start = legacyDynamicStarts.get(callId);
+        if (start) start.tool = row.tool;
+      }
 
       if (type === 'model_attempt_superseded' && attemptId) supersededAttemptIds.add(attemptId);
       if (step > 0 && (type === 'recovery' || type === 'recovery_limit')) {

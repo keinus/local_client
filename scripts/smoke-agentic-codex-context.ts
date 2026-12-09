@@ -77,10 +77,16 @@ async function main() {
   });
   try {
     const first = await execute('auto', 'Keep the task context for a follow-up.');
+    const usageIndex = first.events.findIndex(row => row.type === 'context_window');
+    assert(usageIndex >= 0 && usageIndex < first.events.findIndex(row => row.type === 'model_usage'),
+      'context usage must be emitted during the turn');
+    assert.deepEqual(first.events[usageIndex].output, { usedTokens: 110005, contextWindowTokens: 124518 });
     const followup = await execute('auto', 'Continue with the next part.');
     assert.equal(followup.codexThreadId, first.codexThreadId);
     assert.deepEqual(requests, ['turn', 'compact', 'turn']);
     assert(followup.events.some(row => row.type === 'context_compression' && row.output.phase === 'completed'));
+    assert.deepEqual(followup.events.filter(row => row.type === 'context_window').at(-1)?.output,
+      { usedTokens: 25, contextWindowTokens: 124518 }, 'context display must follow the latest usage after compaction');
     requests.length = 0;
     regular = 0;
     mode = 'retry';

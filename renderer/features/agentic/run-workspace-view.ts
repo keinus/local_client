@@ -83,6 +83,39 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     };
   }
 
+  function runAnswerTime(run) {
+    const answer = agenticRunEventList(run).findLast(event =>
+      (event?.type || event?.event) === 'final_text' &&
+      (!event.output?.phase || event.output.phase === 'final_answer') &&
+      String(event.text ?? event.finalText ?? event.final_text ?? event.output?.text ?? event.output?.message ?? '').trim() &&
+      event.at != null && Number.isFinite(new Date(event.at).getTime()));
+    if (answer) return new Date(answer.at).getTime();
+    const savedAnswer = String(run?.finalText || run?.final_text || run?.answer || run?.result || '').trim();
+    if (savedAnswer && ['completed', 'succeeded', 'success'].includes(run?.status)) {
+      return new Date(run.completedAt || run.completed_at).getTime();
+    }
+    return NaN;
+  }
+
+  function renderRunClock(label, value, attribute) {
+    const date = new Date(value);
+    const time = Number.isFinite(date.getTime())
+      ? `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString('ko-KR'))}">${esc(date.toLocaleTimeString('ko-KR', { hour12: false }))}</time>`
+      : '—';
+    return `<span ${attribute}>${label} ${time}</span>`;
+  }
+
+  function renderAgenticRunTiming(run, conversationRuns = []) {
+    if (!run) return '<span data-agentic-run-timing></span>';
+    const lastAnswer = Math.max(...[run, ...conversationRuns].map(runAnswerTime).filter(Number.isFinite));
+    const { elapsedLabel: elapsed } = agenticRunPresentation(run);
+    return `<span data-agentic-run-timing>
+      ${renderRunClock('실행 시작', runStartedAt(run), 'data-agentic-run-start')}
+      ${renderRunClock('마지막 답변', lastAnswer, 'data-agentic-last-answer')}
+      <span>작업 경과 <span data-agentic-elapsed>${esc(elapsed)}</span></span>
+    </span>`;
+  }
+
   function renderAgenticReviewSummary(run, approvals = [], presentation = agenticRunPresentation(run)) {
     if (!run) return '';
     const { conversationStatus: status, conversationLabel: label } = presentation;
@@ -469,6 +502,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   return {
     agenticTodoProgress,
     agenticRunPresentation,
+    renderAgenticRunTiming,
     renderAgenticReviewSummary,
     agenticApprovalPresentation,
     renderAgenticRunHeader,

@@ -96,7 +96,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'restoreAgenticWorkspaceSelection'
   ],
   runWorkspaceView: [
-    'agenticTodoProgress', 'agenticRunPresentation', 'renderAgenticReviewSummary',
+    'agenticTodoProgress', 'agenticRunPresentation', 'renderAgenticRunTiming', 'renderAgenticReviewSummary',
     'agenticApprovalPresentation', 'renderAgenticRunHeader',
     'renderAgenticCenterTabs', 'renderAgenticActivityView',
     'renderAgenticWorkDocument', 'renderAgenticVerificationView',
@@ -572,8 +572,8 @@ function assertRunWorkspaceViewBehavior(factory) {
       agenticTodoEvidenceText: (todo) => String(todo.evidence || ''),
       agenticTodoStatusTone: (todo) => String(todo.status || ''),
       agenticTodoStatusLabel: (todo) => String(todo.status || ''),
-      agenticCurrentActivity: () => ({
-        status: 'running', runLabel: '실행 중', activityLabel: '문서 분류 중', tone: 'info'
+      agenticCurrentActivity: (run) => ({
+        status: run?.status || 'running', runLabel: '실행 중', activityLabel: '문서 분류 중', tone: 'info'
       }),
       agenticRunEventList: (run) => run.events || [],
       agenticRunTranscriptSegments: () => [],
@@ -611,6 +611,17 @@ function assertRunWorkspaceViewBehavior(factory) {
   assert.equal(presentation.activityLabel, '문서 분류 중');
   assert.equal(api.agenticTodoProgress(run).label, '1/3 완료');
   assert.equal(presentation.elapsedLabel, '00:03:18');
+  const priorReply = { status: 'completed', finalText: '준비를 마쳤습니다.', completedAt: '2026-08-08T00:02:30.000Z', events: [
+    { type: 'final_text', at: '2026-08-08T00:02:15.000Z', text: '준비를 마쳤습니다.', output: { phase: 'final_answer' } },
+    { type: 'final_text', at: '2026-08-08T00:02:20.000Z', text: '진행 상황', output: { phase: 'commentary' } }
+  ] };
+  const stoppedRun = { status: 'cancelled', startedAt: '2026-08-08T00:05:00.000Z', completedAt: '2026-08-08T00:06:27.000Z' };
+  const timing = api.renderAgenticRunTiming(stoppedRun, [priorReply, stoppedRun]);
+  assert(timing.includes('datetime="2026-08-08T00:05:00.000Z"'));
+  assert(timing.includes('datetime="2026-08-08T00:02:15.000Z"'), 'the latest actual answer must survive a cancelled follow-up');
+  assert.match(timing, /data-agentic-elapsed>00:01:27</, 'elapsed time must cover the selected task from start to stop');
+  assert(api.renderAgenticRunTiming({ ...priorReply, events: [] }).includes('datetime="2026-08-08T00:02:30.000Z"'),
+    'older completed runs with a saved answer can use their completion time');
   const longInstruction = '스텝 액티비티 상태 표시를 간결하게 정리해 주세요.\n' + '원래 지시문과 실행 기록은 그대로 보존해야 합니다. '.repeat(30);
   const compactRun = { ...run, todoOutput: { todos: [
     { status: 'in_progress', content: longInstruction },
@@ -1302,6 +1313,15 @@ function assertTranscriptBehavior(createAgenticTranscript) {
     'batch status must not become a conversation segment');
   assert.deepEqual(Array.from(compactSegments, (segment: any) => segment.kind), ['command', 'command', 'assistant_text'],
     'step starts must not create conversation rows');
+  const legacyDynamicSegments = transcript.agenticRunTranscriptSegments({ runId: 'legacy-dynamic-calls', status: 'completed', events: [
+    { type: 'tool_start', tool: 'dynamicToolCall', callId: 'read', input: { path: 'README.md' } },
+    { type: 'tool_start', tool: 'dynamicToolCall', callId: 'list', input: { path: '.' } },
+    { type: 'tool_result', tool: 'dynamicToolCall', callId: 'list', output: { type: 'dynamicToolCall', tool: 'ssh_list_files', ok: true } },
+    { type: 'tool_result', tool: 'dynamicToolCall', callId: 'read', output: { type: 'dynamicToolCall', tool: 'ssh_read_file', ok: true } }
+  ] });
+  assert.deepEqual(Array.from(legacyDynamicSegments, transcript.agenticSegmentTitle),
+    ['Command - ssh_read_file', 'Command - ssh_list_files', 'Result - ssh_list_files', 'Result - ssh_read_file'],
+    'SMOKE FAIL: saved dynamic tool results must identify their own commands when results arrive out of order');
   const legacySegments = transcript.agenticRunTranscriptSegments({ runId: 'legacy-calls', status: 'completed', events: [
     { type: 'tool_start', tool: 'terminal', input: { command: 'echo first' } },
     { type: 'tool_delta', tool: 'terminal', output: { text: 'first output' } },

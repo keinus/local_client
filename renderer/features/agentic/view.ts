@@ -4,6 +4,8 @@ const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require
 const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope } = require('./follow-ups');
 const { pendingAgenticUserInput, renderAgenticUserInput } = require('./user-input');
 
+const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+
 function createAgenticView(dependencies: any = {}) {
   const {
     state,
@@ -37,6 +39,7 @@ function createAgenticView(dependencies: any = {}) {
     agenticRunTimeLabel,
     agenticRunIdValue,
     agenticRunEventList,
+    agenticConversationRuns,
     agenticThreadUserInput,
     agenticEventRequiresApproval,
     agenticSegmentDataText,
@@ -879,7 +882,20 @@ function createAgenticView(dependencies: any = {}) {
     </div>`;
   }
 
+  function agenticContextWindowStatus(run) {
+    const usage = agenticRunEventList(run).findLast(event => event?.type === 'context_window')?.output;
+    if (!Number.isSafeInteger(usage?.usedTokens) || usage.usedTokens < 0) return null;
+    const { usedTokens, contextWindowTokens } = usage;
+    const used = compactTokens.format(usedTokens).toLowerCase();
+    const limit = contextWindowTokens == null ? '—' : compactTokens.format(contextWindowTokens).toLowerCase();
+    return {
+      label: `컨텍스트 ${used}/${limit}`,
+      title: `${formatNumber(usedTokens)} / ${contextWindowTokens == null ? '—' : formatNumber(contextWindowTokens)} 토큰`
+    };
+  }
+
   function renderAgenticComposer(context: any = {}) {
+    const contextWindow = agenticContextWindowStatus(context.run);
     const writeMode = state.agenticWorkspacePolicy?.writeMode === 'deny' ? 'deny' : 'allow';
     const writeLabel = writeMode === 'deny' ? '쓰기 차단' : '쓰기 허용';
     const applied = state.configSnapshot?.applied;
@@ -916,7 +932,11 @@ function createAgenticView(dependencies: any = {}) {
             ${renderAgenticRunAction(context)}
           </div>
         </div>
-        <div class="agentic-composer-hint"><span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span></div>
+        <div class="agentic-composer-hint">
+          <span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>
+          ${runWorkspaceView.renderAgenticRunTiming(selectedAgenticRun(), agenticConversationRuns())}
+          <span data-agentic-context-window${contextWindow ? ` title="${escAttr(contextWindow.title)}"` : ' hidden'}>${esc(contextWindow?.label || '')}</span>
+        </div>
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
       </div>
     `;
@@ -926,20 +946,33 @@ function createAgenticView(dependencies: any = {}) {
     const draftStatus = document.querySelector('#view-agentic [data-agentic-draft-storage]');
     const notice = composerState?.storageStatus?.() || '';
     if (draftStatus && draftStatus.textContent !== notice) draftStatus.textContent = notice;
+    const timing = document.querySelector('#view-agentic [data-agentic-run-timing]');
+    if (timing) syncPanelMarkup(timing, runWorkspaceView.renderAgenticRunTiming(selectedAgenticRun(), agenticConversationRuns()));
+    const contextStatus = document.querySelector<HTMLElement>('#view-agentic [data-agentic-context-window]');
+    if (!contextStatus) return;
+    const contextWindow = agenticContextWindowStatus(activeAgenticRun());
+    const label = contextWindow?.label || '';
+    const title = contextWindow?.title || '';
+    if (contextStatus.textContent !== label) contextStatus.textContent = label;
+    if (contextStatus.title !== title) contextStatus.title = title;
+    contextStatus.hidden = !contextWindow;
   }
 
-  function syncAgenticElapsedClock(run) {
+  function syncAgenticElapsedClock() {
     if (agenticElapsedTimer) clearInterval(agenticElapsedTimer);
     agenticElapsedTimer = null;
     const update = () => {
-      const elapsed = runWorkspaceView.agenticRunPresentation(run).elapsedLabel;
-      const label = document.querySelector('#view-agentic [data-agentic-elapsed]');
-      if (label) label.textContent = elapsed;
+      const { elapsedLabel, live } = runWorkspaceView.agenticRunPresentation(selectedAgenticRun());
+      for (const label of document.querySelectorAll('#view-agentic [data-agentic-elapsed]')) {
+        if (label.textContent !== elapsedLabel) label.textContent = elapsedLabel;
+      }
+      if (!live && agenticElapsedTimer) {
+        clearInterval(agenticElapsedTimer);
+        agenticElapsedTimer = null;
+      }
+      return live;
     };
-    update();
-    if (runWorkspaceView.agenticRunPresentation(run).live) {
-      agenticElapsedTimer = setInterval(update, 1000);
-    }
+    if (update()) agenticElapsedTimer = setInterval(update, 1000);
   }
 
   function syncAgenticApprovalFocus(run) {
@@ -990,6 +1023,8 @@ function createAgenticView(dependencies: any = {}) {
       deferredRender = { ...options, preserveMessages: deferredRender?.preserveMessages === false ? false : options.preserveMessages };
       const runAction = host.querySelector('#startAgenticRunBtn');
       if (runAction) runAction.outerHTML = renderAgenticRunAction(composerContext);
+      syncAgenticComposerStatus();
+      syncAgenticElapsedClock();
       return;
     }
     const keepEditor = sameDraftKey && Boolean(previousPrompt.closest('[data-agentic-composer]'));
@@ -1119,7 +1154,7 @@ function createAgenticView(dependencies: any = {}) {
     restoreAgenticPromptFocus(host, promptFocus);
     if (runActionFocused && !host.classList.contains('hidden')) focusElementWithoutScroll(host.querySelector('#startAgenticRunBtn'));
     syncSlashPicker?.();
-    syncAgenticElapsedClock(run);
+    syncAgenticElapsedClock();
     syncAgenticApprovalFocus(selectedAgenticRun());
     syncSshSheet?.(host);
   }

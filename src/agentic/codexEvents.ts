@@ -5,13 +5,14 @@ function createCodexEventProjection(emit, context: any = {}) {
   const steps = new Map<string, number>();
   const artifacts = new Set<string>();
   let usage = null;
+  let contextWindow = null;
   let reviewText = '';
   function step(id) {
     if (!steps.has(id)) steps.set(id, steps.size + 1);
     return steps.get(id);
   }
   function toolName(item) {
-    if (item.type === 'dynamicToolCall' && ['kb_register_file', 'ssh_run_command'].includes(item.tool)) return item.tool;
+    if (item.type === 'dynamicToolCall' && typeof item.tool === 'string') return item.tool.trim() || item.type;
     return item.type === 'commandExecution' ? 'terminal' : item.type === 'fileChange' ? 'patch'
       : item.type === 'mcpToolCall' ? `${item.server}/${item.tool}` : item.type;
   }
@@ -70,7 +71,16 @@ function createCodexEventProjection(emit, context: any = {}) {
       } else if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
         emit({ type: 'codex_goal', output: { engine: 'codex', goal: params.goal || null } });
       } else if (method === 'thread/tokenUsage/updated') {
-        usage = params.tokenUsage?.last || null;
+        const tokenUsage = params.tokenUsage;
+        usage = tokenUsage?.last || null;
+        const usedTokens = usage?.totalTokens;
+        const reportedWindow = tokenUsage?.modelContextWindow;
+        const contextWindowTokens = Number.isSafeInteger(reportedWindow) && reportedWindow > 0 ? reportedWindow : null;
+        if (Number.isSafeInteger(usedTokens) && usedTokens >= 0 &&
+          (contextWindow?.usedTokens !== usedTokens || contextWindow?.contextWindowTokens !== contextWindowTokens)) {
+          contextWindow = { usedTokens, contextWindowTokens };
+          emit({ type: 'context_window', output: contextWindow });
+        }
       } else if (item.type === 'contextCompaction' && ['item/started', 'item/completed'].includes(method)) {
         const phase = method === 'item/completed' ? 'completed' : 'started';
         emit({ type: 'context_compression', output: { phase, status: phase, engine: 'codex' } });

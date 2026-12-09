@@ -367,7 +367,8 @@
   }
   .agentic-composer-panel #startAgenticRunBtn:is(:disabled, [aria-disabled='true']) { opacity: 1; color: var(--v3-text-soft); border: 1px solid var(--v3-line); background: var(--v3-surface-soft); }
   .agentic-composer-hint { min-height: 0; text-align: end; }
-  .agentic-composer-hint:has([data-agentic-draft-storage]:empty) { display: none; }
+  .agentic-composer-hint:not(:has(> span:not(:empty))) { display: none; }
+  [data-agentic-run-timing] > span { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .agentic-composer-panel .composer-input-shell:has(.agentic-follow-up-actions) { grid-template-columns: auto auto minmax(0, 1fr) auto auto; }
   .agentic-follow-up-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; }
   .agentic-follow-up-actions button { min-height: 34px; padding-inline: 7px; font-size: 13px; white-space: nowrap; }

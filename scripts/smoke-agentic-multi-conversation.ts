@@ -68,7 +68,7 @@ async function loadRenderer(page: Page, electronMock, baseUrl) {
 
 async function main() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentic-multi-conversation-'));
-  const models = [{ id: modelA }, { id: modelB }];
+  const models = [{ id: modelA }, { id: modelB, meta: { n_ctx: 256000 } }];
   const upstream = await startCodexResponseServer(() => {}, models);
   const electronMock = installElectronMock();
   let browser, lifecycle;
@@ -110,6 +110,10 @@ async function main() {
     const model = page.locator('#agenticModelSelect');
     const action = page.locator('#startAgenticRunBtn');
     const transcript = page.locator('#agenticMessages');
+    const contextStatus = page.locator('[data-agentic-context-window]');
+    const timing = page.locator('[data-agentic-run-timing]');
+    const elapsed = timing.locator('[data-agentic-elapsed]');
+    const lastAnswer = timing.locator('[data-agentic-last-answer] time');
     const reviewStatus = page.locator('[data-agentic-review-status]');
     const newChat = page.locator('#newAgenticConversationBtn');
     const history = page.locator('#agenticTaskInbox');
@@ -176,9 +180,9 @@ async function main() {
     assert.equal(await model.inputValue(), modelB, 'switching away before the first send must keep the chosen model');
     assert.equal(await readDraft(), secondPrompt);
     await action.click();
-    const requestB = await waitForRequest(secondPrompt);
-    assert.equal(requestB.body.model, modelB);
-    assert.equal(requestB.url, requestA.url);
+    const firstRequestB = await waitForRequest(secondPrompt);
+    assert.equal(firstRequestB.body.model, modelB);
+    assert.equal(firstRequestB.url, requestA.url);
     assert.equal(requestA.closed, false);
     await typeDraft(draftB);
     await openHistory();
@@ -191,6 +195,18 @@ async function main() {
     assert.equal(await page.locator('#agenticInspectorToggle').getAttribute('aria-expanded'), 'false');
     await page.locator('#agenticInspectorToggle').click();
     assert.equal(await reviewStatus.innerText(), '진행 중');
+    const planCallId = 'context-window-plan';
+    replyCodexCall(firstRequestB.res, 'update_plan', { plan: [{ step: 'Check active context', status: 'in_progress' }] }, planCallId);
+    const requestB = await waitFor(() => upstream.requests.find(row => row.body.input.some(item =>
+      item.type === 'function_call_output' && item.call_id === planCallId)), 20000);
+    await contextStatus.filter({ hasText: '컨텍스트 25/243.2k' }).waitFor({ timeout: 5000 });
+    await elapsed.waitFor({ timeout: 5000 });
+    const startedAtB = await timing.locator('[data-agentic-run-start] time').getAttribute('datetime');
+    assert(Number.isFinite(Date.parse(startedAtB)));
+    await page.waitForFunction(previous => {
+      const current = document.querySelector('[data-agentic-run-timing] [data-agentic-elapsed]')?.textContent;
+      return current && current !== previous;
+    }, await elapsed.innerText(), { timeout: 4000 });
     streamPartialAnswer(requestA, partial);
     await waitFor(() => electronMock.sentRunEvents.some(({ payload }) =>
       payload.runId === runA && (payload.event?.text || payload.event?.delta || '').includes(partial)), 15000);
@@ -222,9 +238,11 @@ async function main() {
       return { editor, messages: document.querySelector('#agenticMessages'), review: document.querySelector('[data-agentic-review-summary]') };
     });
     await fs.appendFile(path.join(project, changedFile), 'background workspace edit\n');
-    replyCodexText(requestB.res, result);
+    replyCodexText(requestB.res, result, '', 12000);
     await waitForStatus(runB, 'completed');
     assert.equal(await selectedRun(runA).count(), 1, 'a background finish must leave A selected');
+    assert.equal(await contextStatus.isVisible(), false, 'B context usage must stay out of A');
+    assert.equal(await lastAnswer.count(), 0, 'B answer timing must stay out of A');
     assert.equal(await action.getAttribute('data-agentic-run-action'), 'start');
     assert.equal(await readDraft(), draftA);
     assert(!(await transcript.innerText()).includes(result));
@@ -244,9 +262,16 @@ async function main() {
     assert.equal(await model.inputValue(), modelB);
     assert(await model.isDisabled());
     assert.equal(await reviewStatus.innerText(), '완료');
+    await contextStatus.filter({ hasText: '컨텍스트 12k/243.2k' }).waitFor({ timeout: 5000 });
+    const runEventsB = electronMock.sentRunEvents.filter(({ payload }) => payload.runId === runB).map(({ payload }) => payload.event);
+    assert.equal(await lastAnswer.getAttribute('datetime'), runEventsB.find(event => event.type === 'final_text').at);
+    const completedAtB = runEventsB.find(event => event.type === 'run_terminal').output.completedAt;
+    const elapsedSeconds = (await elapsed.innerText()).split(':').reduce((total, value) => total * 60 + Number(value), 0);
+    assert.equal(elapsedSeconds, Math.floor((Date.parse(completedAtB) - Date.parse(startedAtB)) / 1000));
     await page.screenshot({ path: path.join(outputDir, 'completed-chrome.png') });
 
     await newChat.click();
+    assert.equal(await contextStatus.isVisible(), false, 'a new conversation must not reuse completed context usage');
     const review = '검토할 변경 범위를 선택해 주세요';
     await typeDraft('/plan ' + review);
     await action.click();

@@ -105,6 +105,11 @@ async function main() {
       assert.match(modelRequest, /Skip paths ignored by \.gitignore/);
       assert.deepEqual(calls, ['read', 'write', 'exec']);
       assert.deepEqual(approvals, executionMode === 'manual' ? ['execute'] : []);
+      const readStartIndex = events.findIndex(event => event.type === 'tool_start' && event.input?.path === 'note.txt');
+      const readStart = events[readStartIndex];
+      assert.equal(readStart?.tool, 'ssh_read_file', 'the activity must identify the SSH tool as soon as it starts');
+      const readResult = events.slice(readStartIndex + 1).find(event => event.type === 'tool_result' && event.callId === readStart.callId);
+      assert.equal(readResult?.tool, 'ssh_read_file', 'the result must identify the same tool as the command');
       assert.deepEqual(codexCommandResults(events).map(row => [row.command, row.status, row.exitCode]),
         [[listFiles, 'passed', 0]], 'the SSH verification list must retain exactly the executed command');
     }
