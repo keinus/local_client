@@ -663,7 +663,7 @@ const phase5DependencyContracts = [
 
 const phase6OwnerContracts = [
   ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
-    'addAgenticWorkspaceOpenEvent', 'bindAgenticApiEvents', 'createAgenticFeature', 'selectCenterView'
+    'addAgenticWorkspaceOpenEvent', 'bindAgenticApiEvents', 'createAgenticFeature', 'openGitDiff', 'selectCenterView', 'syncGitWorkbench'
   ]]
 ];
 
@@ -797,10 +797,10 @@ const phase6FactoryContracts = [
 
 const phase6DependencyContracts = [
   ['renderer/features/agentic/transcript.ts', ['../../../src/agentic/completionStatus', '../../../src/agentic/runStatus', '../../../src/agentic/skillCommand', '../../shared/agentic-events', './user-input']],
-  ['renderer/features/agentic/transcript-view.ts', []],
+  ['renderer/features/agentic/transcript-view.ts', ['./run-timing']],
   ['renderer/features/agentic/git.ts', []],
   ['renderer/features/agentic/workspace.ts', ['../../../src/agentic/runStatus', './follow-ups']],
-  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus', './user-input']],
+  ['renderer/features/agentic/run-workspace-view.ts', ['../../../src/agentic/codexCommandResults', '../../../src/agentic/completionStatus', './run-timing', './user-input']],
   ['renderer/features/agentic/execution-log-view.ts', []],
   ['renderer/features/agentic/history-view.ts', []],
   ['renderer/features/agentic/view.ts', ['../../../src/agentic/completionStatus', './failure-recovery', './layout', './follow-ups', './user-input']],
@@ -808,7 +808,7 @@ const phase6DependencyContracts = [
   ['renderer/features/agentic/events.ts', ['./layout', './user-input']],
   ['renderer/features/agentic/smoke-hook.ts', []],
   ['renderer/features/agentic/index.ts', [
-    './events', './execution-log-view', './git', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
+    '../../shared/git-workspaces', './events', './execution-log-view', './git', './git-workbench', './history-view', './run-controller', './slash-picker', './smoke-hook', './ssh-connection-sheet',
     './transcript', './transcript-view', './run-workspace-view', './view', './workspace', './composer-state'
   ]]
 ];

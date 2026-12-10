@@ -40,6 +40,8 @@ function pageExpression(body, args = {}) {
     const args = ${JSON.stringify(args)};
     const q = (selector, root = document) => root.querySelector(selector);
     const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+    const git = q('#agenticChangesPanel')?.shadowRoot;
+    const g = selector => git?.querySelector(selector);
     const rect = e => {
       if (!e || e.closest('[inert],[hidden]') || !e.checkVisibility({visibilityProperty:true})) return null;
       const r = e.getBoundingClientRect();
@@ -328,7 +330,18 @@ async function checkFile(c, screen, file) {
   const heading = await read(c, `return q(args.review + ' .agentic-review-git-head strong')?.innerText;`, { review });
   assert(/프로젝트 전체 Git 변경\s*3/.test(heading), screen.name + ' project-wide changed-file heading: ' + heading);
   await click(c, `${review} [data-agentic-review-file="${file.path}"]`);
-  const target = screen.diff === 'dock' ? dock : screen.diff === 'center' ? '#agenticChangesPanel' : review;
+  if (screen.diff === 'center') {
+    await until(c, `return g('.diff-actions [title]')?.title === args.path &&
+      g('.code-cell.add code')?.textContent === args.after &&
+      g('.code-cell.del code')?.textContent === args.before;`, file);
+    assert(await read(c, `const code = g('.code-scroll'); return rect(code)
+      && code.tabIndex === 0 && code.getAttribute('aria-label') === '파일 변경 비교'
+      && git.activeElement === code && q('#agenticCenterTab-changes').getAttribute('aria-selected') === 'true';`),
+      screen.name + ' changed file must open and focus the comparison inside Agentic Changes');
+    await click(c, '#agenticCenterTab-conversation');
+    return;
+  }
+  const target = screen.diff === 'dock' ? dock : review;
   const pre = target + ' pre.agentic-git-diff';
   await until(c, `const code = q(args.pre); return code?.textContent.includes(args.after) && !code.closest('[hidden],[inert]');`,
     { pre, after: file.after });
@@ -339,7 +352,7 @@ async function checkFile(c, screen, file) {
     focusable: code.tabIndex >= 0 && Boolean(code.getAttribute('aria-label'))
   };`, { target, pre });
   assert(diff.heading?.includes(file.path) && diff.added === '+' + file.after && diff.removed === '-' + file.before
-    && diff.focusable && diff.tab === (screen.diff === 'center' ? 'agenticCenterTab-changes' : 'agenticCenterTab-conversation'),
+    && diff.focusable && diff.tab === 'agenticCenterTab-conversation',
     screen.name + ' file-scoped real diff: ' + JSON.stringify(diff));
   await click(c, pre);
   assert(await read(c, `return q(args.pre) === document.activeElement;`, { pre }), screen.name + ' code cannot receive keyboard focus');
@@ -348,26 +361,18 @@ async function checkFile(c, screen, file) {
 
 async function checkGitKeyboard(c) {
   await click(c, '#agenticCenterTab-changes');
-  const fileSelector = file => `#agenticChangesPanel [data-agentic-git-file="${file.path}"]`;
-  const first = fileSelector(files[0]), second = fileSelector(files[1]);
-  await read(c, `q(args.first).focus(); q(args.first).click(); return true;`, { first });
-  const hasPatch = `return q('#agenticChangesPanel pre.agentic-git-diff')?.textContent.includes(args.after);`;
+  await until(c, `return Boolean(g('.change-file .file-main'));`);
+  const fileControl = path => '[aria-label="' + path + ' 변경 비교"]';
+  const first = fileControl(files[0].path), second = fileControl(files[1].path);
+  const hasPatch = `return g('.code-cell.add code')?.textContent === args.after;`;
+  await read(c, `g(args.first).focus(); g(args.first).click(); return true;`, { first });
   await until(c, hasPatch, { after: files[0].after });
-  assert(await read(c, `return document.activeElement === q(args.first);`, { first }), 'The selected central file must retain keyboard focus');
-
-  const nextStop = `#agenticChangesPanel [data-agentic-git-path="${files[1].path}"][data-agentic-git-action="stage"]`;
-  await read(c, `q(args.second).focus(); q(args.second).click(); q(args.nextStop).focus(); return true;`, { second, nextStop });
+  assert(await read(c, `return git.activeElement === g(args.first);`, { first }), 'The selected central file must retain keyboard focus');
+  const nextStop = '[aria-label="' + files[1].path + ' 스테이징"]';
+  await read(c, `g(args.second).focus(); g(args.second).click(); g(args.nextStop).focus(); return true;`, { second, nextStop });
   await until(c, hasPatch, { after: files[1].after });
-  assert(await read(c, `return document.activeElement === q(args.nextStop);`, { nextStop }), 'A pending diff must retain the newly focused Tab stop');
-
-  await read(c, `q(args.second).click(); q(args.first).click(); return true;`, { first, second });
-  await until(c, hasPatch, { after: files[0].after });
-  assert(await read(c, `return document.activeElement === q(args.first);`, { first }), 'Only the most recent file activation should receive focus');
+  assert(await read(c, `return git.activeElement === g(args.nextStop);`, { nextStop }), 'A pending diff must retain the newly focused Tab stop');
   await click(c, '#agenticCenterTab-conversation');
-  const row = `#agenticWorkInspector [data-agentic-review-file="${files[0].path}"]`;
-  await click(c, row);
-  assert(await read(c, `return q(args.row).getAttribute('aria-expanded') === 'false';`, { row }),
-    'one press must collapse the same file expanded by the central picker');
 }
 
 async function checkScreen(h, screen, index) {
@@ -426,13 +431,13 @@ async function main() {
     await viewport(c, screens[0].width, screens[0].height);
     await waitForLayout(c, screens[0]);
     assert(await read(c, `return all('[data-agentic-workspace-picker]').filter(rect).length === 1
-      && !rect(q('[data-agentic-composer]')) && !rect(q('[data-agentic-center-tabs]')) && !rect(q('[data-agentic-phase-card]'));`),
+      && !rect(q('[data-agentic-composer]')) && rect(q('#agenticCenterTab-changes')) && !q('#agenticCenterTab-verification') && !rect(q('[data-agentic-phase-card]'));`),
     'A clean profile must offer one workspace picker without run progress or editing controls');
     await click(c, '[data-theme-choice="light"]');
     const workspace = await createWorkspace(h);
     await seed(c, { ...workspace, runs: [] });
     assert(await read(c, `return rect(q('[data-agentic-ready-state]')) && rect(q('[data-agentic-composer]'))
-      && !rect(q('[data-agentic-phase-card]')) && !rect(q('[data-agentic-center-tabs]'));`), 'The empty selected workspace must be ready for a first instruction');
+      && !rect(q('[data-agentic-phase-card]')) && rect(q('#agenticCenterTab-changes')) && !q('#agenticCenterTab-verification');`), 'The empty selected workspace must be ready for a first instruction');
     const base = { ...fixture, ...workspace, gitDiff: null };
     await seed(c, base);
     assert(await read(c, `return !rect(q('#agenticWorkInspector')) && !rect(q('[data-agentic-diff-dock]'));`), 'Conversation should start without review panes');

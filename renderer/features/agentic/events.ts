@@ -177,7 +177,6 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const center = mode === 'desktop' || mode.startsWith('portrait') || (mode === 'compact' && !agenticHistoryDocked());
       const inline = !center && mode !== 'ultrawide';
       const nextPath = inline && state.agenticGitDiffPath === filePath ? '' : filePath;
-      const panel = center ? '#agenticChangesPanel' : '[data-agentic-work-inspector]';
       state.agenticReviewDiffPath = nextPath;
       state.agenticGitDiffPath = nextPath;
       if (nextPath) {
@@ -185,10 +184,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       }
       if (center) {
         state.agenticWorkInspectorOpen = false;
-        actions.selectCenterView('changes', false);
+        actions.openGitDiff(filePath, state.agenticGitScope);
+        void actions.refreshAgenticGit({ background: true, diffOnly: true });
+        return;
       }
       void actions.refreshAgenticGit({ render: true, diffOnly: true });
-      focusGitButton(panel, center ? 'data-agentic-git-file' : 'data-agentic-review-file', filePath);
+      focusGitButton('[data-agentic-work-inspector]', 'data-agentic-review-file', filePath);
       return;
     }
     const workspaceMenuToggle = target?.closest?.('[data-agentic-workspace-menu-toggle]');

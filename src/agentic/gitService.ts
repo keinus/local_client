@@ -2,8 +2,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { ensureAgenticHome, assertInsideAgenticHome } = require('./privateHome');
+const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
 const { parseShortStatus } = require('./gitStatus');
+const { loadWorkspacePolicy, isPathAllowedByPolicy } = require('./workspacePolicy');
+const {
+  normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
+  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees
+} = require('./gitManagement');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_CHARS = 120000;
@@ -127,25 +132,6 @@ function oneLine(value) {
   return String(value || '').split(/\r?\n/)[0]?.trim() || '';
 }
 
-function normalizeGitPath(value) {
-  const file = String(value || '');
-  return process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
-}
-
-function normalizePathspecs(input: any = {}) {
-  const raw = Array.isArray(input.paths) ? input.paths : Array.isArray(input.files) ? input.files : [input.path || input.file].filter(Boolean);
-  const out = [];
-  for (const item of raw) {
-    const file = normalizeGitPath(item);
-    if (!file) continue;
-    if (path.isAbsolute(file) || /^[A-Za-z]:/.test(file)) throw new Error('git_path_absolute_not_allowed');
-    if (file === '..' || file.startsWith('../') || file.includes('/../')) throw new Error('git_path_escape');
-    if (file === '.git' || file.startsWith('.git/')) throw new Error('git_internal_path_not_allowed');
-    out.push(file);
-  }
-  return [...new Set(out)];
-}
-
 function nonRepoResult(extra: any = {}) {
   return {
     ok: false,
@@ -212,17 +198,16 @@ function countStatusFiles(files) {
   return counts;
 }
 
-async function upstreamInfo(repoRoot) {
-  const upstream: any = await runGit(repoRoot, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { timeoutMs: 10000, maxChars: 20000 });
-  if (!upstream.ok) return { upstream: '', ahead: 0, behind: 0 };
-  const ref = oneLine(upstream.stdout);
-  const counts: any = await runGit(repoRoot, ['rev-list', '--left-right', '--count', `${ref}...HEAD`], { timeoutMs: 10000, maxChars: 20000 });
-  const parts = oneLine(counts.stdout).split(/\s+/).map((value) => Number(value || 0));
-  return {
-    upstream: ref,
-    behind: Number.isFinite(parts[0]) ? parts[0] : 0,
-    ahead: Number.isFinite(parts[1]) ? parts[1] : 0
-  };
+async function getGitHistory(workspaceRoot, input: any = {}) {
+  const root = await requireRepo(workspaceRoot);
+  if (!root) return nonRepoResult();
+  return readGitHistory(runGit.bind(null, root), input);
+}
+
+async function getGitCommit(workspaceRoot, input: any = {}) {
+  const root = await requireRepo(workspaceRoot);
+  if (!root) return nonRepoResult();
+  return readGitCommit(runGit.bind(null, root), input);
 }
 
 async function getGitStatus(workspaceRoot) {
@@ -250,9 +235,9 @@ async function getGitStatus(workspaceRoot) {
   if (!repoRoot) return nonRepoResult({ stderr: probe.result?.stderr || '' });
   const [branch, sha, shortStatus, upstream] = await Promise.all([
     runGit(repoRoot, ['branch', '--show-current'], { timeoutMs: 10000, maxChars: 20000 }),
-    runGit(repoRoot, ['rev-parse', '--short', 'HEAD'], { timeoutMs: 10000, maxChars: 20000 }),
+    runGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], { timeoutMs: 10000, maxChars: 20000 }),
     runGit(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeoutMs: 10000, maxChars: 60000 }),
-    upstreamInfo(repoRoot)
+    upstreamInfo(runGit.bind(null, repoRoot))
   ]);
   if (!(shortStatus as any).ok) {
     return { ok: false, isRepo: true, repoRoot, error: 'git_status_failed', stderr: (shortStatus as any).stderr || '', files: [] };
@@ -265,9 +250,7 @@ async function getGitStatus(workspaceRoot) {
     repoRoot,
     branch: oneLine((branch as any).stdout) || 'detached',
     sha: oneLine((sha as any).stdout),
-    upstream: upstream.upstream,
-    ahead: upstream.ahead,
-    behind: upstream.behind,
+    ...upstream,
     clean: counts.dirty === 0 && !(shortStatus as any).truncated,
     truncated: (shortStatus as any).truncated === true,
     counts,
@@ -276,7 +259,7 @@ async function getGitStatus(workspaceRoot) {
 }
 
 async function defaultBranchBase(repoRoot) {
-  const upstream = await upstreamInfo(repoRoot);
+  const upstream = await upstreamInfo(runGit.bind(null, repoRoot));
   if (upstream.upstream) return upstream.upstream;
   for (const candidate of ['origin/main', 'origin/master', 'main', 'master']) {
     const exists: any = await runGit(repoRoot, ['rev-parse', '--verify', candidate], { timeoutMs: 8000, maxChars: 20000 });
@@ -302,7 +285,14 @@ async function getGitDiff(workspaceRoot, input: any = {}) {
   const repoRoot = await requireRepo(workspaceRoot);
   if (!repoRoot) return nonRepoResult();
   const scope = String(input.scope || 'unstaged').trim().toLowerCase();
-  const paths = normalizePathspecs(input);
+  const paths = normalizePathspecs(input, process.platform === 'win32');
+  if (scope === 'commit' || scope === 'untracked') {
+    return readFileDiff(runGit.bind(null, repoRoot), input, scope, paths, file => {
+      const target = path.resolve(repoRoot, file);
+      if (!fs.lstatSync(target).isFile() || fs.realpathSync.native(target) !== path.join(fs.realpathSync.native(repoRoot), file) ||
+        !isPathAllowedByPolicy(repoRoot, target, loadWorkspacePolicy(repoRoot), 'read')) throw new Error('git_path_not_allowed');
+    });
+  }
   const maxChars = Math.max(1000, Math.min(MAX_OUTPUT_CHARS, Number(input.maxChars || input.max_chars || 60000)));
   let args;
   let baseRef = String(input.baseRef || input.base || '').trim();
@@ -310,23 +300,23 @@ async function getGitDiff(workspaceRoot, input: any = {}) {
   const emptyTree = ['branch', 'head', 'last_run', 'all'].includes(scope)
     ? await unbornHeadEmptyTree(args => runGit(repoRoot, args, { timeoutMs: 10000, maxChars: 20000 })) : '';
   if (scope === 'staged') {
-    args = ['diff', '--cached', '--no-color', '--'];
+    args = ['diff', '--cached', '--no-color'];
   } else if (scope === 'branch') {
     if (emptyTree) {
-      args = ['diff', '--no-color', emptyTree, emptyTree, '--'];
+      args = ['diff', '--no-color', emptyTree, emptyTree];
       note = 'unborn_branch_no_commits';
     } else {
-      baseRef = baseRef || await defaultBranchBase(repoRoot);
-      args = ['diff', '--no-color', `${baseRef}...HEAD`, '--'];
+      baseRef = safeBaseRef(baseRef || await defaultBranchBase(repoRoot));
+      args = ['diff', '--no-color', `${baseRef}...HEAD`];
     }
   } else if (scope === 'head' || scope === 'last_run' || scope === 'all') {
-    args = ['diff', '--no-color', emptyTree || 'HEAD', '--'];
+    args = ['diff', '--no-color', emptyTree || 'HEAD'];
     if (emptyTree) note = 'unborn_HEAD_using_empty_tree';
     else if (scope === 'last_run') note = 'last_run_baseline_unavailable_using_HEAD';
   } else {
-    args = ['diff', '--no-color', '--'];
+    args = ['diff', '--no-color'];
   }
-  args.push(...paths);
+  args.push('--no-ext-diff', '--no-textconv', '--', ...literalPaths(paths));
   const result: any = await runGit(repoRoot, args, { timeoutMs: 30000, maxChars });
   return {
     ok: result.ok,
@@ -370,29 +360,12 @@ function actionSummary(action, paths, input: any = {}) {
   return action;
 }
 
-async function listGitWorktrees(workspaceRoot) {
+async function listGitWorktrees(workspaceRoot, options: any = {}) {
   const repoRoot = await requireRepo(workspaceRoot);
   if (!repoRoot) return nonRepoResult();
-  const result: any = await runGit(repoRoot, ['worktree', 'list', '--porcelain'], { timeoutMs: 15000, maxChars: 60000 });
-  const worktrees = [];
-  let current: any = null;
-  for (const line of String(result.stdout || '').split(/\r?\n/)) {
-    if (!line.trim()) {
-      if (current) worktrees.push(current);
-      current = null;
-      continue;
-    }
-    const [key, ...rest] = line.split(' ');
-    const value = rest.join(' ');
-    if (key === 'worktree') {
-      if (current) worktrees.push(current);
-      current = { path: value, head: '', branch: '', detached: false, bare: false };
-    } else if (current && key === 'HEAD') current.head = value;
-    else if (current && key === 'branch') current.branch = value.replace(/^refs\/heads\//, '');
-    else if (current && key === 'detached') current.detached = true;
-    else if (current && key === 'bare') current.bare = true;
-  }
-  if (current) worktrees.push(current);
+  const result: any = await runGit(repoRoot, ['worktree', 'list', '--porcelain', '-z'], { timeoutMs: 15000, maxChars: 60000 });
+  const worktrees = parseGitWorktrees(result.stdout);
+  for (const tree of worktrees) tree.managed = isManagedWorktree(tree.path, options);
   return {
     ok: result.ok,
     isRepo: true,
@@ -406,14 +379,20 @@ function managedWorktreeRoot(dataRoot, workspaceId) {
   if (!dataRoot) throw new Error('data_root_required');
   const id = String(workspaceId || '').trim();
   if (!id) throw new Error('workspace_id_required');
-  const home = ensureAgenticHome(dataRoot);
-  return assertInsideAgenticHome(dataRoot, path.join(home.root, 'worktrees', id));
+  return assertInsideAgenticHome(dataRoot, path.join(resolveAgenticHome(dataRoot), 'worktrees', id));
+}
+
+function isManagedWorktree(target, { dataRoot, workspaceId }) {
+  if (!dataRoot || !workspaceId) return false;
+  const root = managedWorktreeRoot(dataRoot, workspaceId);
+  const rel = path.relative(root, target);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function managedWorktreePath(dataRoot, workspaceId, name) {
   const raw = String(name || '').trim() || `worktree-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const safe = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
-  if (!MANAGED_WORKTREE_NAME_RE.test(safe)) throw new Error('invalid_worktree_name');
+  if (!MANAGED_WORKTREE_NAME_RE.test(safe) || safe === '.' || safe === '..') throw new Error('invalid_worktree_name');
   return assertInsideAgenticHome(dataRoot, path.join(managedWorktreeRoot(dataRoot, workspaceId), safe));
 }
 
@@ -422,39 +401,35 @@ async function executeGitAction(workspaceRoot, input: any = {}, options: any = {
   const action = String(input.action || input.operation || '').trim().toLowerCase();
   if (!action) throw new Error('git_action_required');
   if (action === 'init') throw new Error('git_init_requires_explicit_user_command');
-  if (action === 'list_worktrees') return await listGitWorktrees(workspaceRoot);
+  if (action === 'list_worktrees') return await listGitWorktrees(workspaceRoot, options);
 
   const repoRoot = await requireRepo(workspaceRoot);
   if (!repoRoot) return nonRepoResult({ action });
-  const paths = normalizePathspecs(input);
+  const paths = action === 'remove_worktree' ? [] : normalizePathspecs(input, process.platform === 'win32');
+  const read = runGit.bind(null, repoRoot);
+  const args = await gitActionArgs(read, action, input, paths);
   let result: any;
-  if (action === 'stage') {
-    const args = paths.length ? ['add', '--', ...paths] : ['add', '--all'];
-    result = await runGit(repoRoot, args, { timeoutMs: 30000, maxChars: 60000 });
-  } else if (action === 'unstage') {
-    const args = paths.length ? ['restore', '--staged', '--', ...paths] : ['reset', '--'];
-    result = await runGit(repoRoot, args, { timeoutMs: 30000, maxChars: 60000 });
-  } else if (action === 'revert') {
-    if (!paths.length && input.all !== true && input.all !== 'true') throw new Error('git_revert_path_or_all_required');
-    const args = paths.length ? ['restore', '--worktree', '--', ...paths] : ['restore', '--worktree', '--', '.'];
-    result = await runGit(repoRoot, args, { timeoutMs: 30000, maxChars: 60000 });
+  if (args) {
+    const timeoutMs = ['fetch', 'pull', 'push'].includes(action) ? 120000 : 30000;
+    const write = command => runGit(repoRoot, command, { timeoutMs, maxChars: 60000 });
+    result = await runGitActionCommand(read, write, action, input, args);
   } else if (action === 'commit') {
     const message = String(input.message || '').trim();
     if (!message) throw new Error('commit_message_required');
     result = await runGit(repoRoot, ['commit', '-m', message.slice(0, 4000)], { timeoutMs: 60000, maxChars: 60000 });
-  } else if (action === 'push') {
-    const remote = String(input.remote || '').trim();
-    const branch = String(input.branch || '').trim();
-    const args = ['push'];
-    if (remote && branch) args.push(remote, branch);
-    result = await runGit(repoRoot, args, { timeoutMs: 120000, maxChars: 60000 });
   } else if (action === 'create_pr') {
     const args = ['pr', 'create'];
     const title = String(input.title || '').trim();
     const body = String(input.body || '').trim();
     const base = String(input.base || '').trim();
+    if (input.head !== undefined) {
+      const current: any = await runGit(repoRoot, ['branch', '--show-current']);
+      if (!input.head || !current.ok || input.head !== oneLine(current.stdout)) throw new Error('git_branch_changed');
+      if (!title) throw new Error('git_pr_title_required');
+      args.push('--head', input.head);
+    }
     if (title) args.push('--title', title);
-    if (body) args.push('--body', body);
+    if (body || input.head) args.push('--body', body);
     if (base) args.push('--base', base);
     if (!title && !body) args.push('--fill');
     result = await runGh(repoRoot, args, { timeoutMs: 120000, maxChars: 60000 });
@@ -462,10 +437,11 @@ async function executeGitAction(workspaceRoot, input: any = {}, options: any = {
       return { ok: false, action, code: 'gh_unavailable', error: 'gh_unavailable', stderr: result.stderr || '' };
     }
   } else if (action === 'create_worktree') {
-    const baseRef = String(input.baseRef || input.base || 'HEAD').trim() || 'HEAD';
+    const baseRef = safeBaseRef(String(input.baseRef || input.base || 'HEAD').trim() || 'HEAD');
     const targetPath = input.targetPath
       ? assertInsideAgenticHome(options.dataRoot, input.targetPath)
       : managedWorktreePath(options.dataRoot, options.workspaceId, input.name);
+    if (!isManagedWorktree(targetPath, options)) throw new Error('managed_worktree_required');
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     result = await runGit(repoRoot, ['worktree', 'add', targetPath, baseRef], { timeoutMs: 60000, maxChars: 60000 });
     return {
@@ -482,9 +458,7 @@ async function executeGitAction(workspaceRoot, input: any = {}, options: any = {
     const targetPath = String(input.targetPath || input.path || '').trim();
     if (!targetPath) throw new Error('worktree_path_required');
     const resolved = assertInsideAgenticHome(options.dataRoot, targetPath);
-    const managedRoot = managedWorktreeRoot(options.dataRoot, options.workspaceId);
-    const rel = path.relative(managedRoot, resolved);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('managed_worktree_required');
+    if (!isManagedWorktree(resolved, options)) throw new Error('managed_worktree_required');
     result = await runGit(repoRoot, ['worktree', 'remove', resolved], { timeoutMs: 60000, maxChars: 60000 });
   } else {
     throw new Error(`unsupported_git_action:${action}`);
@@ -556,6 +530,8 @@ module.exports = {
   runGit,
   unbornHeadEmptyTree,
   getGitStatus,
+  getGitHistory,
+  getGitCommit,
   getGitDiff,
   getGitLog,
   listGitWorktrees,

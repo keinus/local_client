@@ -12,6 +12,7 @@ const { createAgenticRunController } = require('./run-controller');
 const { bindAgenticToggleEvent, bindAgenticEvents } = require('./events');
 const { createAgenticSmokeHook } = require('./smoke-hook');
 const { createAgenticSshConnectionSheet } = require('./ssh-connection-sheet');
+const { createGitWorkspaceAdapter } = require('../../shared/git-workspaces');
 
 function createAgenticFeature(dependencies: any = {}) {
   const {
@@ -48,6 +49,8 @@ function createAgenticFeature(dependencies: any = {}) {
     focusElementWithoutScroll,
     saveStoredAgenticWorkspaceId,
     loadStoredAgenticWorkspaceId,
+    getTheme,
+    toggleTheme,
     AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
     LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
     readStoragePreference,
@@ -79,6 +82,8 @@ function createAgenticFeature(dependencies: any = {}) {
   let view;
   let controller;
   let sshSheet;
+  let gitWorkbench;
+  let gitDiffSelection;
   let agenticApiEventsBound = false;
   const composerState = createAgenticComposerState({ state, getAppApi, onStorageStatusChange: () => view?.syncComposerStatus() });
 
@@ -145,6 +150,36 @@ function createAgenticFeature(dependencies: any = {}) {
     if (focus) queueMicrotask(() => document.getElementById(`agenticCenterTab-${normalized}`)?.focus());
   }
 
+  function openGitDiff(path, scope) {
+    gitDiffSelection = { path, scope };
+    selectCenterView('changes', false);
+  }
+
+  function syncGitWorkbench(panel) {
+    if (!panel || panel.hidden || state.view !== 'agentic') {
+      gitWorkbench?.close();
+      return;
+    }
+    gitWorkbench ??= require('./git-workbench').createGitFeature({
+      getAppApi,
+      getTheme,
+      toggleTheme,
+      ...createGitWorkspaceAdapter({ state, getAppApi, loadStoredAgenticWorkspaceId }),
+      onGitChanged(workspaceId) {
+        if (state.agenticWorkspaceId !== workspaceId) return;
+        if (state.agenticWorkspaceKind === 'ssh' && state.agenticWorkspaceConnectionState !== 'connected') return;
+        void git.refreshAgenticGit({ background: true });
+      }
+    });
+    gitWorkbench.open(panel, {
+      projectId: state.agenticWorkspaceId || '',
+      connectionState: state.agenticWorkspaceConnectionState,
+      status: state.agenticGitStatus,
+      diffSelection: gitDiffSelection
+    });
+    gitDiffSelection = undefined;
+  }
+
   workspace = createAgenticWorkspace({
     state,
     composerState,
@@ -207,6 +242,7 @@ function createAgenticFeature(dependencies: any = {}) {
     transcript,
     transcriptView,
     git,
+    syncGitWorkbench,
     workspace,
     runWorkspaceView,
     historyView,
@@ -328,6 +364,7 @@ function createAgenticFeature(dependencies: any = {}) {
       document.getElementById('admin-ai-connection-heading')?.focus();
     },
     selectCenterView,
+    openGitDiff,
     resetOutputScrollState: transcriptView.resetOutputScrollState,
     jumpToResult: transcriptView.jumpToResult,
     render: view.render,

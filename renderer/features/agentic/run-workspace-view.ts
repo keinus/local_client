@@ -187,10 +187,10 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['changes', context.changedFiles ? `변경 ${formatNumber(context.changedFiles)}` : '변경', 'agenticChangesPanel'],
       ['verification', context.verification?.tabLabel || '검증', 'agenticVerificationPanel'],
       ['logs', '실행 기록', 'agenticLogsPanel']
-    ];
+    ].filter(([view]) => context.hasRun !== false || view === 'conversation' || view === 'changes');
     return `
-      <div class="agentic-center-bar" ${context.hasRun === false && !context.pendingApprovals ? 'hidden' : ''}>
-        <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="실행 보기" ${context.hasRun === false ? 'hidden' : ''}>
+      <div class="agentic-center-bar">
+        <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="작업 공간 보기">
           ${centerViews.map(([view, label, panelId]) => `
             <button id="agenticCenterTab-${view}" type="button" role="tab"
               data-agentic-center-view="${view}" aria-controls="${panelId}"${view === 'verification' && context.verification ? ` title="${escAttr(context.verification.label)}"` : ''}

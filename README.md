@@ -1,10 +1,10 @@
 # 개인 기록 (Private Archive)
 
-내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브입니다.
+내 컴퓨터에 Wiki를 만들고, 답변에 쓰인 근거를 확인하며, 로컬·SSH 작업공간에서 Codex로 작업하는 데스크톱 앱입니다.
 
 ![개인 기록 Private Archive hero](./docs/assets/personal-archive-hero.png)
 
-개인 기록은 원본 자료, 정리된 지식, 질문과 답변, 작업 실행 기록을 한 곳에서 다룹니다. 자료는 먼저 내 로컬 저장소에 남고, 답변은 검토된 Wiki 문서와 citation을 중심으로 조립됩니다. 목표는 단순한 RAG 데모가 아니라, 사용자가 자기 자료의 소유권과 사용 맥락을 끝까지 유지하는 데스크톱 작업 공간입니다.
+Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있습니다. AI로 자료를 정리하거나 질문하고 작업을 맡기면 요청에 필요한 본문, 첨부 내용, 검색 근거 등이 설정한 모델 서버로 전송됩니다. 읽기 전용 MCP 검색을 허용하면 해당 서버에도 검색어가 전달됩니다.
 
 ```text
 직접 작성 / 가져오기 -> Wiki 편집 · AI 정리 -> 저장 -> 근거가 있는 답변
@@ -14,8 +14,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.1`
-- 문서 기준일: `2026-11-29`
+- 현재 버전: `0.8.3`
+- 문서 기준일: `2026-12-10`
 - 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -29,7 +29,7 @@
 - **AI 결과도 직접 편집한다.** AI는 초안을 작성하며, 사용자가 확인하고 저장한 Wiki를 검색과 답변에 사용합니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
 - **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, 기본 활성화된 graph는 유효 벡터에서 직접 링크를 1단계 확장하는 데 사용합니다.
-- **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
+- **실행 권한을 확인한다.** Agentic의 기본 설정은 `항상 승인`입니다. 작업을 맡기기 전에 [실행 권한과 기록 위치](#agentic-runtime)를 확인하세요.
 
 ## 핵심 경험
 
@@ -71,9 +71,9 @@ npm run start
 
 `npm run start`는 먼저 `npm run build`를 실행한 뒤 Electron 앱을 엽니다.
 
-### 3. upstream 연결
+### 3. 모델 서버 연결
 
-앱이 열리면 `Admin`에서 모델 서버를 연결합니다.
+AI 기능을 사용하려면 `Admin`에서 Responses API와 스트리밍(SSE)을 지원하는 서버를 연결합니다. Wiki 자동 작성과 Agentic에는 도구 호출 지원도 필요합니다. 직접 Wiki를 작성하려면 이 단계를 건너뛰어도 됩니다.
 
 1. `서버 주소`를 입력하면 모델 목록을 자동으로 불러옵니다.
 2. 인증이 필요하면 모델 목록 아래에 표시되는 API 토큰 입력란에 값을 넣습니다.
@@ -85,7 +85,7 @@ Open WebUI에는 해당 서버의 JWT 또는 API 키 값을 토큰으로 저장�
 
 일반 Chat, RAG 답변과 Chat의 문맥 압축·합성은 main 프로세스의 생성 큐에서 Codex를 사용합니다. Wiki의 `AI로 정리`는 별도 Codex 작업을 실행합니다. 선택 기능인 원문 대조와 이미지 분석은 Knowledge 가져오기 프로세스에서 설정된 Chat Completions 경로를 사용합니다.
 
-모델 목록 조회, 임베딩, 검색, 저장은 기존 로컬 서비스에서 처리합니다. 일반 Chat에서 스트리밍을 끄면 앱은 완성된 답변을 JSON으로 반환합니다.
+모델 목록은 연결한 서버에서 불러옵니다. 기본 임베딩 모델과 Wiki 검색은 로컬에서 실행됩니다. Chat의 실시간 응답 표시를 꺼도 Codex와 모델 서버 사이에는 SSE가 필요합니다.
 
 ### 4. 자료 추가
 
@@ -94,11 +94,14 @@ Knowledge에서 자료를 넣는 방법은 다음과 같습니다.
 - `새 Wiki`를 눌러 제목·본문을 입력하고 저장합니다.
 - `새 Wiki → 가져오기`로 파일·붙여넣기·인터넷 문서를 편집기에 불러옵니다.
 - 필요하면 `AI로 정리`한 뒤 결과를 수정하고 저장합니다.
-- 자료 폴더는 `가져오기 → 파일 → 폴더 선택`으로 순차 작성합니다. KB ZIP은 관리 메뉴의 `백업 복원`에서 LLM 호출 없이 원본 그대로 복원합니다.
+- 자료 폴더는 `가져오기 → 파일 → 폴더 선택`으로 순차 작성합니다.
+- KB ZIP은 `관리 → 백업 복원`에서 모델 호출 없이 복원합니다. 백업 검사 후 같은 문서가 있으면 `기존 문서 유지` 또는 `백업 내용으로 덮어쓰기`를 선택합니다.
 
-### 질문하기
+### 5. 질문하고 근거 확인하기
 
-Chat에서 질문을 입력합니다. 기본 설정은 RAG가 켜져 있으며, 검색된 Wiki page와 조건을 만족한 데이터 MCP 결과가 context로 삽입되고 답변에는 `[D1]`, `[D2]` 같은 citation이 붙을 수 있습니다.
+Chat에서 질문을 입력합니다. 기본으로 켜진 **내 지식 사용**은 저장한 Wiki와 허용된 MCP 검색 도구에서 근거를 찾습니다. 이 옵션을 끄면 이전 대화는 유지하고 새 검색을 생략합니다. 파일을 첨부하면 해당 질문에는 `사용 자료: 첨부 N개`가 표시되고 Wiki와 MCP를 검색하지 않습니다.
+
+답변의 `[D1]`, `[D2]`를 누르면 **답변 당시 근거**를 확인할 수 있습니다. Wiki를 수정하거나 삭제해도 대화에 저장된 인용 구절은 남습니다. 최신 문서와 비교하려면 **현재 Wiki 열기**를 선택하세요. 인용 구절이 저장되지 않은 이전 답변에는 현재 Wiki 본문이나 MCP 출처 정보가 표시됩니다.
 
 ## 화면 구성
 
@@ -108,16 +111,15 @@ Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담�
 
 - 모델 선택, 모델 새로고침, stream on/off
 - **환경 설정 → 채팅 지침 → 개인 시스템 프롬프트**에서 답변 말투나 형식 등 개인 지침을 저장합니다. `chat.personalSystemPrompt`는 최대 4,000자이며, 저장 후 일반 채팅과 자료 검색 채팅의 다음 응답부터 기본 지침에 추가됩니다. 기본 지침만 사용하려면 입력란을 비운 뒤 저장하세요.
-- RAG on/off, 통합 근거 Top-K 조정
-- `표준 · 25개`, `넓게 · 30개`, `좁게 · 8개` preset
+- `대화 설정 → 고급 설정`에서 참고할 자료 수(Top-K)와 실시간 응답 표시 조정
 - PNG/JPEG/WEBP 이미지와 텍스트·코드 파일 첨부, 클립보드 붙여넣기
 - 현재 대화 안에서 일치 항목을 이동하는 conversation find
-- citation, citation modal, RAG trace 확인
+- `출처 → 검색 진단 정보`에서 검색 과정 확인
 - 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 인용된 출처를 검토한 뒤 명시적으로 저장
 - 대화 thread 저장과 최근 thread 복원
 - 실행 중 채팅 또는 job 취소
 
-Preset 기본값:
+검색 범위는 참고할 자료 수를 조절합니다. 모델의 사고 수준이나 답변 길이는 바뀌지 않습니다. 변경한 설정은 다음 질문부터 적용되며 새 대화에서도 유지됩니다.
 
 | Preset | 통합 근거 Top-K | 용도 |
 | --- | ---: | --- |
@@ -132,6 +134,7 @@ Preset 기본값:
 Knowledge에서는 Wiki만 관리합니다.
 
 - 전체 지식·즐겨찾기·최근 열람·컬렉션에서 문서 검색과 읽기
+- `RAG 검색`에서 답변을 생성하지 않고 Wiki와 MCP 검색 결과 확인. `근거와 출처 보기`를 펼치면 검색된 구절과 출처가 표시됩니다.
 - 직접 작성·가져오기·AI 정리·수정을 한 편집기에서 처리
 - 제목·본문·미리보기, 선택 사항인 태그·요약·AI 요청
 - 초안 자동 보관과 이어서 작성, AI 적용 되돌리기
@@ -150,7 +153,7 @@ Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행
 - 프로젝트별 대화 목록에서 같은 서버의 여러 모델에 동시에 질의하고, 대화별로 진행 상태 확인·후속 질문·중지
 - `작업 검토`의 파일별 Git diff 미리보기, 작업 진행, 검증 결과
 - 실행 상태의 `완료`로 Codex 턴 종료 확인, `검증` 탭에서 명령 출력과 종료 코드 확인
-- `변경` 탭에서 프로젝트의 Git 파일·diff·stage/worktree 확인
+- 대화에서 질문을 보낸 시각과 최종 답변 시각, 실행 소요 시간 확인
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택
 - `~/.ssh/config`, 앱 저장 profile, `user@host[:port]` Quick Connect
 - host fingerprint와 password/passphrase/2FA prompt, SFTP 원격 폴더 탐색
@@ -170,6 +173,16 @@ Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행
 - 로컬 작업공간 내 준비된 Markdown과 KB ZIP의 명시적 KB 등록
 
 SSH remote workspace는 Direct, `ProxyJump`, OpenSSH config에서 해석한 `ProxyCommand`를 지원합니다. Agentic file/search/foreground terminal/Git은 선택한 canonical Linux 폴더에서 실행되며, 한 run이 끝나도 같은 SSH 연결을 계속 사용합니다. 연결은 다른 workspace로 전환하거나 `연결 끊기`를 누르거나 앱을 종료할 때 닫힙니다. v1에서는 원격 background process reattach, remote artifact preview, delegation, `execute_code`, worktree/PR 생성은 지원하지 않습니다.
+
+#### Git 관리
+
+**Agentic → 변경** 탭을 열면 브랜치와 태그, 커밋 그래프, 스테이징된 파일과 작업 폴더의 변경을 한 화면에서 볼 수 있습니다. `작업 폴더 열기`로 다른 저장소를 살펴봐도 Agentic의 작업 대상은 유지됩니다. SSH 저장소는 Agentic에서 먼저 연결하세요.
+
+1. 브랜치나 태그를 한 번 누르면 해당 커밋 기록이 표시됩니다. 실제 브랜치를 바꾸려면 현재 브랜치 메뉴에서 전환할 로컬 브랜치를 선택합니다.
+2. 파일을 선택해 변경 전후를 비교하고 원하는 파일만 스테이징합니다. 메시지를 입력하고 `Ctrl+Enter`를 누르면 스테이징한 내용만 커밋됩니다.
+3. `가져오기`로 원격 정보를 갱신합니다. `풀`은 빠른 전진(fast-forward)이 가능할 때만 진행합니다. `푸시`와 `커밋 후 푸시`는 확인 창에서 대상 브랜치를 확인한 뒤 실행합니다.
+
+[Git 관리 사용법](manual.md#git-관리)
 
 ### Admin
 
@@ -265,7 +278,9 @@ Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준
 
 **번들 Codex App Server**는 일반 Chat, RAG 답변, Wiki 초안 작성, Agentic의 AI 백엔드입니다. 앱이 로컬에서 프로세스를 시작하고 종료합니다. 모델 서버는 Responses API와 SSE를 지원해야 하며, Wiki 작성과 Agentic에는 도구 호출 지원도 필요합니다. [플랫폼별 Codex 런타임](docs/agentic-codex-runtime.md)
 
-Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 작업 히스토리·대화·변경·활동과 work inspector는 유지합니다. workspace의 `.agentic/policy.json`을 Codex 권한으로 전달하고 승인 버튼은 대기 중인 원래 요청에 응답합니다. 이전 엔진의 명령 replay, 시스템 프롬프트, 완료 심사 루프는 제거했습니다.
+Agentic 실행 전에는 작업공간 폴더를 선택합니다. 앱은 작업공간의 `.agentic/policy.json`과 `명령 실행 승인` 설정을 Codex에 적용합니다.
+
+> **기본값은 항상 승인입니다.** 기본 로컬 작업공간에서는 Codex가 별도 확인 없이 호스트 파일을 변경하고 명령을 실행하며 로컬 네트워크에 접근할 수 있습니다. 활성화된 MCP 도구도 허용 범위 안에서 자동 승인됩니다. 실행 요청을 직접 확인하려면 `검색과 실행 기본값 → 명령 실행 승인 → 사용자에게 확인`을 선택하고 저장하세요. 다음 실행부터 적용됩니다.
 
 Agentic은 RAG가 켜진 새 질문에서 기존 Wiki/MCP 검색 서비스를 호출하고 출처·제목·발췌를 Codex에 전달합니다. `계속` 같은 재개 지시는 저장된 대화에 바로 전달합니다. 작업용 MCP와 명시적으로 선택한 스킬은 Codex에 연결합니다.
 
@@ -273,7 +288,7 @@ Agentic의 작업 기록, Codex 대화, 첨부, 초안은 선택한 workspace의
 
 로컬 Agentic은 모델에 OS 이름과 Codex가 감지한 셸을 안내합니다. Windows의 기본 셸은 PowerShell입니다. SSH 작업공간에서도 Codex는 로컬에서 실행하며, 파일 작업은 SFTP로, 셸 명령은 원격 Linux의 `/bin/sh`로 처리합니다. 모델에는 원격 실행 환경을 별도로 명시합니다.
 
-설정·Windows 초기 실행 환경·권한·SSH·검증 범위는 [Codex 실행 엔진 안내](docs/agentic-codex-runtime.md)를 참고하세요.
+설정·Windows 초기 실행 환경·권한·SSH는 [Codex 실행 엔진 안내](docs/agentic-codex-runtime.md), 언어별 검사 범위와 검색 부분 결과 처리는 [로컬 검증 기준](docs/agentic-local-verification.md)을 참고하세요.
 
 ## 데스크톱 내부 통신
 
@@ -281,7 +296,7 @@ Chat·Agentic·Wiki 기능은 Electron IPC와 main process 내부 서비스를 �
 
 ## 데이터 저장 위치
 
-앱 데이터는 저장소 루트가 아니라 실행 파일 기준 data 폴더에 저장됩니다.
+설정, Chat 대화, Wiki 등 공용 데이터는 실행 파일 기준 `data/`에 저장됩니다. Agentic 작업 기록은 선택한 작업공간에 저장되므로 백업할 때 해당 폴더도 포함하세요.
 
 ```text
 dirname(process.execPath)/data
@@ -323,6 +338,7 @@ upstream token는 config JSON에 저장하지 않고 local AES-GCM secret file�
 │  ├─ app.ts                       # feature 조립과 bootstrap
 │  ├─ state.ts                     # renderer 상태 생성
 │  ├─ features/                    # chat, knowledge, agentic, admin, shell
+│  │  └─ agentic/git-workbench/    # 변경 탭의 Git 화면
 │  ├─ shared/                      # 공용 모델·작업·첨부·편집기·표시 유틸
 │  ├─ chat-markdown-viewer.tsx     # 채팅 Markdown viewer 원본
 │  ├─ index.html
@@ -355,6 +371,7 @@ upstream token는 config JSON에 저장하지 않고 local AES-GCM secret file�
 │  ├─ wikiSearchProjectionHost.ts  # search projection utility-process RPC
 │  ├─ mcpProcessHost.ts            # persistent MCP utility-process RPC
 │  ├─ agentic/                     # workspace-scoped Agentic runtime
+│  │  └─ gitManagement.ts          # 로컬·SSH Git 작업 공통 처리
 │  └─ workers/                     # RAG/import/search projection/MCP/embedding entrypoints
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
@@ -389,7 +406,7 @@ npm install
 npm run build
 ```
 
-Renderer 번들:
+TypeScript만 컴파일하려면 `npm run build:node`를 실행합니다. 렌더러 번들을 별도로 갱신하려면 다음 명령을 사용합니다.
 
 ```bash
 npm run build:renderer
@@ -411,6 +428,8 @@ npm run dist:linux
 ```
 
 ## 검증
+
+README 등 제품 문서의 버전, 링크, npm 명령과 설정 기준표는 `npm run smoke:docs`로 검사합니다. 설정이나 API 변경으로 [런타임 기준표](docs/runtime-reference.md)가 오래된 경우 `npm run docs:sync`로 다시 생성합니다.
 
 전체 smoke:
 
@@ -438,11 +457,14 @@ npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
 npm run smoke:agentic-rendering
 npm run smoke:agentic-workspace-ui
+npm run smoke:git-management
 npm run smoke:agentic-session-db
 npm run smoke:agentic-loop
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
 npm run smoke:chat-attachments
+npm run smoke:chat-request-policy
+npm run smoke:chat-focus-canvas
 npm run smoke:chat-attachment-paste-ui
 npm run smoke:conversation-find
 npm run smoke:html-preview
@@ -507,9 +529,9 @@ npm run rebuild:native
 
 Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL에는 `/v1` 또는 `/openai` 등 API 접두 경로까지 입력하고 `/models`, `/responses`는 제외합니다. 이전에 API 경로를 직접 변경했다면 고급 옵션도 확인합니다.
 
-### 답변이 mock처럼 보입니다
+### 모델 목록은 보이지만 답변이 생성되지 않습니다
 
-upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을 수 있습니다. Admin의 runtime status와 `data/logs/app.log`를 확인합니다.
+모델 목록 조회와 답변 생성은 서로 다른 경로를 사용합니다. 서버와 프록시가 `/responses` 요청과 SSE 스트림을 지원하는지 확인하세요. Wiki 작성이나 Agentic에서만 실패한다면 선택한 모델의 도구 호출 지원 여부도 확인하세요. 오류 기록은 `data/logs/app.log`에 남습니다.
 
 ### Wiki 검색 결과가 부족합니다
 
@@ -527,17 +549,10 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 가져온 자료와 작성 중 초안은 아직 검색 대상이 아닙니다. 같은 Wiki 편집기에서 내용을 확인하고 저장한 뒤 질문하세요. 이전 버전의 raw 문서는 출처 확인·백업 호환용으로 보존되며 별도 관리·승격 메뉴는 제공하지 않습니다.
 
-### 채팅 화면과 자료 범위
+### 첨부한 파일과 Wiki를 함께 참고하고 싶습니다
 
-Chat의 **내 지식 사용**을 켜면 저장된 지식과 허용된 검색 도구에서 근거를 찾습니다. 끄면 이전 대화 내용을 사용하되 새 지식 검색은 수행하지 않습니다. 이미지·텍스트 파일을 첨부한 질문은 **첨부 자료로 답변**으로 표시되며, 해당 질문에서는 지식 검색을 사용하지 않습니다.
+먼저 첨부 파일에 관해 질문한 뒤, 같은 대화에서 첨부 없이 **내 지식 사용**을 켜고 후속 질문을 보내세요. [채팅 화면과 자료 범위](docs/design/chat-redesign/README.md)
 
-검색 자료 수와 실시간 응답 표시는 **대화 설정 → 고급 설정**에 있습니다. ‘표준/넓게/좁게’는 검색에서 참고할 자료 수를 바꾸며 모델의 사고 수준이나 답변 길이를 변경하지 않습니다. 설정은 다음 질문부터 적용되고 새 대화에서도 이어서 사용합니다. 검색 진단 정보는 답변 본문 대신 **출처 → 검색 진단 정보**에서 확인할 수 있습니다.
-
-자세한 [채팅 기능 재검토와 화면 설계](docs/design/chat-redesign/README.md), 검증: `npm run smoke:chat-request-policy`, `npm run smoke:chat-focus-canvas`, `npm run smoke:chat-attachment-paste-ui`.
-
-
-로컬 Agentic의 언어 버전·검사 범위·검색 부분 결과 처리 기준: [docs/agentic-local-verification.md](docs/agentic-local-verification.md).
-
-모델 연결과 지원하는 생성 옵션은 [Codex 실행 엔진](docs/agentic-codex-runtime.md)을 참고하세요.
+### 원문 대조 결과에 같은 문장이 반복됩니다
 
 Knowledge 원문 대조 등에서 사용하는 Chat Completions 호환 클라이언트는 SSE 텍스트를 기본 `delta`로 조립합니다. 누적 텍스트를 보내는 호환 서버는 `upstream.modelOverrides[실제 모델 ID].streamTextMode`를 `"cumulative"`로 설정할 수 있습니다.

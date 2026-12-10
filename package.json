@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -166,6 +166,7 @@
     "smoke:agentic-workspace-required": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-workspace-required.js",
     "smoke:agentic-slash-commands": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-slash-commands.js",
     "smoke:agentic-git-diff": "npm run build:node && node build/scripts/smoke-agentic-git-diff.js",
+    "smoke:git-management": "npm run build:node && node build/scripts/smoke-git-management.js && node build/scripts/smoke-git-management-ui.js",
     "smoke:mcp-zip-streaming": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-mcp-zip-streaming.js",
     "smoke:bundled-playwright-mcp": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-bundled-playwright-mcp.js",
     "smoke:agentic-mcp-management": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-mcp-management.js",

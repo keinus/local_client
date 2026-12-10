@@ -2533,7 +2533,7 @@ function buildFocusedWorkspaceExpression(width) {
       const logRowCount = document.querySelectorAll('#agenticLogsPanel [data-agentic-log-kind]').length;
       document.getElementById('agenticCenterTab-changes').click();
       await waitFor(() => window.__agenticSmokeRender.snapshot().workspace?.centerView === 'changes');
-      await waitFor(() => document.querySelector('#agenticChangesPanel [data-agentic-git-file]'));
+      await waitFor(() => document.getElementById('agenticChangesPanel')?.shadowRoot?.querySelector('.toolbar'));
       return {
         width: ${width},
         initial,

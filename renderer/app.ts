@@ -164,6 +164,8 @@ agenticFeature = createAgenticFeature({
   focusElementWithoutScroll,
   saveStoredAgenticWorkspaceId,
   loadStoredAgenticWorkspaceId,
+  getTheme: () => shellFeature.getTheme(),
+  toggleTheme: () => shellFeature.applyTheme(shellFeature.getTheme() === 'dark' ? 'light' : 'dark'),
   AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
   readStoragePreference,

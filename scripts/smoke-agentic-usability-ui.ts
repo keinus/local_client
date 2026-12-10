@@ -1,11 +1,12 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { createHarness, waitFor, click, input, key, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
 const { fixture, longDraft } = require('./fixtures/agentic-usability');
 
 async function main() {
-  const h = await createHarness('agentic-usability');
+  const h = await createHarness('agentic-usability', { inspectMain: true });
   const c = h.client;
   const measurements = [];
   const checks = [];
@@ -158,18 +159,45 @@ async function main() {
     checks.push('Native Undo and Korean IME composition survive view/progress updates');
 
     await viewport(c,1440,900);
+    const gitRoot = path.join(h.isolated.portableDir, 'git-review');
+    fs.mkdirSync(gitRoot);
+    const git = (...args) => execFileSync('git', args, { cwd: gitRoot, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q');
+    fs.appendFileSync(path.join(gitRoot, '.git', 'info', 'exclude'), '\n.agentic/\n');
+    const file = path.join(gitRoot, 'review.txt');
+    fs.writeFileSync(file, 'before\n');
+    git('add', '--', 'review.txt');
+    git('-c', 'user.name=Agentic Smoke', '-c', 'user.email=smoke@example.invalid', '-c', 'commit.gpgSign=false',
+      '-c', 'core.hooksPath=' + path.join(gitRoot, '.git', 'no-hooks'), 'commit', '-q', '-m', 'Git review fixture');
+    fs.writeFileSync(file, 'after\n');
+    git('add', '--', 'review.txt');
+    const registry = path.resolve(__dirname, '../src/agentic/workspaceRegistry.js');
+    const workspace = await h.mainClient.evaluate(`process.mainModule.require(${JSON.stringify(registry)}).ensureAgenticWorkspace(${JSON.stringify(h.isolated.dataRoot)}, ${JSON.stringify(gitRoot)})`);
+    await seed({ ...fixture, workspaceId: workspace.id, workspaceRootLabel: workspace.root, workspaceDisplayName: workspace.displayName });
     await click(c,'#agenticCenterTab-changes');
-    await input(c,'#agenticGitCommitMessage','검토용 커밋 메시지');
-    const hit = await c.evaluate(`(() => {const e=document.querySelector('[data-agentic-git-action="commit"]');const r=e.getBoundingClientRect();return {hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),added:document.querySelectorAll('.agentic-diff-line.added').length,removed:document.querySelectorAll('.agentic-diff-line.removed').length};})()`);
+    const reviewRoot = "document.getElementById('agenticChangesPanel')?.shadowRoot";
+    await waitFor(c, `Boolean(${reviewRoot}?.querySelector('.file-main'))`);
+    await c.evaluate(`${reviewRoot}.querySelector('textarea').focus(); true;`);
+    await c.send('Input.insertText', { text: '검토용 커밋 메시지' });
+    await c.evaluate(`${reviewRoot}.querySelector('.file-main').click(); true;`);
+    await waitFor(c, `Boolean(${reviewRoot}.querySelector('.code-cell.add'))`);
+    const hit = await c.evaluate(`(() => {
+      const root = ${reviewRoot}, e = root.querySelector('.primary-commit'), r = e.getBoundingClientRect();
+      return {hit: !e.disabled && e.contains(root.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+        added: root.querySelectorAll('.code-cell.add code').length, removed: root.querySelectorAll('.code-cell.del code').length};
+    })()`);
     assert(hit.hit && hit.added && hit.removed,'Git commit overlap/diff rendering: '+JSON.stringify(hit));
     const detailContrast = await c.evaluate(`(() => {
       const lum=rgb=>rgb.slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
       const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d');
       const pixel=(base,overlay)=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=base;ctx.fillRect(0,0,1,1);if(overlay){ctx.fillStyle=overlay;ctx.fillRect(0,0,1,1);}return [...ctx.getImageData(0,0,1,1).data];};
-      const pre=document.querySelector('.agentic-git-diff');const name=document.querySelector('.chat-attachment-name');
-      return [...pre.querySelectorAll('.agentic-diff-line')].concat(name).map(e=>{const style=getComputedStyle(e);const base=getComputedStyle(e===name?e.closest('.chat-attachment-chip'):pre).backgroundColor;const fg=lum(pixel(style.color));const bg=lum(pixel(base,style.backgroundColor));return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);});
+      const root = ${reviewRoot};
+      return [...root.querySelectorAll('.code-cell.add code, .code-cell.del code')].map(e=>{
+        const fg=lum(pixel(getComputedStyle(e).color));const bg=lum(pixel(getComputedStyle(e.parentElement).backgroundColor));
+        return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);
+      });
     })()`);
-    assert(detailContrast.every(value=>value>=4.5),'Light diff/attachment contrast: '+JSON.stringify(detailContrast));
+    assert(detailContrast.every(value=>value>=4.5),'Light diff contrast: '+JSON.stringify(detailContrast));
     await h.capture('git-review');
     await click(c,'#agenticInspectorToggle');
     assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector did not open');

@@ -437,9 +437,7 @@ async function checkNavigationBehavior() {
     set innerHTML(value) {
       menuHtml = value;
       menuWrites += 1;
-      menuButtons = value
-        ? ['workspace', 'agentic', 'knowledge', 'admin'].map(menuButton)
-        : [];
+      menuButtons = Array.from(value.matchAll(/data-view="([^"]+)"/g), (match) => menuButton(match[1]));
     },
     querySelectorAll(selector) {
       calls.push(`menu:query:${selector}`);
@@ -572,6 +570,8 @@ async function checkNavigationBehavior() {
     `workspace navigation rendered inactive features:${JSON.stringify(calls)}`
   );
   assertSubsequence(calls, ['after:2', 'sync-find:false'], 'workspace find sync order changed');
+  assert(menuButtons.map((button) => button.dataset.view).join(',') === 'workspace,agentic,knowledge,admin',
+    'Git management must live in Agentic rather than primary navigation');
 
   state.view = 'knowledge';
   allowNavigation = false;
@@ -663,6 +663,47 @@ async function checkNavigationBehavior() {
   };
   navigation.resizePromptElement(shortPrompt);
   assert(shortReads === 1 && shortPrompt.style.height === '160px' && shortPrompt.style.overflowY === 'hidden', 'short prompt sizing changed');
+}
+
+async function checkGitWorkspaces() {
+  const { createGitWorkspaceAdapter } = loadRendererModule(repoRoot, 'renderer/shared/git-workspaces.ts');
+  const local = { id: 'local', kind: 'local', displayName: 'app', rootLabel: 'D:/app' };
+  const remote = { id: 'ssh', kind: 'ssh', displayName: 'app', rootLabel: '/app', connectionState: 'connected' };
+  const chosen = { id: 'other', kind: 'local', displayName: 'other', rootLabel: 'D:/other' };
+  const state = { agenticWorkspaceId: remote.id, agenticThreadId: 'active-thread' };
+  let workspaces = [local, remote];
+  let storedId = local.id;
+  let canceled = false;
+  const api = {
+    listAgenticWorkspaces: async (options) => {
+      assert(options.gitOnly === true, 'Git must include folders opened for this session');
+      return { ok: true, workspaces };
+    },
+    selectAgenticWorkspace: async (options) => {
+      assert(options.gitOnly === true, 'Git should not create Agentic metadata in the selected folder');
+      return { canceled, workspace: canceled ? null : chosen };
+    }
+  };
+  const adapter = createGitWorkspaceAdapter({
+    state,
+    getAppApi: () => api,
+    loadStoredAgenticWorkspaceId: () => storedId
+  });
+  const initial = await adapter.listWorkspaces();
+  assert(initial.workspaceId === remote.id && initial.workspaces.length === 2,
+    'Git must initially use the active workspace and retain SSH entries');
+  assert((await adapter.listWorkspaces(local.id)).workspaceId === local.id, 'Git lost its independent repository selection');
+  assert((await adapter.browseWorkspace()).id === chosen.id, 'Git folder picker did not return the registered workspace');
+  canceled = true;
+  assert((await adapter.browseWorkspace()) === null, 'Canceling the folder picker must leave the selection alone');
+  assert(state.agenticWorkspaceId === remote.id && state.agenticThreadId === 'active-thread', 'Git changed Agentic selection');
+  state.agenticWorkspaceId = '';
+  storedId = remote.id;
+  assert((await adapter.listWorkspaces()).workspaceId === remote.id, 'Git opened before Agentic restore lost the saved workspace');
+  workspaces = [local];
+  assert((await adapter.listWorkspaces('removed')).workspaceId === local.id, 'Removed Git workspace should fall back to a registered one');
+  workspaces = [];
+  assert((await adapter.listWorkspaces(local.id)).workspaceId === '', 'Git must not act on a stale workspace ID');
 }
 
 async function checkNextPaintFallback() {
@@ -1161,6 +1202,7 @@ function checkShellFacadeDelegation() {
   const document = {
     documentElement: { classList: { toggle() {}, add() {} }, dataset: {}, style: {} },
     body: {
+      dataset: {},
       classList: { toggle() {}, contains() { return false; } },
       setAttribute() {},
       removeAttribute() {}
@@ -1207,6 +1249,7 @@ async function main() {
   checkConversationFindBehavior();
   checkNavigationConstruction();
   await checkNavigationBehavior();
+  await checkGitWorkspaces();
   await checkNextPaintFallback();
   checkShutdownConstruction();
   checkShutdownBehavior();

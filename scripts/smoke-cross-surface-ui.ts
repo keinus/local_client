@@ -680,6 +680,23 @@ function assertKnowledgeEvidence(evidence, label, themeName) {
   assert(evidence.color === theme.rootColor, `${label} text color changed: ${evidence.color}`);
 }
 
+function createGitFixture(isolated) {
+  const root = path.join(isolated.portableDir, 'git-workspace');
+  fs.mkdirSync(root);
+  const env = { ...isolated.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(isolated.portableDir, 'no-global') };
+  function git(...args) {
+    const result = spawnSync('git', args, { cwd: root, env, encoding: 'utf8', windowsHide: true });
+    assert(result.status === 0, 'Git fixture failed: ' + (result.stderr || result.error));
+  }
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(root, 'note.txt'), 'before\n');
+  fs.writeFileSync(path.join(root, '.gitignore'), '.agentic/\n');
+  git('add', '--', 'note.txt', '.gitignore');
+  git('-c', 'user.name=Git UI Smoke', '-c', 'user.email=git-ui@example.invalid', 'commit', '-q', '-m', 'Git UI fixture');
+  fs.writeFileSync(path.join(root, 'note.txt'), 'after\n');
+  require('../src/agentic/workspaceRegistry').ensureAgenticWorkspace(isolated.dataRoot, root);
+}
+
 async function runCrossSurface(port) {
   await waitForDebugger(port);
   const page = await pickPageTarget(port);
@@ -726,6 +743,38 @@ async function runCrossSurface(port) {
       await sleep(150);
     }
     assert(fixtureReady, 'renderer did not restore the shell and theme controls after fixture reload');
+    if (process.argv.includes('--launch-isolated')) {
+      const gitReady = await client.evaluate(`(async () => {
+        document.querySelector('#menu [data-view="agentic"]').click();
+        for (let i = 0; i < 80; i += 1) {
+          const tab = document.getElementById('agenticCenterTab-changes');
+          if (tab?.getClientRects().length && tab.getAttribute('aria-selected') !== 'true') tab.click();
+          const panel = document.getElementById('agenticChangesPanel');
+          const root = panel?.shadowRoot;
+          if (root?.querySelector('.detail-body h3')?.textContent === 'Git UI fixture' &&
+            root.querySelector('.detail-file') && root.querySelector('.change-file')) {
+            const visible = !document.querySelector('#menu [data-view="git"]') && document.body.dataset.activeView === 'agentic' &&
+              !panel.hidden && !root.querySelector('[role="alert"]') && root.querySelector('.toolbar')?.clientHeight > 0 &&
+              root.querySelector('.change-file').textContent.includes('note.txt') &&
+              typeof window.appApi.runAgenticGitAction === 'function';
+            const stage = root.querySelector('[aria-label="note.txt 스테이징"]');
+            if (!visible || !stage || stage.disabled) return false;
+            stage.click();
+            for (let step = 0; step < 70; step += 1) {
+              if (root.querySelector('[aria-label="note.txt 스테이징 해제"]')) {
+                document.getElementById('agenticCenterTab-conversation').click();
+                return panel.hidden && !document.getElementById('agenticConversationPanel').hidden;
+              }
+              await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return false;
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return false;
+      })()`);
+      assert(gitReady, 'Agentic Changes must open before a run, stage a file and return to Conversation');
+    }
 
     for (const themeName of Object.keys(THEMES)) {
       const themeApplied = await client.evaluate(`
@@ -892,6 +941,12 @@ async function main() {
 
   const port = await findFreePort();
   const isolated = await createIsolatedElectronEnv(portablePrefix);
+  try {
+    createGitFixture(isolated);
+  } catch (error) {
+    await cleanupPortableDir(isolated.portableDir);
+    throw error;
+  }
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
     cwd: repoRoot,
     env: {

@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.8.1` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.8.3` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -27,6 +27,7 @@
 | 기능 | 입력과 처리 | 사용자에게 남는 결과 | 구현 근거 |
 | --- | --- | --- | --- |
 | Chat | 모델·질문·대화 이력과 선택적 RAG/첨부로 요청 | 응답, reasoning, thread history, citation·trace | `renderer/features/chat/`, `src/chatService.ts`, `src/historyStore.ts` |
+| Agentic 변경 | 작업 공간 ID와 참조, 커밋 ID, 파일 경로로 이력과 변경 조회 | 커밋 그래프, 파일 비교, 스테이징·커밋 및 원격 동기화 결과 | `renderer/features/agentic/git-workbench/index.tsx`, `src/agentic/gitManagement.ts`, `src/ipc/registerAgenticWorkspaceIpc.ts` |
 | Knowledge 작성 | 제목·Markdown·태그·요약을 공통 편집기에서 저장 | Wiki 문서와 revision, 검색 갱신 queue | `renderer/features/knowledge/editor.ts`, `src/wikiStore.ts` |
 | 자료 가져오기 | 텍스트·Markdown·DOCX·PDF·HTML·이미지·붙여넣기·URL·자료 폴더 | 입력 스냅샷, 첨부, 수정 가능한 Wiki 초안 | `src/knowledge/importService.ts`, `src/knowledge/documentParser.ts`, `src/knowledge/importSources.ts` |
 | AI 구성·검수 | 원문 순서에 따른 v5 Wiki 초안 작성, 사용자 선택에 따른 원문 대조 | 편집 가능한 Wiki 초안, 크기 검증, 명시적 저장 | `src/knowledge/wikiAgentRunner.ts`, `src/knowledge/wikiAgentTools.ts`, `src/knowledge/importService.ts` |

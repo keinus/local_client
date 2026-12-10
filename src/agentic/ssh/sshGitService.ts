@@ -1,25 +1,30 @@
 const path = require('node:path');
 const { parseShortStatus } = require('../gitStatus');
 const { unbornHeadEmptyTree } = require('../gitService');
+const {
+  normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
+  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees
+} = require('../gitManagement');
 const { shQuote, isRemoteConnectionLoss, remoteOperationAmbiguous } = require('./sshWorkspaceBackend');
 
-function normalizePathspecs(input: any = {}) {
-  const source = Array.isArray(input.paths) ? input.paths : Array.isArray(input.files) ? input.files : [input.path || input.file].filter(Boolean);
-  return [...new Set<string>(source.map((value) => {
-    const file = String(value || '');
-    if (path.posix.isAbsolute(file) || file === '..' || file.startsWith('../') || file.includes('/../')) throw new Error('git_path_escape');
-    if (file === '.git' || file.startsWith('.git/')) throw new Error('git_internal_path_not_allowed');
-    return file;
-  }).filter(Boolean))];
-}
-
-async function readGit(input, args) {
-  await input.backend.ensureReady(input.signal);
-  return input.backend.exec({ command: `git ${args.map(shQuote).join(' ')} </dev/null`, cwd: '.',
-    timeoutMs: input.options?.timeoutMs || 30000, maxOutputBytes: input.options?.maxChars || 120000, readOnly: true }, input.signal);
+async function readGit(input, args, options: any = {}) {
+  const maxOutputBytes = Math.max(1000, Math.min(120000, Number(options.maxChars) || 120000));
+  // The SSH transport keeps the tail for terminal output. Git records need the prefix.
+  const chunks = [];
+  let bytes = 0;
+  const result = await input.backend.exec({
+    command: `git ${args.map(shQuote).join(' ')} </dev/null`, cwd: '.', timeoutMs: 30000, maxOutputBytes, readOnly: true,
+    onStdout(chunk) {
+      if (bytes < maxOutputBytes) chunks.push(chunk.subarray(0, maxOutputBytes - bytes));
+      bytes += chunk.length;
+    }
+  }, input.signal);
+  if (!chunks.length) return result;
+  return { ...result, stdout: Buffer.concat(chunks).toString('utf8'), truncated: bytes > maxOutputBytes };
 }
 
 async function hasWorkspaceRepository(input) {
+  await input.backend.ensureReady(input.signal);
   const probe = await readGit(input, ['rev-parse', '--show-toplevel']);
   if (!probe.ok) return false;
   if (String(probe.stdout || '').split(/\r?\n/)[0].trim() !== input.backend.root) throw new Error('git_repo_outside_workspace');
@@ -28,94 +33,87 @@ async function hasWorkspaceRepository(input) {
 
 async function getSshGitStatus(input: any = {}) {
   if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, code: 'git_repo_required', error: 'git_repo_required', canInit: true };
-  const branch = await readGit(input, ['branch', '--show-current']);
-  const status = await readGit(input, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']);
+  const [branch, head, status, tracking] = await Promise.all([
+    readGit(input, ['branch', '--show-current']),
+    readGit(input, ['rev-parse', '--verify', 'HEAD']),
+    readGit(input, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']),
+    upstreamInfo(readGit.bind(null, input))
+  ]);
   if (!status.ok) return { ok: false, isRepo: true, error: status.stderr || 'git_status_failed' };
   const firstRecord = String(status.stdout || '').split('\0')[0];
   const files = parseShortStatus(status.stdout);
-  return { ok: true, isRepo: true, branch: String(branch.stdout || '').trim(),
-    branchLine: firstRecord.startsWith('## ') ? firstRecord.slice(3) : '', files, clean: files.length === 0,
+  return { ok: true, isRepo: true, branch: String(branch.stdout || '').trim() || 'detached',
+    sha: String(head.stdout || '').trim(), ...tracking, truncated: !!status.truncated,
+    branchLine: firstRecord.startsWith('## ') ? firstRecord.slice(3) : '', files, clean: files.length === 0 && !status.truncated,
     counts: { files: files.length, staged: files.filter((file) => file.staged).length,
       unstaged: files.filter((file) => file.unstaged).length, untracked: files.filter((file) => file.untracked).length, dirty: files.length } };
+}
+
+async function getSshGitHistory(input: any = {}) {
+  if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, error: 'git_repo_required' };
+  return readGitHistory(readGit.bind(null, input), input.options);
+}
+
+async function getSshGitCommit(input: any = {}) {
+  if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, error: 'git_repo_required' };
+  return readGitCommit(readGit.bind(null, input), input.options);
 }
 
 async function getSshGitDiff(input: any = {}) {
   if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, code: 'git_repo_required', error: 'git_repo_required' };
   const options = input.options || {};
   const scope = String(options.scope || 'unstaged').trim().toLowerCase();
+  const paths = normalizePathspecs(options);
+  if (scope === 'commit' || scope === 'untracked') {
+    return readFileDiff(readGit.bind(null, input), options, scope, paths, async file => {
+      const target = await input.backend.resolvePath(file, 'read', { regularFile: true, signal: input.signal });
+      if (target.canonicalPath !== path.posix.join(input.backend.root, file)) throw new Error('git_path_not_allowed');
+    });
+  }
   const fromHead = ['head', 'all', 'last_run'].includes(scope);
-  const args = ['diff', '--no-color'];
+  const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
   if (scope === 'staged') args.push('--cached');
   if (fromHead) args.push('HEAD');
-  if (scope === 'branch') args.push(String(options.base || options.baseRef || 'HEAD'));
-  const paths = normalizePathspecs(options);
-  args.push('--', ...paths);
-  let result = await readGit(input, args);
+  if (scope === 'branch') args.push(safeBaseRef(String(options.base || options.baseRef || 'HEAD')));
+  args.push('--', ...literalPaths(paths));
+  let result = await readGit(input, args, options);
   let note = scope === 'last_run' ? 'last_run_baseline_unavailable_using_HEAD' : '';
   if (fromHead && !result.ok) {
     const emptyTree = await unbornHeadEmptyTree(probe => readGit(input, probe));
     if (emptyTree) {
-      result = await readGit(input, ['diff', '--no-color', emptyTree, '--', ...paths]);
+      result = await readGit(input, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', emptyTree, '--', ...literalPaths(paths)], options);
       note = 'unborn_HEAD_using_empty_tree';
     }
   }
-  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: false, note };
+  return { ok: result.ok, isRepo: true, scope, diff: result.stdout || '', stderr: result.stderr || '', truncated: !!result.truncated, note };
 }
 
 async function listSshGitWorktrees(input: any = {}) {
-  const result: any = await input.backend.exec({
-    command: "git rev-parse --show-toplevel >/dev/null 2>&1 && git worktree list --porcelain",
-    cwd: '.',
-    timeoutMs: 15000,
-    maxOutputBytes: 120000,
-    readOnly: true
-  }, input.signal);
-  if (!result.ok) return { ok: false, isRepo: false, code: 'git_repo_required', worktrees: [] };
-  const worktrees = [];
-  let current: any = null;
-  for (const line of String(result.stdout || '').split(/\r?\n/)) {
-    if (!line.trim()) {
-      if (current) worktrees.push(current);
-      current = null;
-      continue;
-    }
-    const [key, ...rest] = line.split(' ');
-    const value = rest.join(' ');
-    if (key === 'worktree') {
-      if (current) worktrees.push(current);
-      current = { path: value, head: '', branch: '', detached: false, bare: false };
-    } else if (current && key === 'HEAD') current.head = value;
-    else if (current && key === 'branch') current.branch = value.replace(/^refs\/heads\//, '');
-    else if (current && key === 'detached') current.detached = true;
-    else if (current && key === 'bare') current.bare = true;
-  }
-  if (current) worktrees.push(current);
-  return { ok: true, isRepo: true, repoRoot: input.backend.root, worktrees };
+  if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, code: 'git_repo_required', worktrees: [] };
+  const result = await readGit(input, ['worktree', 'list', '--porcelain', '-z']);
+  return { ok: result.ok, isRepo: true, repoRoot: input.backend.root,
+    worktrees: parseGitWorktrees(result.stdout), stderr: result.stderr || '' };
 }
 
 async function runSshGitAction(input: any = {}) {
+  if (!await hasWorkspaceRepository(input)) return { ok: false, isRepo: false, error: 'git_repo_required' };
   const options = input.options && typeof input.options === 'object' ? input.options : {};
   const action = String(options.action || '').trim().toLowerCase();
   const paths = normalizePathspecs(options);
-  let command = '';
-  const pathArgs = paths.map(shQuote).join(' ');
-  if (action === 'stage') command = options.all === true ? 'git add -A' : `git add -- ${pathArgs}`;
-  else if (action === 'unstage') command = options.all === true ? 'git reset -- HEAD' : `git reset -- HEAD -- ${pathArgs}`;
-  else if (action === 'revert') command = options.all === true ? 'git restore --worktree .' : `git restore --worktree -- ${pathArgs}`;
-  else if (action === 'commit') {
+  const read = readGit.bind(null, input);
+  let args = await gitActionArgs(read, action, options, paths);
+  if (action === 'commit') {
     const message = String(options.message || '').trim();
     if (!message) throw new Error('git_commit_message_required');
-    command = `git commit -m ${shQuote(message)}`;
-  } else if (action === 'push') {
-    const remote = String(options.remote || '').trim();
-    const branch = String(options.branch || '').trim();
-    command = `git push${remote ? ` ${shQuote(remote)}` : ''}${branch ? ` ${shQuote(branch)}` : ''}`;
-  } else {
-    throw new Error(`ssh_git_action_unsupported:${action}`);
+    args = ['commit', '-m', message.slice(0, 4000)];
   }
+  if (!args) throw new Error(`ssh_git_action_unsupported:${action}`);
+  const write = command => input.backend.exec({
+    command: `git ${command.map(shQuote).join(' ')} </dev/null`, cwd: '.', timeoutMs: 120000, maxOutputBytes: 120000
+  }, input.signal);
   let result: any;
   try {
-    result = await input.backend.exec({ command, cwd: '.', timeoutMs: 120000, maxOutputBytes: 120000 }, input.signal);
+    result = await runGitActionCommand(read, write, action, options, args);
   } catch (err) {
     if (isRemoteConnectionLoss(err)) throw remoteOperationAmbiguous(err);
     throw err;
@@ -134,6 +132,8 @@ async function initSshGitRepository(input: any = {}) {
 
 module.exports = {
   getSshGitStatus,
+  getSshGitHistory,
+  getSshGitCommit,
   getSshGitDiff,
   listSshGitWorktrees,
   runSshGitAction,

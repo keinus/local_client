@@ -10,6 +10,7 @@ function loadRendererModule(repoRoot, relativePath, globals = {}) {
     format: 'cjs',
     platform: 'node',
     target: 'node20',
+    loader: { '.css': 'text' },
     write: false,
     logLevel: 'silent'
   });

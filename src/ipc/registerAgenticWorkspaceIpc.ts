@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const { BrowserWindow, dialog, shell } = require('electron');
 const path = require('node:path');
 const {
@@ -13,6 +14,8 @@ const { targetPublicProjection: targetPublicSshTarget } = require('../agentic/ss
 const { vscodeRemoteUri } = require('../agentic/ssh/vscodeRemoteUri');
 const {
   getSshGitStatus,
+  getSshGitHistory,
+  getSshGitCommit,
   getSshGitDiff,
   listSshGitWorktrees,
   runSshGitAction,
@@ -26,6 +29,8 @@ const {
 const { saveWorkspacePolicy } = require('../agentic/workspacePolicy');
 const {
   getGitStatus,
+  getGitHistory,
+  getGitCommit,
   getGitDiff,
   executeGitAction,
   listGitWorktrees,
@@ -46,11 +51,30 @@ function vscodeFileUriForPath(targetPath) {
 }
 
 function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenticDrafts }) {
+  // Native folder picks grant access only to Git handlers and only for this app session.
+  const gitFolders = new Map<string, any>();
+
+  function gitWorkspace(payload) {
+    const id = asString(asObject(payload), 'workspaceId', '', 160).trim();
+    if (!id) throw new Error('workspace_required');
+    const selected = gitFolders.get(id);
+    if (selected) {
+      if (fs.realpathSync.native(selected.root) !== selected.root) throw new Error('workspace_root_changed');
+      return selected;
+    }
+    const workspace = getAgenticWorkspace(dataRoot, id);
+    if (!workspace) throw new Error('workspace_unknown');
+    return workspace;
+  }
+
   function agenticWorkspaceRootFromPayload(payload) {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    return localWorkspaceRoot(getAgenticWorkspace(dataRoot, workspaceId));
+  }
+
+  function localWorkspaceRoot(workspace) {
     if (!workspace?.root) throw new Error('workspace_unknown');
     if (workspace.kind === 'ssh') throw new Error('ssh_workspace_local_path_unavailable');
     const targetPath = path.resolve(workspace.root);
@@ -139,6 +163,15 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     if (result.canceled || !result.filePaths?.[0]) {
       return { canceled: true, workspace: null };
     }
+    if (p.gitOnly === true) {
+      const root = fs.realpathSync.native(result.filePaths[0]);
+      const existing = listAgenticWorkspaces(dataRoot).find(w => w.kind !== 'ssh' && w.root === root);
+      if (existing) return { canceled: false, workspace: publicAgenticWorkspace(existing) };
+      const id = 'git_' + createHash('sha256').update(root).digest('hex').slice(0, 24);
+      const workspace = { id, root, rootLabel: root, displayName: path.basename(root) || root, kind: 'local' };
+      gitFolders.set(id, workspace);
+      return { canceled: false, workspace: publicAgenticWorkspace(workspace) };
+    }
     const workspace = ensureAgenticWorkspace(dataRoot, result.filePaths[0]);
     return {
       canceled: false,
@@ -146,10 +179,15 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     };
   });
 
-  ipcMain.handle('agentic:list-workspaces', async () => {
+  ipcMain.handle('agentic:list-workspaces', async (_event, payload) => {
+    const workspaces = listAgenticWorkspaces(dataRoot);
+    if (asObject(payload).gitOnly === true) {
+      const registered = new Set(workspaces.map(w => w.root));
+      workspaces.push(...[...gitFolders.values()].filter(w => !registered.has(w.root)));
+    }
     return {
       ok: true,
-      workspaces: listAgenticWorkspaces(dataRoot).map((workspace) => ({
+      workspaces: workspaces.map((workspace) => ({
         ...publicAgenticWorkspace(workspace),
         ...(workspace.kind === 'ssh' ? { connectionState: sshConnections.status(workspace.id).state } : {})
       }))
@@ -287,58 +325,44 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     };
   });
 
-  ipcMain.handle('agentic:git-status', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await getSshGitStatus({ dataRoot, workspace, backend });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    return await getGitStatus(targetPath);
-  });
+  function gitRead(local, remote) {
+    return async (_event, payload) => {
+      const options = asObject(payload);
+      const workspace = gitWorkspace(options);
+      if (workspace.kind === 'ssh') {
+        const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: options.gitOnly === true });
+        return remote({ dataRoot, workspace, backend, options });
+      }
+      return local(localWorkspaceRoot(workspace), options);
+    };
+  }
 
-  ipcMain.handle('agentic:git-diff', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await getSshGitDiff({ dataRoot, workspace, backend, options: p });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(p);
-    return await getGitDiff(targetPath, p);
-  });
+  ipcMain.handle('agentic:git-status', gitRead(getGitStatus, getSshGitStatus));
+  ipcMain.handle('agentic:git-history', gitRead(getGitHistory, getSshGitHistory));
+  ipcMain.handle('agentic:git-commit', gitRead(getGitCommit, getSshGitCommit));
+  ipcMain.handle('agentic:git-diff', gitRead(getGitDiff, getSshGitDiff));
 
-  ipcMain.handle('agentic:git-worktrees', async (_event, payload) => {
-    const p = asObject(payload);
-    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
-    if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
-      return await listSshGitWorktrees({ dataRoot, workspace, backend });
-    }
-    const targetPath = agenticWorkspaceRootFromPayload(payload);
-    return await listGitWorktrees(targetPath);
-  });
+  ipcMain.handle('agentic:git-worktrees', gitRead(
+    (root, p) => listGitWorktrees(root, { dataRoot, workspaceId: p.workspaceId.trim() }), listSshGitWorktrees
+  ));
 
   ipcMain.handle('agentic:git-action', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     if (!workspaceId) throw new Error('workspace_required');
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    const workspace = gitWorkspace(p);
     if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: p.gitOnly === true });
       return await runSshGitAction({ dataRoot, workspace, backend, options: p });
     }
-    const targetPath = agenticWorkspaceRootFromPayload(p);
+    const targetPath = localWorkspaceRoot(workspace);
     return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
   });
 
   ipcMain.handle('agentic:git-init', async (event, payload) => {
     const p = asObject(payload);
-    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
-    if (!workspace) throw new Error('workspace_unknown');
-    const targetPath = workspace.kind === 'ssh' ? workspace.rootLabel : agenticWorkspaceRootFromPayload(p);
+    const workspace = gitWorkspace(p);
+    const targetPath = workspace.kind === 'ssh' ? workspace.rootLabel : localWorkspaceRoot(workspace);
     const win = BrowserWindow.fromWebContents(event.sender);
     const confirmation = win
       ? await dialog.showMessageBox(win, {
@@ -363,7 +387,7 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
         });
     if (confirmation.response !== 1) return { ok: false, canceled: true, initialized: false };
     if (workspace.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace);
+      const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: p.gitOnly === true });
       return await initSshGitRepository({ dataRoot, workspace, backend });
     }
     return await initGitRepository(targetPath, {

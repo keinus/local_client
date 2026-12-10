@@ -13,6 +13,7 @@ function createAgenticView(dependencies: any = {}) {
     transcript,
     transcriptView,
     git,
+    syncGitWorkbench,
     workspace,
     runWorkspaceView,
     executionLogView,
@@ -58,7 +59,7 @@ function createAgenticView(dependencies: any = {}) {
     renderMessages: renderAgenticMessages,
     bindOutputScroll: bindAgenticOutputScroll
   } = transcriptView;
-  const { renderAgenticGitView, renderAgenticReviewGit, renderAgenticDiffPreview } = git;
+  const { renderAgenticReviewGit, renderAgenticDiffPreview } = git;
   const {
     selectedAgenticRun,
     activeAgenticRun,
@@ -596,8 +597,7 @@ function createAgenticView(dependencies: any = {}) {
       template.innerHTML = markup;
       syncPanelChildren(panel, Array.from(panel.childNodes), Array.from(template.content.childNodes));
     }
-    const changes = host.querySelector('#agenticChangesPanel:not([hidden])');
-    if (changes) syncContents(changes, renderAgenticGitView(hasWorkspace));
+    syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
     const review = host.querySelector('[data-agentic-review-git]');
     if (review) syncContents(review, renderAgenticReviewGit(hasWorkspace, { inlinePreview: review.dataset.agenticReviewGit === 'inline' }));
     const dock = host.querySelector('[data-agentic-diff-dock]:not([hidden])');
@@ -1046,9 +1046,9 @@ function createAgenticView(dependencies: any = {}) {
       ? keepEditor ? document.getElementById('agenticMessages') : detachAgenticMessagesForViewRender()
       : null;
     const preservedLog = !keepEditor && executionLogView?.detach(run);
-    const centerView = run && ['document', 'changes', 'conversation', 'verification', 'logs'].includes(String(state.agenticCenterView || ''))
-      ? String(state.agenticCenterView)
-      : 'conversation';
+    const centerView = state.agenticCenterView === 'changes' ||
+      (run && ['document', 'verification', 'logs'].includes(state.agenticCenterView))
+      ? state.agenticCenterView : 'conversation';
     const runStatus = String(run?.status || '').trim().toLowerCase();
     const historyDocked = agenticHistoryDocked();
     const historyExpanded = hasWorkspace && (historyDocked ? !state.agenticHistoryCollapsed : state.agenticTaskInboxOpen);
@@ -1089,7 +1089,7 @@ function createAgenticView(dependencies: any = {}) {
           })}
           <div class="agentic-center-stage">
             <section id="agenticDocumentPanel" role="tabpanel" aria-labelledby="agenticCenterTab-document" data-agentic-center-panel="document" ${centerView === 'document' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticWorkDocument(run)}</section>
-            <section id="agenticChangesPanel" role="tabpanel" aria-labelledby="agenticCenterTab-changes" data-agentic-center-panel="changes" ${centerView === 'changes' ? '' : 'hidden'}>${renderAgenticGitView(hasWorkspace)}</section>
+            <section id="agenticChangesPanel" role="tabpanel" aria-labelledby="agenticCenterTab-changes" data-agentic-center-panel="changes" ${centerView === 'changes' ? '' : 'hidden'}></section>
             <section id="agenticConversationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-conversation" data-agentic-center-panel="conversation" ${centerView === 'conversation' ? '' : 'hidden'}>${renderAgenticAnswerViewer({ hasWorkspace })}</section>
             <section id="agenticVerificationPanel" role="tabpanel" aria-labelledby="agenticCenterTab-verification" data-agentic-center-panel="verification" ${centerView === 'verification' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticVerificationView(run, verification)}</section>
             <section id="agenticLogsPanel" role="tabpanel" aria-labelledby="agenticCenterTab-logs" data-agentic-center-panel="logs" ${centerView === 'logs' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticCommandLog(run)}</section>
@@ -1102,6 +1102,7 @@ function createAgenticView(dependencies: any = {}) {
     if (keepEditor) updateShellKeepingEditor(host, html, Boolean(preservedMessages));
     else if (host.querySelector('[data-agentic-ssh-sheet]')) host.querySelector('[data-agentic-workspace-shell]').outerHTML = html;
     else host.innerHTML = html;
+    syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
     executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run), verification.completion);
     const placeholderPrompt = document.getElementById('agenticTaskPrompt');
     const retainedPrompt = promptNodes.get(draftKey);
