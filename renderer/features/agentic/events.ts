@@ -165,6 +165,12 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       host.querySelector(`[data-agentic-review-tab="${tab}"]`)?.focus();
       return;
     }
+    const documentFile = target?.closest?.('[data-agentic-document-file]');
+    if (documentFile) {
+      const file = state.agenticGitStatus?.files?.find(row => row.path === documentFile.dataset.agenticDocumentFile);
+      if (file) actions.openGitDiff(file.path, file.staged && !file.unstaged ? 'staged' : 'unstaged');
+      return;
+    }
     const reviewFile = target?.closest?.('[data-agentic-review-file]');
     if (reviewFile) {
       event.preventDefault();
@@ -484,7 +490,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const selectedModel = String(event.target.value || '').trim();
     if (!actions.agenticCapableModelRecords().some((row) => row.id === selectedModel)) return;
     actions.setAgenticModel(selectedModel);
-    actions.render();
+    actions.render({ preserveMessages: true });
   });
   host.addEventListener('keydown', (event) => {
     if (event.isComposing || Number(event.keyCode) === 229 || event.target?.dataset?.composing === 'true') return;

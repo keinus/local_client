@@ -46,6 +46,7 @@ async function checkFollowUpRaces() {
   });
   const followUps = createDesktopFollowUps({ runs, publish: () => {},
     startRun: async (input) => {
+      assert.equal(input.model, 'model-2', 'start with the model selected at queue time');
       requested.push(input.runId);
       runs.start({ run: baseRun(input.runId), executeOptions: { kind: 'queued' } });
     }
@@ -54,7 +55,8 @@ async function checkFollowUpRaces() {
   const question = baseRun('question');
   const queueState = () => followUps.snapshot(question.workspaceId).threads[0];
   runs.start({ run: question, executeOptions: { kind: 'question' } });
-  firstQueuedId = followUps.enqueue(question, input, true);
+  firstQueuedId = followUps.enqueue(question, { ...input, model: 'model-2' }, true);
+  assert.equal(queueState().items[0].model, 'model-2');
   await runs.waitForRun('question');
   assert.equal(queueState().paused, 'needs_reply');
   await assert.rejects(followUps.change(question, 'resume', ''), /agentic_follow_up_reply_required/);
@@ -66,6 +68,7 @@ async function checkFollowUpRaces() {
   await runs.waitForRun('reply');
   assert.deepEqual(requested, [firstQueuedId]);
   const lateQueuedId = followUps.enqueue(reply, input, true);
+  assert.equal(queueState().items[0].model, reply.model, 'legacy requests inherit the active model');
   providerReply.resolve();
   await terminalPersistStarted.promise;
   const stop = runs.cancel(firstQueuedId);

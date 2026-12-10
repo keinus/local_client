@@ -65,7 +65,7 @@ function createAgenticView(dependencies: any = {}) {
     activeAgenticRun,
     agenticRunMatchesCurrentThread,
     agenticTodoPanelRun,
-    agenticThreadModel,
+    agenticModelLocked,
     resolveAgenticModelSelection
   } = workspace;
   const { findModelRecord, agenticCapableModelRecords } = modelService;
@@ -554,10 +554,11 @@ function createAgenticView(dependencies: any = {}) {
     const threadId = run?.threadId || run?.thread_id;
     const workspaceId = run?.workspaceId || run?.workspace_id;
     const sameContext = threadId && threadId === state.agenticThreadId && (!workspaceId || workspaceId === state.agenticWorkspaceId);
-    const original = failure && sameContext ? failedAgenticInput(run, agenticThreadModel(threadId)) : null;
+    const original = failure && sameContext ? failedAgenticInput(run) : null;
     const retry = original?.canRetry && workspaceId && !transcript.agenticThreadUserInput(threadId);
     const recoveryBusy = original && (agenticInputBlocked(activeAgenticRun()) || Number(state.agenticAttachmentPendingCount || 0) > 0);
-    if (!showHeading && !verification.rows.length && !missing) return '';
+    const showVerification = verification.rows.length || (!verification.native && normalized === 'completed');
+    if (!showHeading && !showVerification && !missing) return '';
     return `
       <section class="agentic-outcome" data-agentic-outcome data-agentic-outcome-status="${outcomeStatus}" aria-live="polite">
         ${showHeading ? `<header><strong>${title}</strong>${failure ? `<span>${esc(failure)}</span>` : ''}</header>` : ''}
@@ -565,7 +566,7 @@ function createAgenticView(dependencies: any = {}) {
         <div class="agentic-outcome-actions">
           ${failure && isAgenticConnectionFailure(run) ? '<button type="button" class="secondary slim-btn" data-agentic-connection-settings>연결 설정 열기</button>' : ''}
           ${original?.prompt.trim() && agenticRunIdValue(run) ? `<button type="button" class="secondary slim-btn" data-agentic-recover-run="${escAttr(agenticRunIdValue(run))}" data-agentic-recovery-mode="${retry ? 'retry' : 'restore'}"${recoveryBusy ? ' disabled' : ''}>${retry ? '원래 지시로 재시도' : '원래 지시 불러오기'}</button>` : ''}
-          ${verification.rows.length ? `<button type="button" class="secondary slim-btn" data-agentic-center-view="verification">${esc(verification.label)}</button>` : ''}
+          ${showVerification ? `<button type="button" class="secondary slim-btn" data-agentic-center-view="verification">${esc(verification.label)}</button>` : ''}
           ${normalized === 'failed' ? '<button type="button" class="secondary slim-btn" data-agentic-center-view="logs">실패 로그 보기</button>' : ''}
         </div>
       </section>
@@ -597,6 +598,8 @@ function createAgenticView(dependencies: any = {}) {
       template.innerHTML = markup;
       syncPanelChildren(panel, Array.from(panel.childNodes), Array.from(template.content.childNodes));
     }
+    const documentPanel = host.querySelector('#agenticDocumentPanel:not([hidden])');
+    if (documentPanel) syncContents(documentPanel, runWorkspaceView.renderAgenticWorkDocument(selectedAgenticRun()));
     syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
     const review = host.querySelector('[data-agentic-review-git]');
     if (review) syncContents(review, renderAgenticReviewGit(hasWorkspace, { inlinePreview: review.dataset.agenticReviewGit === 'inline' }));
@@ -796,9 +799,8 @@ function createAgenticView(dependencies: any = {}) {
   }
 
 
-  function renderAgenticModelControl() {
-    const lockedModel = agenticThreadModel();
-    const selectedModel = lockedModel || resolveAgenticModelSelection();
+  function renderAgenticModelControl(context) {
+    const selectedModel = resolveAgenticModelSelection();
     const capable = agenticCapableModelRecords();
     const selectedRecord = findModelRecord(selectedModel);
     const rows = selectedModel && !capable.some((row) => row.id === selectedModel)
@@ -809,21 +811,18 @@ function createAgenticView(dependencies: any = {}) {
         }, ...capable]
       : capable;
     state.agenticModel = selectedModel;
-    const disabled = Boolean(lockedModel || state.modelOptionsLoading || agenticInputBlocked());
-    const helperText = lockedModel
-      ? '이 대화에서는 모델이 고정됩니다'
-      : state.modelOptionsLoading
-        ? '모델 목록을 불러오는 중입니다'
-        : '첫 실행 후 이 대화에 고정됩니다';
+    const disabled = agenticModelLocked?.();
+    const currentModel = context.inputBlocked ? context.run?.model : '';
+    const helperText = currentModel ? '모델 변경은 다음 요청부터 적용됩니다' : '이번 요청에 사용할 모델';
     return `
       <label class="agentic-model-control">
-        <span>모델</span>
-        <select id="agenticModelSelect" aria-label="Agentic 모델" ${disabled ? 'disabled' : ''}>
+        <span>${currentModel ? '다음 모델' : '모델'}</span>
+        <select id="agenticModelSelect" title="${escAttr(helperText)}" aria-label="Agentic 모델" ${disabled ? 'disabled' : ''}>
           ${rows.map((row) => `
             <option value="${escAttr(row.id)}" title="${escAttr(row.id)}" ${row.id === selectedModel ? 'selected' : ''}>${esc(row.label || row.id)}</option>
           `).join('')}
         </select>
-        <small>${esc(helperText)}</small>
+        ${currentModel && currentModel !== selectedModel ? `<small data-agentic-current-model role="status" title="${escAttr(currentModel)}">현재 작업 · ${esc(currentModel)}</small>` : ''}
       </label>
     `;
   }
@@ -862,7 +861,7 @@ function createAgenticView(dependencies: any = {}) {
       </div>
       <ol class="agentic-follow-up-items">
         ${queue.items.map(item => `<li>
-          <span class="agentic-follow-up-text" title="${escAttr(item.text)}">${esc(item.text)}</span>
+          <span class="agentic-follow-up-text" title="${escAttr([item.model, item.text].filter(Boolean).join(' · '))}">${esc(item.text)}</span>
           ${item.attachmentCount ? `<small>첨부 ${item.attachmentCount}개</small>` : ''}
           ${queue.busyId === item.id ? `<small role="status">${queue.starting ? '시작 중…' : '전송 중…'}</small>` : ''}
           ${canFollowUp && item.canSteer && !steeringBlocked ? `<button type="button" class="secondary slim-btn" data-agentic-follow-up-action="steer-queued" data-follow-up-id="${escAttr(item.id)}"${queue.busyId ? ' disabled' : ''}>스티어링</button>` : ''}
@@ -925,7 +924,7 @@ function createAgenticView(dependencies: any = {}) {
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" title="${approvalHint}">
               <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${approvalLabel}</span>
             </span>
-            ${renderAgenticModelControl()}
+            ${renderAgenticModelControl(context)}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
             ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput || !context.run ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
             ${renderAgenticRunAction(context)}

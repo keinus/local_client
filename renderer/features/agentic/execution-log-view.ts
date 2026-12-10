@@ -72,8 +72,11 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
 
   function renderShell(run) {
     return `<section class="agentic-full-log" data-agentic-full-log data-scope="${escAttr(scopeFor(run))}">
-      <div class="agentic-full-log-heading"><div><h4>요청 · 응답 전체</h4><p>호출을 펼쳐 전송한 메시지와 받은 응답을 읽을 수 있습니다.</p></div>
-      <button type="button" class="secondary slim-btn" data-agentic-log-refresh>새로고침</button></div>
+      <div class="agentic-full-log-heading"><div><h4>모델·도구 호출</h4><p>호출을 펼쳐 전송한 메시지와 받은 응답을 읽을 수 있습니다.</p></div>
+      <div class="agentic-log-actions">
+        <label><input type="checkbox" data-agentic-failures-only> 실패만 보기</label>
+        <button type="button" class="secondary slim-btn" data-agentic-log-refresh>새로고침</button>
+      </div></div>
       <p class="agentic-log-status" data-agentic-log-status role="status">실행 기록 탭을 열면 불러옵니다.</p>
       <p class="agentic-log-status" data-agentic-log-storage-error role="status" hidden></p>
       <div data-agentic-record-list></div>
@@ -95,11 +98,12 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
       ? ctx.loadError ? '상태 확인 필요' : ctx.live ? statuses.running : '결과 미수신'
       : statuses[row.status] || row.status;
     return `<span class="agentic-record-kind">${row.kind === 'model' ? '모델' : '도구'}${row.step ? ` · 단계 ${esc(row.step)}` : ''}</span>
-      <strong>${esc(row.title)}</strong><span class="agentic-record-state">${esc(label)}</span><time>${esc(time)}</time>`;
+      <strong>${esc(row.title)}</strong><span class="agentic-record-state${row.status === 'failed' ? ' is-failed' : ''}">${esc(label)}</span><time>${esc(time)}</time>`;
   }
 
   function updateSummaries(ctx) {
     for (const entry of ctx.rows.values()) {
+      entry.node.hidden = Boolean(ctx.failuresOnly && entry.row.status !== 'failed');
       const markup = summary(entry.row, ctx);
       if (entry.summary !== markup) {
         entry.node.querySelector('summary').innerHTML = markup;
@@ -111,7 +115,8 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
   function logStatus(ctx) {
     if (ctx.rows.size) {
       const more = ctx.nextCursor == null ? '' : ' · 다음 기록 있음';
-      return `불러온 호출 ${ctx.rows.size}개${more} · 요청과 응답을 기록 순서대로 표시합니다.`;
+      const failures = [...ctx.rows.values()].filter(entry => entry.row.status === 'failed').length;
+      return `불러온 호출 ${ctx.rows.size}개 · 실패 ${failures}개${more}`;
     }
     if (ctx.live) return '첫 요청이 기록되기를 기다리는 중입니다.';
     if (ctx.native) {
@@ -242,6 +247,10 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
           rows: new Map(), nextCursor: null, lastLoadedSeq: 0, loading: false, loaded: false };
         contexts.set(node, current);
         const ctx = current;
+        node.querySelector('[data-agentic-failures-only]').addEventListener('change', event => {
+          ctx.failuresOnly = event.target.checked;
+          updateSummaries(ctx);
+        });
         node.querySelector('[data-agentic-log-refresh]').addEventListener('click', () => void refresh(ctx));
         node.querySelector('[data-agentic-log-more]').addEventListener('click', () => void refresh(ctx, true));
       }

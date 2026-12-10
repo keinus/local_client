@@ -7,7 +7,7 @@ const { parseShortStatus } = require('./gitStatus');
 const { loadWorkspacePolicy, isPathAllowedByPolicy } = require('./workspacePolicy');
 const {
   normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
-  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees
+  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees, autoCommit
 } = require('./gitManagement');
 
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -407,6 +407,9 @@ async function executeGitAction(workspaceRoot, input: any = {}, options: any = {
   if (!repoRoot) return nonRepoResult({ action });
   const paths = action === 'remove_worktree' ? [] : normalizePathspecs(input, process.platform === 'win32');
   const read = runGit.bind(null, repoRoot);
+  if (action === 'auto_commit') {
+    return autoCommit(read, args => runGit(repoRoot, args, { timeoutMs: 60000 }), input, options.generateCommitMessage);
+  }
   const args = await gitActionArgs(read, action, input, paths);
   let result: any;
   if (args) {

@@ -803,6 +803,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       ${renderAssistant ? `<article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
         <span class="message-meta">
           <span class="message-role" title="${escAttr(formatTime(run?.updatedAt || run?.completedAt || time))}">Agent</span>
+          ${run.model ? `<span data-agentic-response-model title="${escAttr(run.model)}">${esc(run.model)}</span>` : ''}
           ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
         </span>
         <div class="message-body">

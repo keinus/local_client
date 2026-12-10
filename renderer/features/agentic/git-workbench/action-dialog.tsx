@@ -15,6 +15,9 @@ export function ActionDialog({ dialog, close, repo, apply, show }) {
     push: ['푸시', repo.current + ' 브랜치를 ' + target + '에 푸시합니다.' +
       (repo.target?.publish ? ' 이 원격 브랜치를 추적하도록 설정합니다.' : ''), '푸시'],
     pull: ['풀', repo.upstream + '에서 변경을 받아옵니다. 병합 커밋 없이 업데이트할 수 있을 때만 적용합니다.', '풀'],
+    autoCommit: ['AI 전체 커밋', (repo.repoRoot || '현재 저장소') + '의 ' + repo.current + ' 브랜치에 새 파일과 부분 스테이징된 파일을 포함한 변경 ' +
+      new Set(repo.files.map(f => f.path)).size + '개를 모두 스테이징합니다. 파일명과 변경 내용 일부를 ' + dialog.model +
+      ' 모델에 보내 메시지를 작성하고 바로 커밋합니다. 직접 입력한 메시지는 유지하며 푸시하지 않습니다.', '전체 스테이징 및 커밋'],
     commitPush: ['커밋 후 푸시', '스테이징된 파일 ' + repo.files.filter(f => f.scope === 'staged').length +
       '개를 ' + repo.current + '에 커밋한 다음 ' + target + '에 푸시합니다.', '커밋 후 푸시'],
     discard: ['변경 되돌리기', '“' + file?.path + '”의 스테이징하지 않은 변경을 버립니다. 되돌릴 수 없습니다.', '되돌리기'],

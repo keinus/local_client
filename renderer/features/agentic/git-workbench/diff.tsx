@@ -60,7 +60,7 @@ export function Diff({ api, workspaceId, file, files, index, commit, close, move
   }, [api, workspaceId, commit, file]);
   return <div className="diff">
     <div className="panelbar">
-      <Btn icon="ArrowLeft" label="커밋 기록으로 돌아가기" onClick={close} />
+      <Btn icon="ArrowLeft" label="커밋 기록으로 돌아가기" onClick={close}>커밋 기록</Btn>
       <h2 className="tab clip" title={file.name}>{file.name}</h2>
       {!!parsed.rows.length && !result?.truncated && <Delta files={[parsed]} />}
       <div className="modes">

@@ -22,6 +22,7 @@ function createDesktopFollowUps({ runs, startRun, steerRun, publish }) {
         starting: queue.starting,
         items: queue.items.map(({ id, input, canSteer }) => ({
           id,
+          model: input.model,
           text: input.rawPrompt.slice(0, 320),
           attachmentCount: input.attachments.length,
           canSteer
@@ -87,7 +88,7 @@ function createDesktopFollowUps({ runs, startRun, steerRun, publish }) {
     const queue = queues.get(key) || { workspaceId: scope.workspaceId, threadId: scope.threadId,
       items: [], paused: active ? '' : pauseReason(target), busyId: '', starting: false };
     const id = makeRunId();
-    queue.items.push({ id, runId: id, input: { ...input, model: target.model }, canSteer });
+    queue.items.push({ id, runId: id, input: { ...input, model: input.model || target.model }, canSteer });
     queues.set(key, queue);
     changed(queue);
     void drain(queue);

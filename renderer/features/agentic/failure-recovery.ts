@@ -24,7 +24,7 @@ function originalImageDataUrl(file) {
   return /^data:image\/(?:png|jpe?g|webp);base64,.+/i.test(url) ? url : '';
 }
 
-function failedAgenticInput(run, lockedModel = '') {
+function failedAgenticInput(run) {
   const body = String(run?.prompt || run?.task || '');
   const command = run?.agenticCommand || run?.agentic_command;
   const savedToken = command?.source === 'slash' && !body.trimStart().startsWith('/') ? command.token : '';
@@ -32,7 +32,7 @@ function failedAgenticInput(run, lockedModel = '') {
   const files = run?.submittedAttachments || run?.attachments;
   const model = String(run?.model || '').trim();
   const knownFiles = Array.isArray(files);
-  const canRetry = Boolean(prompt.trim() && model && (!lockedModel || model === lockedModel) && knownFiles &&
+  const canRetry = Boolean(prompt.trim() && model && knownFiles &&
     (run.workspaceAttachments === true || files.every(file =>
       file?.kind === 'text' ? originalTextAttachment(file).trim() : originalImageDataUrl(file) || file?.path)));
   return { prompt, model, files: knownFiles ? files : [], knownFiles, canRetry };

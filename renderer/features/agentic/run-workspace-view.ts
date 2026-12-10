@@ -266,9 +266,19 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const required = rows.filter(row => !row.informational);
     const passed = required.filter(row => row.status === 'passed').length;
     const failed = required.filter(row => row.status === 'failed').length;
+    const savedStatus = completion?.verificationStatus || (completion?.verified === true ? 'passed' : '');
+    const savedLabel = { passed: '검증 통과', failed: '검증 실패', stale: '재검증 필요', blocked: '검증 진행 불가',
+      not_run: '검증 미실행', pending: '검증 대기' }[savedStatus];
     const label = required.length ? `${formatNumber(required.length)}개 항목 · 통과 ${formatNumber(passed)}${failed ? ` · 실패 ${formatNumber(failed)}` : ''}`
-      : rows.length ? `참고 기록 ${formatNumber(rows.length)}건` : '아직 검증 기록이 없습니다';
-    return { rows, native, completion, tabLabel, label, required, passed };
+      : rows.length ? `참고 기록 ${formatNumber(rows.length)}건` : savedLabel || '검증 기록 없음';
+    return { rows, native, completion, tabLabel, label, required, passed, savedLabel };
+  }
+
+  function fileStatus(file) {
+    const xy = String(file.xy || '').trim();
+    const labels = { M: '수정', A: '추가', D: '삭제', R: '이름 변경', C: '복사', T: '유형 변경', '?': '새 파일', U: '충돌' };
+    if (/^(DD|AU|UD|UA|DU|AA|UU)$/.test(xy)) return '충돌';
+    return [...new Set([...xy].map(code => labels[code] || code))].join(' · ') || '변경';
   }
 
   function renderAgenticWorkDocument(run) {
@@ -284,14 +294,16 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
         <div class="agentic-document-grid">
           ${hypothesis ? `<section class="agentic-document-section"><h4>가설</h4><p>${esc(hypothesis)}</p></section>` : ''}
           <section class="agentic-document-section">
-            <h4>변경 계획</h4>
+            <h4>변경 계획${progress.total ? `<small>${esc(progress.label)}</small>` : ''}</h4>
             ${progress.todos.length ? `<ol class="agentic-document-plan">${progress.todos.map((todo) => `
               <li data-agentic-todo-status="${escAttr(String(todo?.status || 'pending'))}"><span aria-hidden="true"></span><div><strong>${esc(todo?.content || todo?.title || '')}</strong><small>${esc(agenticTodoStatusLabel(todo))}</small></div></li>
             `).join('')}</ol>` : '<p class="empty-note">아직 등록된 계획이 없습니다.</p>'}
           </section>
           ${files.length ? `<section class="agentic-document-section agentic-document-files">
-            <h4>프로젝트 변경</h4>
-            <ul>${files.slice(0, 12).map((file) => `<li><code>${esc(file?.path || '')}</code><span>${esc(file?.xy || '')}</span></li>`).join('')}</ul>
+            <div><h4>현재 작업 폴더<small>변경 ${formatNumber(files.length)}개${files.length > 12 ? ' 중 12개 표시' : ''}</small></h4>
+              <button type="button" class="secondary slim-btn" data-agentic-center-view="changes">전체 변경 보기</button></div>
+            <ul>${files.slice(0, 12).map(file => `<li><button type="button" data-agentic-document-file="${escAttr(file.path)}" title="${escAttr(file.path)}">
+              <code>${esc(file.path)}</code><span>${esc(fileStatus(file))}</span></button></li>`).join('')}</ul>
           </section>` : ''}
         </div>
       </div>
@@ -308,7 +320,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const verificationLabels = { passed: 'PASS', failed: 'FAIL', not_run: '미실행', pending: '대기', stale: '재검증 필요', blocked: '진행 불가' };
     const rows: any[] = (assessment?.requirements || []).map(row => ({ ...row }));
     for (const requirement of contract?.requirements || []) {
-      if (!rows.some(row => row.id === requirement.id)) rows.push({ ...requirement, status: 'pending' });
+      if (!rows.some(row => row.id === requirement.id)) rows.push({ ...requirement, status: review?.status === 'unavailable' ? 'not_run' : 'pending' });
     }
     for (const id of evidence?.skippedVerificationRequirementIds || []) {
       const existing = rows.find(row => row.id === id);
@@ -335,7 +347,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           ${row.reason ? `<p>${esc(row.reason)}</p>` : ''}
           ${row.evidenceIds?.length ? `<p>근거: ${esc(row.evidenceIds.join(', '))}</p>` : ''}
         </div><span class="pill ${row.status === 'missing' ? 'danger' : ['satisfied', 'already_satisfied'].includes(row.status) ? 'good' : ''}">${esc(statusLabels[row.status] || '평가 대기')}</span>
-      </article>`).join('')}</div>` : `<p class="empty-note">${evidence ? '항목별 종료 평가 내역이 저장되지 않았습니다.' : '요청사항이 정리되면 종료 평가 항목이 여기에 표시됩니다.'}</p>`}
+      </article>`).join('')}</div>` : `<p class="empty-note">${evidence || review?.status === 'unavailable' ? '항목별 종료 평가 내역이 저장되지 않았습니다.' : '요청사항이 정리되면 종료 평가 항목이 여기에 표시됩니다.'}</p>`}
       ${documentReview ? `<div class="agentic-completion-document"><strong>문서 원문·결과 비교 · ${esc(({ pass: '통과', fail: '불일치', pending: '평가 대기' })[documentReview.status] || '미확인')}</strong>
         ${documentReview.reason ? `<p>${esc(documentReview.reason)}</p>` : ''}
         ${(documentReview.issues || []).map(issue => `<p>${esc(issue)}</p>`).join('')}</div>` : ''}
@@ -357,7 +369,10 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const previous = evaluating ? history : history.slice(0, -1);
     const review = evaluating && reviewIndex > contractIndex ? { ...events[reviewIndex]?.output,
       ...(progressIndex > reviewIndex ? { progress: events[progressIndex] } : {}) } : null;
-    return renderAgenticCompletionEvaluation(evidence, contract, review)
+    const ended = ['completed', 'failed', 'error', 'cancelled', 'canceled'].includes(run?.status);
+    const unavailable = ended && !evidence;
+    const finalReview = unavailable ? { status: 'unavailable', reason: review?.reason || '종료 평가 기록이 없어 요청 충족 여부를 확인할 수 없습니다.' } : review;
+    return renderAgenticCompletionEvaluation(evidence, contract, finalReview)
       + (previous.length ? `<details class="agentic-completion-history"><summary>이전 종료 평가 ${formatNumber(previous.length)}회</summary>
         ${[...previous].reverse().map((event, index) => `<details><summary>${previous.length - index}회${event.step ? ` · 단계 ${esc(event.step)}` : ''} · ${esc(completionPresentation(event.output).title)}</summary>
           ${renderAgenticCompletionEvaluation(event.output, null)}</details>`).join('')}</details>` : '');
@@ -393,7 +408,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
             ${row.summary ? `<p>${esc(row.summary)}</p>` : ''}
             ${row.attempts?.length ? `<details><summary>실행·원인 분석 이력 ${formatNumber(row.attempts.length)}회</summary>${row.attempts.map((attempt, index) => `<div class="agentic-verification-attempt"><p>${index + 1}회 · ${esc(labels[attempt.status] || attempt.status)} · ${esc(attempt.reason)}</p>${attempt.output ? `<pre>${esc(attempt.output)}</pre>` : ''}${attempt.diagnosis ? `<p>원인: ${esc(attempt.diagnosis.cause)}<br>다음 조치: ${esc(attempt.diagnosis.nextAction)}</p>` : attempt.status === 'failed' ? '<p>원인 분석 기록 없음</p>' : ''}</div>`).join('')}</details>` : ''}
           </div><span class="pill ${row.status === 'passed' ? 'good' : ['failed', 'blocked'].includes(row.status) ? 'danger' : ''}">${esc(labels[row.status] || '미확인')}</span></article>
-        `).join('')}</div>` : '<p class="agentic-verification-empty">아직 등록된 검증 방안이 없습니다.</p>'}
+        `).join('')}</div>` : `<div class="agentic-verification-empty">
+          ${verification.savedLabel ? `${esc(verification.savedLabel)} · 항목별 기록이 없습니다.`
+            : ['running', 'waiting_approval'].includes(run?.status) ? '아직 등록된 검증 방안이 없습니다.' : '검증 기록 없음 · 통과 여부를 확인할 수 없습니다.'}
+          <button type="button" class="secondary slim-btn" data-agentic-center-view="logs">실행 기록 보기</button>
+        </div>`}
       </div>
     `;
   }
@@ -402,7 +421,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const rows = agenticCommandLogRows(run);
     return `
       <div class="agentic-command-log" data-agentic-command-log>
-        <header><h3>실행 기록</h3><span class="pill">${esc(!rows.length && ['running', 'waiting_approval'].includes(run?.status) ? '이벤트 대기 중' : `${rows.length}개 이벤트`)}</span></header>
+        <header><h3>실행 기록</h3><span class="pill">${esc(!rows.length && ['running', 'waiting_approval'].includes(run?.status) ? '이벤트 대기 중' : `런타임 이벤트 ${rows.length}개`)}</span></header>
         <div class="agentic-command-log-scroll">
         ${executionLogView?.renderShell(run) || ''}
         <details class="agentic-legacy-log"><summary>런타임 기록 · ${rows.length}개 이벤트</summary>

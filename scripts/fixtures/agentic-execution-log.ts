@@ -70,6 +70,11 @@ function buildExecutionLogViewExpression() {
       rows[0].status = 'failed'; rows[0].completedAt = '2026-11-13T00:02:00Z'; rows[0].response = { exitCode: 7, stderr: 'native result arrived' };
       doc.querySelector('[data-agentic-log-refresh]').click();
       await waitFor(() => idle() && first.textContent.includes('native result arrived'));
+      const filter = doc.querySelector('[data-agentic-failures-only]');
+      filter.click();
+      if (first.hidden || doc.querySelectorAll('details:not([hidden])').length !== 1) throw new Error('failure filter');
+      filter.click();
+      if (doc.querySelectorAll('details:not([hidden])').length !== 3 || !first.open) throw new Error('filter reset');
       const late = { statuses: statuses(), text: first.textContent, count: count() };
       return { tabLabel, initial, reopened, disconnected, reconnected, paged, late };
     } finally {

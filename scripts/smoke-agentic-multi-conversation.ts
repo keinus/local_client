@@ -144,8 +144,10 @@ async function main() {
     await page.locator('[data-view="workspace"]').click();
     await page.locator('[data-view="agentic"]').click();
     await model.locator(`option[value="${addedModel}"]`).waitFor({ state: 'attached', timeout: 5000 });
-    assert.equal(await model.inputValue(), modelA, 'refresh must keep the model locked to the running conversation');
-    assert(await model.isDisabled());
+    assert.equal(await model.inputValue(), modelA, 'refresh must keep the model of the running conversation');
+    assert(await model.isEnabled());
+    await model.selectOption(addedModel);
+    await page.locator('[data-agentic-current-model]').filter({ hasText: modelA }).waitFor({ timeout: 3000 });
     assert.equal(await readDraft(), draftA);
 
     await openHistory();
@@ -174,7 +176,7 @@ async function main() {
     await openHistory();
     await rowFor(firstPrompt).click();
     assert.equal(await readDraft(), draftA);
-    assert.equal(await model.inputValue(), modelA);
+    assert.equal(await model.inputValue(), addedModel);
     await openHistory();
     await history.locator(`[data-agentic-draft-thread-id="${draftThread}"]`).click();
     assert.equal(await model.inputValue(), modelB, 'switching away before the first send must keep the chosen model');
@@ -185,6 +187,7 @@ async function main() {
     assert.equal(firstRequestB.url, requestA.url);
     assert.equal(requestA.closed, false);
     await typeDraft(draftB);
+    await model.selectOption(addedModel);
     await openHistory();
     const runB = await rowFor(secondPrompt).getAttribute('data-agentic-run-id');
     assert.notEqual(runA, runB);
@@ -220,8 +223,8 @@ async function main() {
     await selectedRun(runA).waitFor({ state: 'attached' });
     await transcript.getByText(partial, { exact: false }).first().waitFor();
     assert.equal(await readDraft(), draftA);
-    assert.equal(await model.inputValue(), modelA);
-    assert(await model.isDisabled());
+    assert.equal(await model.inputValue(), addedModel);
+    assert(await model.isEnabled());
     await action.click();
     await waitForStatus(runA, 'cancelled');
     await waitForStatus(runB, 'running');
@@ -256,8 +259,8 @@ async function main() {
     await rowFor(secondPrompt).click();
     await transcript.getByText(result, { exact: false }).first().waitFor();
     assert.equal(await readDraft(), draftB);
-    assert.equal(await model.inputValue(), modelB);
-    assert(await model.isDisabled());
+    assert.equal(await model.inputValue(), addedModel);
+    assert(await model.isEnabled());
     assert.equal(await reviewStatus.innerText(), '완료');
     await contextStatus.filter({ hasText: '컨텍스트 12k/243.2k' }).waitFor({ timeout: 5000 });
     await lastAnswer.waitFor({ timeout: 5000 });
@@ -275,6 +278,16 @@ async function main() {
     }), 'response completion time and duration must be to the left of its copy button');
     assert.equal(await page.locator('[data-agentic-composer] [data-agentic-run-timing]').count(), 0);
     await page.screenshot({ path: path.join(outputDir, 'completed-chrome.png') });
+
+    const followUp = '전환한 모델에서 앞선 결과를 확인하세요';
+    await typeDraft(followUp);
+    await action.click();
+    const switched = await waitForRequest(followUp);
+    assert.equal(switched.body.model, addedModel);
+    assert(JSON.stringify(switched.body.input).includes(result), 'switching models must retain the previous answer');
+    replyCodexText(switched.res, '앞선 결과를 확인했습니다.');
+    await transcript.getByText('앞선 결과를 확인했습니다.', { exact: false }).first().waitFor({ timeout: 10000 });
+    assert.deepEqual(await transcript.locator('[data-agentic-response-model]').allTextContents(), [modelB, addedModel]);
 
     await newChat.click();
     assert.equal(await contextStatus.isVisible(), false, 'a new conversation must not reuse completed context usage');
@@ -325,7 +338,7 @@ async function main() {
     await transcript.getByText('답변 요청이 종료되었습니다.', { exact: true }).waitFor();
     assert(!(await transcript.innerText()).includes('아직 제출하지 않은 답변'));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ ok: true, browser: 'Chrome', models: [modelA, modelB], outputDir }));
+    console.log(JSON.stringify({ ok: true, browser: 'Chrome', models: [modelA, modelB, addedModel], outputDir }));
   } finally {
     // Stop publishing into Chrome before shutdown flushes unfinished fixture runs.
     electronMock.webContents.destroyed = true;

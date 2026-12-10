@@ -52,11 +52,11 @@ export async function performAction(api, workspaceId, repo, type, data, committe
   if ((type === 'push' || type === 'commitPush') && !repo.target) {
     throw new Error('푸시할 원격 브랜치를 확인하세요.');
   }
-  if ((type === 'commit' || type === 'commitPush') && repo.truncated) {
+  if (['commit', 'commitPush', 'autoCommit'].includes(type) && repo.truncated) {
     throw new Error('변경 파일 목록이 잘려 커밋을 중단했습니다.');
   }
   const run = async (action, params = {}) => {
-    const guard = ['stage', 'unstage', 'revert', 'commit', 'pull', 'switch', 'create_branch'].includes(action)
+    const guard = ['stage', 'unstage', 'revert', 'commit', 'auto_commit', 'pull', 'switch', 'create_branch'].includes(action)
       ? { expectedBranch: repo.current, expectedHead: repo.sha || '' } : {};
     return checked(await api.runAgenticGitAction({ workspaceId, gitOnly: true, action, ...guard, ...params }));
   };
@@ -75,6 +75,11 @@ export async function performAction(api, workspaceId, repo, type, data, committe
     case 'discardAll':
       await run('revert', type === 'discardAll' ? { all: true } : fileTarget(data.file));
       return '변경을 되돌렸습니다.';
+    case 'autoCommit': {
+      const expectedFiles = [...new Set(repo.files.map(file => file.path))];
+      const result = await run('auto_commit', { model: data.model, expectedFiles });
+      return '전체 커밋 완료 · ' + result.message;
+    }
     case 'commit':
     case 'commitPush':
       await run('commit', { message: data.message.trim() });

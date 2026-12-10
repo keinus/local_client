@@ -2371,7 +2371,19 @@
   scrollbar-gutter: stable;
 }
 
+#view-agentic .agentic-log-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+#view-agentic .agentic-log-actions label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#view-agentic .agentic-log-actions input { width: 16px; height: 16px; accent-color: var(--v3-accent); }
+#view-agentic .agentic-execution-record[hidden] { display: none; }
 #view-agentic .agentic-full-log-heading {
+  flex-wrap: wrap;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -2406,6 +2418,7 @@
 #view-agentic .agentic-execution-record > summary strong { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
 #view-agentic .agentic-record-kind,
 #view-agentic .agentic-execution-record time { font-size: 12px; color: var(--v3-text-soft); }
+#view-agentic .agentic-record-state.is-failed { color: var(--v3-danger); font-weight: 700; }
 #view-agentic .agentic-record-state { font-size: 12px; color: var(--v3-accent-strong); }
 #view-agentic .agentic-record-body { padding: 0 18px 20px; min-width: 0; color: var(--v3-text); font-size: 14px; line-height: 1.7; }
 #view-agentic .agentic-record-body h4 { margin: 18px 0 12px; font-size: 16px; }
@@ -2690,8 +2703,8 @@
 
 #view-agentic .agentic-document-section {
   display: grid;
-  grid-template-columns: minmax(210px, 0.42fr) minmax(0, 1fr);
-  gap: 28px;
+  grid-template-columns: minmax(136px, 0.23fr) minmax(0, 1fr);
+  gap: 16px;
   border-bottom: 1px solid var(--v3-line);
   padding: 22px 0;
 }
@@ -2778,9 +2791,29 @@
 }
 
 #view-agentic .agentic-document-plan small,
-#view-agentic .agentic-document-files span {
-  color: var(--v3-text-faint);
-  font-size: 10px;
+#view-agentic .agentic-document-files span,
+#view-agentic .agentic-document-section h4 small {
+  color: var(--v3-text-soft);
+  font-size: 12px;
+}
+
+#view-agentic .agentic-document-section h4 small { display: block; margin-top: 4px; }
+#view-agentic [data-agentic-document-file] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 6px;
+  background: transparent;
+  border: none;
+}
+#view-agentic [data-agentic-document-file] span { flex: none; }
+#view-agentic [data-agentic-document-file] code { color: var(--v3-accent-strong); }
+#view-agentic [data-agentic-document-file]:hover code { text-decoration: underline; }
+@container agentic-run-canvas (max-width: 560px) {
+  #view-agentic .agentic-document-section { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
 
 #view-agentic .agentic-document-files li {
@@ -2885,7 +2918,7 @@
 #view-agentic .agentic-verification-empty {
   display: grid;
   place-items: center;
-  min-height: 280px;
+  min-height: 100px;
   align-content: center;
   gap: 8px;
   color: var(--v3-text-soft);

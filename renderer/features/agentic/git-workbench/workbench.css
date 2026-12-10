@@ -206,6 +206,8 @@ main{grid-area:2/2/3/3}
 .checkout>.trigger .icon:last-child{margin-left:auto}
 .checkout .popup{width:100%;max-width:100%}
 .compose textarea{height:62px;line-height:1.45;resize:none;display:block;padding:.4em .65em;user-select:text}
+.auto-commit{justify-content:center;gap:6px;border:1px solid var(--accent);border-radius:5px;min-height:32px;color:var(--fg);font-weight:600}
+.auto-commit:hover:enabled{background:color-mix(in srgb,var(--accent) 18%,transparent)}
 .commit-btn{display:flex;background:var(--accent);color:white;border-radius:4px;min-height:30px}
 .commit-btn.muted{background:#455366}
 .primary-commit{flex:1;letter-spacing:-.017em;font-weight:590;min-height:inherit;padding-left:2.5em}

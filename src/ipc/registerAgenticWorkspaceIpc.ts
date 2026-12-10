@@ -50,7 +50,7 @@ function vscodeFileUriForPath(targetPath) {
   return `vscode://file/${encodedPath}`;
 }
 
-function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenticDrafts }) {
+function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenticDrafts, generateCommitMessage = null }) {
   // Native folder picks grant access only to Git handlers and only for this app session.
   const gitFolders = new Map<string, any>();
 
@@ -353,10 +353,10 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     const workspace = gitWorkspace(p);
     if (workspace?.kind === 'ssh') {
       const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: p.gitOnly === true });
-      return await runSshGitAction({ dataRoot, workspace, backend, options: p });
+      return await runSshGitAction({ dataRoot, workspace, backend, options: p, generateCommitMessage });
     }
     const targetPath = localWorkspaceRoot(workspace);
-    return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
+    return await executeGitAction(targetPath, p, { dataRoot, workspaceId, generateCommitMessage });
   });
 
   ipcMain.handle('agentic:git-init', async (event, payload) => {

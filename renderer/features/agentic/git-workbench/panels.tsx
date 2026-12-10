@@ -56,7 +56,7 @@ export function Branches({ repo, browsing, browse, show, close, busy }) {
 
 const statusLabels = { M: '수정', A: '추가', D: '삭제', R: '이름 변경', C: '복사', U: '충돌', T: '유형 변경' };
 
-export function Changes({ repo, message, setMessage, show, openFile, stage, commit, active, close, browse, busy }) {
+export function Changes({ repo, model, message, setMessage, show, openFile, stage, commit, active, close, browse, busy }) {
   const staged = repo.files.filter(f => f.scope === 'staged');
   const rest = repo.files.filter(f => f.scope !== 'staged');
   const conflicts = rest.some(f => f.conflict);
@@ -99,6 +99,10 @@ export function Changes({ repo, message, setMessage, show, openFile, stage, comm
           onClick={() => b.name === repo.current ? browse(b.ref) : show({ type: 'switch', name: b.name })}>{b.name}</Btn>)}
         <hr /><Btn icon="Plus" disabled={!repo.refs.length} onClick={() => show({ type: 'new' })}>새 브랜치</Btn>
       </Menu>
+      <Btn className="auto-commit" icon="GitCommitHorizontal"
+        disabled={busy || !model || !repo.files.length || conflicts || repo.truncated}
+        label={model ? 'AI 전체 커밋 · ' + model : 'Agentic 모델을 선택하세요'}
+        onClick={() => show({ type: 'autoCommit', model })}>AI 전체 커밋</Btn>
       <textarea spellCheck="false" aria-label="커밋 메시지" placeholder="커밋 메시지 입력" maxLength={4000}
         value={message} disabled={busy} onChange={e => setMessage(e.target.value)} onKeyDown={e => {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canCommit && !e.nativeEvent.isComposing) {

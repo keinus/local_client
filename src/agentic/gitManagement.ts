@@ -217,6 +217,65 @@ async function checkExpectedState(read, action, input) {
   if (checkUpstream && input.expectedUpstream !== (field('# branch.upstream') || '')) throw new Error('git_upstream_changed');
 }
 
+async function autoCommit(read, write, input, generate) {
+  const model = String(input.model || '').trim();
+  if (!model || typeof generate !== 'function') throw new Error('Agentic 모델을 선택하세요.');
+  if (!input.expectedBranch || typeof input.expectedHead !== 'string' || !Array.isArray(input.expectedFiles)) {
+    throw new Error('커밋 대상 정보를 새로고침하세요.');
+  }
+  const checkHead = () => checkExpectedState(read, 'commit', input);
+  await checkHead();
+  const status = await read(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const files = parseShortStatus(status.stdout);
+  const expected = new Set(input.expectedFiles);
+  if (!status.ok || status.truncated || !files.length || files.length !== expected.size ||
+      files.some(file => !expected.has(file.path) || /^(DD|AU|UD|UA|DU|AA|UU)$/.test(file.xy))) {
+    throw new Error('변경 목록이 달라졌거나 충돌이 있습니다. 새로고침 후 다시 시도하세요.');
+  }
+  const run = async args => {
+    const result = await write(args);
+    if (!result.ok) throw new Error(result.stderr || result.error || 'Git 작업에 실패했습니다.');
+    return result;
+  };
+  const indexTree = async () => {
+    const tree = (await run(['write-tree'])).stdout.trim();
+    if (!HASH.test(tree)) throw new Error('스테이징 상태를 확인할 수 없습니다.');
+    return tree;
+  };
+  const original = await indexTree();
+  await run(['add', '--all']);
+  const staged = await indexTree();
+  try {
+    const names = await read(['diff', '--cached', '--name-only', '--no-renames', '-z', ...PATCH_FLAGS]);
+    const allowed = new Set(files.flatMap(file => [file.path, file.originalPath]));
+    if (!names.ok || names.truncated || completeRecords(names.stdout).some(name => !allowed.has(name))) {
+      throw new Error('스테이징 도중 커밋 대상이 변경되었습니다. 새로고침 후 다시 시도하세요.');
+    }
+    const patch = await read(['diff', '--cached', ...PATCH_FLAGS, '--stat', '--patch', '--unified=1', '--',
+      '.', ':(exclude,glob,icase)**/.env*', ':(exclude,glob,icase)**/*.pem', ':(exclude,glob,icase)**/*.key',
+      ':(exclude,glob,icase)**/id_rsa', ':(exclude,glob,icase)**/id_ed25519'], { maxChars: 24000 });
+    if (!patch.ok || !patch.stdout.trim()) throw new Error('메시지를 작성할 변경 내용이 없습니다.');
+    const message = String(await generate(model, patch.stdout.slice(0, 24000)) || '').trim();
+    if (!message || message.length > 160 || /[\x00-\x1f`]/.test(message)) {
+      throw new Error('모델이 유효한 한 줄 커밋 메시지를 반환하지 않았습니다.');
+    }
+    await checkHead();
+    if (await indexTree() !== staged) throw new Error('스테이징이 변경되어 자동 커밋을 중단했습니다.');
+    const result = await run(['commit', '-m', message]);
+    return { ...result, action: 'auto_commit', message };
+  } catch (error) {
+    // Never reset the working tree, or overwrite an index changed while the model was running.
+    try {
+      await checkHead();
+      if (await indexTree() !== staged) throw new Error('index_changed');
+      if (original !== staged) await run(['read-tree', original]);
+    } catch {
+      throw new Error('자동 커밋 결과 또는 스테이징 상태가 달라졌습니다. 커밋 기록과 변경 목록을 확인하세요.');
+    }
+    throw error;
+  }
+}
+
 async function gitActionArgs(read, action, input, paths) {
   if (['stage', 'unstage', 'revert', 'commit', 'switch', 'create_branch', 'pull'].includes(action)) {
     await checkExpectedState(read, action, input);
@@ -273,5 +332,5 @@ async function runGitActionCommand(read, write, action, input, args) {
 
 module.exports = {
   normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
-  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees
+  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees, autoCommit
 };

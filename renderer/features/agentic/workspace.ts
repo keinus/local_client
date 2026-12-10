@@ -135,13 +135,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function agenticModelLocked() {
-    return Boolean(agenticThreadModel());
+    return Boolean(state.modelOptionsLoading || state.agenticFollowUpSubmission);
   }
 
   function resolveAgenticModelSelection() {
-    const lockedModel = agenticThreadModel();
-    if (lockedModel) return lockedModel;
-    const current = String(composerState?.sync?.()?.model || state.agenticModel || '').trim();
+    const selected = composerState?.sync?.()?.model || agenticThreadModel();
+    if (selected) return selected;
+    const current = String(state.agenticModel || '').trim();
     const capable = agenticCapableModelRecords();
     return capable.find((row) => row.id === current)?.id || defaultAgenticModelId();
   }
@@ -396,8 +396,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
           || (runningThread && agenticRunThreadId(run) === runningThread))));
     }
     rebuildAgenticRunSequenceWatermarks(state.agenticRuns);
-    const lockedModel = agenticThreadModel();
-    state.agenticModel = lockedModel || resolveAgenticModelSelection();
+    state.agenticModel = resolveAgenticModelSelection();
     const previousActiveId = String(state.agenticRunId || '').trim();
     const currentThreadId = String(state.agenticThreadId || '').trim();
     const runningRun = runningAgenticRunInThread(currentThreadId);

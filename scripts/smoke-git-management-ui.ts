@@ -64,8 +64,10 @@ function checkPanels() {
   const branches = renderToStaticMarkup(React.createElement(Branches, { repo, browsing: branch.ref }));
   assert.match(branches, /aria-current="true"/);
   assert.match(branches, /origin/);
-  const panel = message => renderToStaticMarkup(React.createElement(Changes, { repo, message }));
+  const panel = message => renderToStaticMarkup(React.createElement(Changes, { repo, message, model: 'selected-model' }));
   assert.match(panel(''), /class="primary-commit" disabled/);
+  assert.match(panel(''), /AI 전체 커밋/);
+  assert.doesNotMatch(panel(''), /class="auto-commit"[^>]*disabled/);
   assert.doesNotMatch(panel('fix'), /class="primary-commit" disabled/);
   assert.match(panel('fix'), /스테이징된 변경 내용 \(1\)/);
   assert.match(panel('fix'), /변경 내용 \(1\)/);
@@ -73,6 +75,7 @@ function checkPanels() {
   assert.doesNotMatch(panel('fix'), /<view>/);
   Object.assign(repo, { truncated: true });
   assert.match(panel('fix'), /class="primary-commit" disabled/, 'must not commit an incomplete file list');
+  assert.match(panel(''), /class="auto-commit"[^>]*disabled/);
   repo.files = [];
   assert.match(panel(''), /변경 사항이 없습니다/);
 }
@@ -122,6 +125,11 @@ async function checkRepository() {
     { workspaceId: 'work', gitOnly: true, action: 'commit', message: 'hello', expectedBranch: 'topic', expectedHead: '1' },
     { workspaceId: 'work', gitOnly: true, action: 'push', publish: true, remote: 'origin', branch: 'topic' }
   ]);
+  calls.length = 0;
+  await performAction(api, workspace.id, { ...repo, files: [{ path: 'same' }, { path: 'same' }] },
+    'autoCommit', { model: 'selected-model', message: 'keep draft' }, () => assert.fail('manual draft cleared'));
+  assert.deepEqual(calls, [{ workspaceId: 'work', gitOnly: true, action: 'auto_commit', expectedBranch: 'topic',
+    expectedHead: '1', model: 'selected-model', expectedFiles: ['same'] }]);
   api.getAgenticGitStatus = async (): Promise<any> => ({ ok: false, isRepo: false, canInit: true });
   api.getAgenticGitHistory = () => { throw new Error('unexpected history request'); };
   assert.equal((await readRepository(api, workspace)).canInit, true);
@@ -147,7 +155,9 @@ async function checkFolderPicker() {
       module: mod, exports: mod.exports, process, require: name => name === 'electron' ? electron : localRequire(name)
     });
     const handlers = new Map();
+    let generate;
     mod.exports.registerAgenticWorkspaceIpc({
+      generateCommitMessage: (model, diff) => generate(model, diff),
       dataRoot: path.join(temp, 'app-data'), ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
     });
     const invoke = (name, payload = {}) => handlers.get('agentic:' + name)({}, payload);
@@ -157,6 +167,52 @@ async function checkFolderPicker() {
     assert.equal((await invoke('list-workspaces', { gitOnly: true })).workspaces[0].id, workspace.id);
     assert.equal((await invoke('git-status', { workspaceId: workspace.id, root: temp })).canInit, true);
     await assert.rejects(invoke('git-status', { workspaceId: 'git_unknown', root }), /workspace_unknown/);
+    const git = (...args) => require('node:child_process').execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Smoke');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgSign', 'false');
+    git('config', 'core.hooksPath', path.join(root, '.git', 'no-hooks'));
+    const write = (name, value) => fs.writeFileSync(path.join(root, name), value);
+    write('sample.txt', 'partial');
+    git('add', 'sample.txt');
+    write('sample.txt', 'complete');
+    write('new.txt', 'added');
+    const auto = () => invoke('git-action', { workspaceId: workspace.id, gitOnly: true, action: 'auto_commit',
+      model: 'selected-model', expectedBranch: 'main', expectedHead: '', expectedFiles: ['sample.txt', 'new.txt'] });
+    generate = async () => '';
+    await assert.rejects(auto(), /메시지/);
+    assert.equal(git('show', ':sample.txt'), 'partial');
+    assert.equal(git('diff', '--cached', '--name-only'), 'sample.txt');
+    generate = async (model, diff) => {
+      assert.equal(model, 'selected-model');
+      assert.match(diff, /complete/);
+      assert.match(diff, /added/);
+      return 'feat: 샘플 추가';
+    };
+    await auto();
+    assert.equal(git('log', '-1', '--format=%s'), 'feat: 샘플 추가');
+    assert.equal(git('status', '--porcelain'), '');
+    await assert.rejects(auto(), /git_head_changed/);
+    const head = git('rev-parse', 'HEAD');
+    write('sample.txt', 'changed');
+    write('.env', 'PRIVATE_CONTENT');
+    const next = () => invoke('git-action', { workspaceId: workspace.id, gitOnly: true, action: 'auto_commit',
+      model: 'selected-model', expectedBranch: 'main', expectedHead: head, expectedFiles: ['sample.txt', '.env'] });
+    generate = async (model, diff) => {
+      assert.doesNotMatch(diff, /PRIVATE_CONTENT/);
+      throw new Error('model_timeout');
+    };
+    await assert.rejects(next(), /model_timeout/);
+    assert.equal(git('diff', '--cached', '--name-only'), '');
+    generate = async () => {
+      write('external.txt', 'external');
+      git('add', 'external.txt');
+      return 'fix: 수정';
+    };
+    await assert.rejects(next(), /스테이징/);
+    assert.equal(git('rev-parse', 'HEAD'), head);
+    assert.equal(git('show', ':external.txt'), 'external');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

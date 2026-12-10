@@ -161,6 +161,7 @@ function createAgenticFeature(dependencies: any = {}) {
       return;
     }
     gitWorkbench ??= require('./git-workbench').createGitFeature({
+      getModel: () => state.agenticModel,
       getAppApi,
       getTheme,
       toggleTheme,

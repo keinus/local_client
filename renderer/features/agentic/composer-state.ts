@@ -212,7 +212,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
       attachments: Object.freeze(draft.attachments.map((row) => Object.freeze({ ...row }))) });
   }
 
-  function clearSubmitted(submission) {
+  function clearSubmitted(submission, preserveModel = false) {
     sync();
     const draft = entry(submission.key);
     if (draft.revision !== submission.revision) return false;
@@ -227,6 +227,10 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     latestWrites.delete(submission.key);
     storedAttachments.delete(submission.key);
     report(submission.key, '');
+    if (preserveModel && submission.model) {
+      draft.model = submission.model;
+      persist(draft);
+    }
     return true;
   }
 

@@ -3,7 +3,7 @@ const { parseShortStatus } = require('../gitStatus');
 const { unbornHeadEmptyTree } = require('../gitService');
 const {
   normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
-  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees
+  safeBaseRef, gitActionArgs, runGitActionCommand, parseGitWorktrees, autoCommit
 } = require('../gitManagement');
 const { shQuote, isRemoteConnectionLoss, remoteOperationAmbiguous } = require('./sshWorkspaceBackend');
 
@@ -107,12 +107,13 @@ async function runSshGitAction(input: any = {}) {
     if (!message) throw new Error('git_commit_message_required');
     args = ['commit', '-m', message.slice(0, 4000)];
   }
-  if (!args) throw new Error(`ssh_git_action_unsupported:${action}`);
+  if (!args && action !== 'auto_commit') throw new Error(`ssh_git_action_unsupported:${action}`);
   const write = command => input.backend.exec({
     command: `git ${command.map(shQuote).join(' ')} </dev/null`, cwd: '.', timeoutMs: 120000, maxOutputBytes: 120000
   }, input.signal);
   let result: any;
   try {
+    if (action === 'auto_commit') return await autoCommit(read, write, options, input.generateCommitMessage);
     result = await runGitActionCommand(read, write, action, options, args);
   } catch (err) {
     if (isRemoteConnectionLoss(err)) throw remoteOperationAmbiguous(err);

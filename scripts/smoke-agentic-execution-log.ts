@@ -32,6 +32,7 @@ async function main() {
     projection.accept('item/completed', { item: { id: 'command-1', type: 'commandExecution', command: 'inspect fixture', status: 'completed', aggregatedOutput: longText, exitCode: 0 } });
     const toolRows = readExecutionLog(dataRoot, 'tool-run').records;
     assert.equal(toolRows.length, 1, 'start and completion share one native tool record');
+    assert.match(toolRows[0].title, /inspect fixture/);
     const tool = readExecutionLog(dataRoot, 'tool-run', { recordId: toolRows[0].recordId }).record;
     assert.equal(tool.request.command, 'inspect fixture');
     assert.equal(tool.response.stdout, longText);

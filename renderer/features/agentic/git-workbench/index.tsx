@@ -63,7 +63,10 @@ function Workbench({ session, host, theme, workspace, workspaces, choose, initia
     setBusy('저장소를 불러오는 중…');
     try {
       const next = await readRepository(api, workspace, ref, cached);
-      if (live.current) setRepo(next);
+      if (!live.current) return;
+      setRepo(next);
+      const first = next.ok && next.files[0];
+      if (!repo && !diffSelection && first) setDiff({ path: first.path, scope: first.scope });
     } catch (err) {
       if (live.current) setRepo({ ok: false, error: gitError(err) });
     } finally {
@@ -144,7 +147,7 @@ function Workbench({ session, host, theme, workspace, workspaces, choose, initia
     if (!workspaceId || busy || session.pending) return;
     show(null);
     setError('');
-    setBusy('Git 작업을 실행하는 중…');
+    setBusy(type === 'autoCommit' ? '전체 스테이징 및 AI 커밋 진행 중…' : 'Git 작업을 실행하는 중…');
     historyRequest.current += 1;
     setReadingHistory(false);
     const filesOnly = ['stage', 'unstage', 'discard', 'discardAll'].includes(type);
@@ -160,8 +163,8 @@ function Workbench({ session, host, theme, workspace, workspaces, choose, initia
       if (!live.current) return;
       if (text) notify(text);
       if (type === 'new') ref = 'refs/heads/' + data.name;
-      if (['switch', 'pull', 'commit', 'commitPush'].includes(type)) ref = 'HEAD';
-      if (ref !== repo?.browsing || ['pull', 'commit', 'commitPush', 'switch'].includes(type)) {
+      if (['switch', 'pull', 'commit', 'commitPush', 'autoCommit'].includes(type)) ref = 'HEAD';
+      if (ref !== repo?.browsing || ['pull', 'commit', 'commitPush', 'autoCommit', 'switch'].includes(type)) {
         select('');
         setQuery('');
         closeDiff();
@@ -215,7 +218,7 @@ function Workbench({ session, host, theme, workspace, workspaces, choose, initia
           move={i => diff.commit ? setDiff({ ...diff, index: i }) : openFile(files[i])}
           discard={file => show({ type: 'discard', file })} />}
       </main>
-      <Changes {...{ repo, message, setMessage, show, openFile, stage, active, close, browse }} busy={locked} commit={() => execute('commit')} />
+      <Changes model={host.getModel()} {...{ repo, message, setMessage, show, openFile, stage, active, close, browse }} busy={locked} commit={() => execute('commit')} />
     </> : <Welcome {...{ workspace, repo, busy, pick, execute }} refresh={() => refresh()} />}
     <Status {...{ repo, browse, right }} busy={busy || (readingHistory ? '기록을 불러오는 중…' : '')} />
     {dialog && ready && <ActionDialog key={dialog.type} {...{ repo, dialog, show }} close={() => show(null)} apply={execute} />}

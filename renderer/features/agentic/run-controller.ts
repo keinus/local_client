@@ -11,7 +11,6 @@ function createAgenticRunController(dependencies: any = {}) {
     workspace,
     git,
     view,
-    modelService,
     attachments,
     events,
     getAppApi,
@@ -48,8 +47,7 @@ function createAgenticRunController(dependencies: any = {}) {
     activeAgenticRun,
     selectedAgenticRun,
     agenticThreadModel,
-    resolveAgenticModelSelection,
-    refreshAgenticRuns
+    resolveAgenticModelSelection
   } = workspace;
   const { refreshAgenticGit } = git;
   const {
@@ -57,7 +55,6 @@ function createAgenticRunController(dependencies: any = {}) {
     resizePrompt: resizeAgenticPrompt,
     renderAttachmentPreview: renderAgenticAttachmentPreview
   } = view;
-  const { agenticCapableModelRecords, defaultAgenticModelId } = modelService;
   const {
     CHAT_ATTACHMENT_MAX_COUNT,
     CHAT_IMAGE_DEFAULT_PROMPT,
@@ -133,6 +130,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const files = Array.from(fileList || []).filter(Boolean);
     if (!files.length) return;
     const operation = composerState?.beginAttachment();
+    const model = resolveAgenticModelSelection();
     const inCurrentComposer = () => !operation || operation.key === composerState.keyFor();
     const current = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
     const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
@@ -558,11 +556,9 @@ function createAgenticRunController(dependencies: any = {}) {
       }
       const { attachments, missing } = await recoverAgenticAttachments(original.files, runId, getAppApi());
       if (!stillSelected()) return;
-      const lockedModel = agenticThreadModel(threadId);
-      const modelMatches = !lockedModel || lockedModel === original.model;
       const pendingQuestion = transcript.agenticThreadUserInput(threadId);
-      if (mode === 'retry' && original.canRetry && recordedWorkspaceId && modelMatches && !missing.length && !pendingQuestion) {
-        await startAgenticRun({ retryInput: { text: original.prompt, model: original.model, attachments } });
+      if (mode === 'retry' && original.canRetry && recordedWorkspaceId && !missing.length && !pendingQuestion) {
+        await startAgenticRun({ retryInput: { text: original.prompt, attachments } });
         return;
       }
       view.capturePrompt?.();
@@ -578,7 +574,6 @@ function createAgenticRunController(dependencies: any = {}) {
       }
       if (missing.length) notices.push(`${missing.join(', ')} 파일을 다시 첨부하세요.`);
       if (!original.knownFiles) notices.push('이전 기록에는 첨부 목록이 없습니다. 원래 첨부한 파일이 있다면 다시 추가하세요.');
-      if (!original.model || !modelMatches) notices.push('실행 전에 대화의 모델을 확인하세요.');
       if (pendingQuestion) notices.push('이 대화에 답변을 기다리는 질문이 있습니다. 보낼 내용을 확인하세요.');
       state.agenticComposerNotice = notices.join(' ');
       state.agenticCenterView = 'conversation';
@@ -646,6 +641,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const submission = composerState.snapshot();
     const text = String(submission.text || '').trim();
     if (!text && !submission.attachments.length) return;
+    const model = resolveAgenticModelSelection();
     const inCurrentComposer = () => submission.key === composerState.keyFor();
     composerState.setFollowUpSubmission(submission.key, { key: submission.key, action });
     state.agenticComposerNotice = '';
@@ -655,11 +651,11 @@ function createAgenticRunController(dependencies: any = {}) {
       const starting = startingRuns.get(scope.runId);
       if (starting && (await starting)?.accepted !== true) throw new Error('no_active_run');
       const result = await getAppApi().updateAgenticFollowUps({
-        ...scope, action, ...buildAgenticRunInput(text, submission.attachments),
+        ...scope, action, ...(action === 'queue' ? { model } : {}), ...buildAgenticRunInput(text, submission.attachments),
         draftToken: submission.draftToken, savedDraftToken: submission.savedDraftToken
       });
       if (result?.ok !== true) throw new Error(result?.error);
-      const cleared = composerState.clearSubmitted(submission);
+      const cleared = composerState.clearSubmitted(submission, true);
       if (inCurrentComposer()) {
         if (cleared) {
           state.agenticAttachmentPanelOpen = false;
@@ -732,14 +728,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const startedAt = new Date().toISOString();
     const pendingRunId = `agentic_run_client_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const threadId = String(state.agenticThreadId || '').trim() || createThreadId();
-    const modelEl = document.getElementById('agenticModelSelect');
-    const selectedModel = String(modelEl?.value || state.agenticModel || '').trim();
-    const capableSelectedModel = agenticCapableModelRecords().some((row) => row.id === selectedModel)
-      ? selectedModel
-      : '';
-    const agenticModel = agenticThreadModel(threadId) || retryInput?.model ||
-      capableSelectedModel ||
-      resolveAgenticModelSelection();
+    const agenticModel = resolveAgenticModelSelection();
     if (!agenticModel) {
       state.agenticRunEvents = [
         ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
@@ -836,42 +825,23 @@ function createAgenticRunController(dependencies: any = {}) {
         state.agenticRunning = false;
         state.agenticCanceling = false;
       }
-      if (String(message).includes('agentic_thread_model_mismatch')) {
-        if (activeRequest) {
-          state.agenticRunId = '';
-          state.agenticRunEvents = [
-            ...state.agenticRunEvents,
-            { type: 'model_error', message: '이 대화에 고정된 모델을 다시 불러옵니다.' }
-          ].slice(-120);
-        }
-        if (state.agenticSelectedRunId === pendingRunId) state.agenticSelectedRunId = '';
-        state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-          .filter((run) => agenticRunIdValue(run) !== pendingRunId);
-        try {
-          await refreshAgenticRuns({ render: false, autoSelect: false });
-        } catch {
-          // Keep the rejected optimistic row removed even when history refresh fails.
-        }
-        if (sameWorkspace() && state.agenticThreadId === threadId) state.agenticModel = agenticThreadModel(threadId) || defaultAgenticModelId();
-      } else {
-        if (activeRequest) state.agenticRunEvents = [...state.agenticRunEvents, runErrorEvent];
-        state.agenticRuns = retainOpenConversationRuns([
-          {
-            ...pendingRun,
-            ...(existingRun || {}),
-            startRejected: !state.agenticRunLastSequenceById?.[pendingRunId],
-            status: 'failed',
-            finalText: '',
-            error: message,
-            agenticEvents: mergeAgenticFinalEventList(
-              existingRun?.agenticEvents || existingRun?.events || pendingRun.agenticEvents || [],
-              [runErrorEvent]
-            ),
-            completedAt: new Date().toISOString()
-          },
-          ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
-        ]);
-      }
+      if (activeRequest) state.agenticRunEvents = [...state.agenticRunEvents, runErrorEvent];
+      state.agenticRuns = retainOpenConversationRuns([
+        {
+          ...pendingRun,
+          ...(existingRun || {}),
+          startRejected: !state.agenticRunLastSequenceById?.[pendingRunId],
+          status: 'failed',
+          finalText: '',
+          error: message,
+          agenticEvents: mergeAgenticFinalEventList(
+            existingRun?.agenticEvents || existingRun?.events || pendingRun.agenticEvents || [],
+            [runErrorEvent]
+          ),
+          completedAt: new Date().toISOString()
+        },
+        ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
+      ]);
       if (submission && composerState.restoreSubmitted(submission) && submission.key === composerState.keyFor()) {
         state.agenticComposerNotice = '실행을 시작하지 못해 지시와 첨부를 복원했습니다.';
       }
@@ -955,7 +925,7 @@ function createAgenticRunController(dependencies: any = {}) {
       if (state.agenticThreadId === threadId && state.agenticRunId === runId) {
         state.agenticRunning = active;
         state.agenticCanceling = Boolean(merged.cancelPending);
-        if (merged.model) state.agenticModel = merged.model;
+        if (merged.model) state.agenticModel = resolveAgenticModelSelection();
         state.agenticRunEvents = mergedEvents.slice(-120);
       }
       const settledDuringRead = !active && ownsActiveExecution(local);
@@ -1026,7 +996,7 @@ function createAgenticRunController(dependencies: any = {}) {
         state.agenticRunId = runId;
         state.agenticRunning = true;
         state.agenticCanceling = Boolean(knownRun?.cancelPending);
-        if (agentic.output?.model) state.agenticModel = agentic.output.model;
+        if (agentic.output?.model) state.agenticModel = resolveAgenticModelSelection();
       }
       appendAgenticRunEvent(runId, agentic);
       renderRunUpdate(workspaceId, threadId, runId);

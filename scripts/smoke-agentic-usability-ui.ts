@@ -27,7 +27,18 @@ async function main() {
     await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
+    await seed({ runs: [] });
+    for (const width of [1024, 1280]) {
+      await viewport(c, width, 720);
+      const height = await c.evaluate("document.querySelector('.agentic-center-bar').getBoundingClientRect().height");
+      assert(height >= 36 && height <= 46, 'Empty conversation tab height: ' + height);
+    }
     await seed();
+    await click(c, '#agenticCenterTab-document');
+    assert(await c.evaluate("document.querySelector('#agenticDocumentPanel').innerText.includes('3/3 완료') && document.querySelectorAll('[data-agentic-document-file]').length === 3"), 'Plan progress and file links');
+    await click(c, '#agenticCenterTab-verification');
+    assert(await c.evaluate("!document.querySelector('#agenticVerificationPanel').innerText.includes('종료 평가 대기') && !!document.querySelector('#agenticVerificationPanel [data-agentic-center-view=logs]')"), 'Finished run without evidence must not be waiting');
+    await click(c, '#agenticCenterTab-conversation');
     for (const theme of ['dark', 'light']) {
       await viewport(c,1440,900);
       await click(c, `[data-theme-choice="${theme}"]`);
@@ -177,6 +188,7 @@ async function main() {
     await click(c,'#agenticCenterTab-changes');
     const reviewRoot = "document.getElementById('agenticChangesPanel')?.shadowRoot";
     await waitFor(c, `Boolean(${reviewRoot}?.querySelector('.file-main'))`);
+    await waitFor(c, `Boolean(${reviewRoot}.querySelector('.code-cell.add'))`);
     await c.evaluate(`${reviewRoot}.querySelector('textarea').focus(); true;`);
     await c.send('Input.insertText', { text: '검토용 커밋 메시지' });
     await c.evaluate(`${reviewRoot}.querySelector('.file-main').click(); true;`);

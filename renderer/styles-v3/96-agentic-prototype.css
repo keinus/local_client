@@ -304,13 +304,13 @@
   .agentic-document-section { padding-block: 14px; }
   .agentic-empty-state h3 { color: var(--v3-text); font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
   .agentic-empty-state[data-agentic-ready-state]::before { content: none; }
-  .agentic-run-canvas:has([data-agentic-ready-state]) {
-    grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1.15fr);
+  .agentic-run-canvas:has(#agenticConversationPanel:not([hidden]) [data-agentic-ready-state]) {
+    grid-template-rows: auto minmax(min-content, 1fr) auto minmax(0, 1.15fr);
     overflow-y: auto;
   }
-  .agentic-run-canvas:has([data-agentic-ready-state]) .agentic-center-stage { align-self: end; height: auto; }
+  .agentic-run-canvas:has(#agenticConversationPanel:not([hidden]) [data-agentic-ready-state]) .agentic-center-stage { align-self: end; height: auto; }
   .agentic-empty-state[data-agentic-ready-state] { width: 100%; max-width: none; margin: 0; padding: 12px 16px; text-align: center; }
-  .agentic-run-canvas:has([data-agentic-ready-state]) .agentic-composer-panel { max-width: 680px; }
+  .agentic-run-canvas:has(#agenticConversationPanel:not([hidden]) [data-agentic-ready-state]) .agentic-composer-panel { max-width: 680px; }
   .agentic-empty-state p { color: var(--v3-text-soft); }
   .agentic-empty-state .primary,
   .agentic-approval-actions :is([data-agentic-decision='approve'], [data-agentic-decision='resume']) {
@@ -429,6 +429,16 @@
   .agentic-composer-permission { display: grid; gap: 1px; line-height: 1.2; font-size: 12px; white-space: nowrap; }
   .agentic-composer-permission [data-execution-approval] { color: var(--v3-text); }
   .agentic-model-control select { text-overflow: ellipsis; }
+  .agentic-model-control small[data-agentic-current-model],
+  .agentic-messages [data-agentic-response-model] {
+    display: block;
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
 
   .agentic-work-inspector {
     grid-area: 2 / 3 / -1 / 4;

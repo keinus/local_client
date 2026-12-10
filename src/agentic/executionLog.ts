@@ -112,9 +112,13 @@ function toolRecordFromEvent(context, event) {
   const complete = event.type === 'tool_result';
   const output = event.output;
   const failed = output?.ok === false || Boolean(event.error);
+  const tool = String(event.tool || '도구');
+  const target = String(event.input?.path || '').split(/[\\/]/).pop()
+    || String(event.input?.command || '').trim().split(/\r?\n/)[0];
+  const preview = target.length > 80 ? target.slice(0, 79) + '…' : target;
   return {
     runId: context.runId, workspaceId: context.workspaceId, recordId: `tool:${event.step || 0}:${event.callId || event.call_id || event.tool}`,
-    kind: 'tool', step: Number(event.step || 0), title: String(event.tool || '도구'),
+    kind: 'tool', step: Number(event.step || 0), title: preview ? `${tool} · ${preview}` : tool,
     status: complete ? output?.approval_required ? 'waiting_approval' : failed ? 'failed' : 'completed' : 'running',
     startedAt: event.at || new Date().toISOString(), completedAt: complete ? new Date().toISOString() : '',
     request: event.input ?? null, response: complete ? output ?? { error: event.error || '' } : undefined

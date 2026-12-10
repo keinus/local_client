@@ -47,7 +47,7 @@ async function main() {
   let readImage = async () => ({ dataUrl: 'data:image/png;base64,AQID' });
   const api = { startAgenticRun: async input => { requests.push(input); return { accepted: true }; },
     readChatAttachmentDataUrl: () => readImage() };
-  const modelService = { defaultAgenticModelId: () => 'fallback', agenticCapableModelRecords: () => [{ id: 'original' }] };
+  const modelService = { defaultAgenticModelId: () => 'fallback', agenticCapableModelRecords: () => [{ id: 'original' }, { id: 'alternative' }] };
   const transcript = createAgenticTranscript({ state, ...format, ...events, activeAgenticRun: () => workspace.activeAgenticRun() });
   const storage = { saveStoredAgenticThreadId: noOp, saveStoredAgenticWorkspaceId: noOp };
   const workspace = createAgenticWorkspace({ state, transcript, modelService, composerState: composer, getAppApi: () => api,
@@ -85,14 +85,14 @@ async function main() {
 
   composer.setText('보낼 필요가 없는 다음 초안');
   composer.addAttachment(composer.beginAttachment(), { ...file, clientId: 'draft', name: 'draft.txt' });
-  state.agenticModel = 'changed-default';
+  composer.setModel('alternative');
   await Promise.all([controller.recoverRun(id, 'retry'), controller.recoverRun(id, 'retry')]);
   assert.equal(requests.length, 2, 'repeated recovery activation must produce exactly one new run');
   assert.notEqual(requests[1].runId, id);
   assert.equal(requests[1].rawPrompt, '/plan 원래 지시');
   assert.equal(requests[1].threadId, 'thread');
   assert.equal(requests[1].workspaceId, 'project');
-  assert.equal(requests[1].model, 'original');
+  assert.equal(requests[1].model, 'alternative');
   assert.match(requests[1].userContent[0].text, /원문 전체/);
   assert.equal(requests[1].attachments[0].name, 'source.txt');
   assert.equal(state.agenticTaskDraft, '보낼 필요가 없는 다음 초안');
@@ -148,10 +148,9 @@ async function main() {
   state.agenticRuns.push(older);
   workspace.selectRun(older.runId);
   composer.setText('');
-  assert.match(view.renderOutcome(older), /원래 지시 불러오기/, 'a conflicting thread model must require review');
-  await controller.recoverRun(older.runId, 'retry');
-  assert.equal(requests.length, 2, 'recovery must not send with a model different from the thread lock');
-  assert.match(state.agenticComposerNotice, /모델/);
+  assert.match(view.renderOutcome(older), /원래 지시로 재시도/, 'model changes must allow retry');
+  await controller.recoverRun(older.runId, 'restore');
+  assert.equal(requests.length, 2, 'restore must not send');
   assert.equal(state.agenticTaskDraft, '/plan 계획 작성', 'retained slash commands must survive legacy prompt restoration');
   const unknown = { ...older, runId: 'no-attachments-record', model: 'pinned', attachments: undefined };
   state.agenticRuns.unshift(unknown);
@@ -201,7 +200,7 @@ async function main() {
   assert.equal(state.agenticRunId, 'current-b');
   assert.equal(state.agenticRunning && state.agenticCanceling, true);
   assert.equal(state.agenticTaskDraft, '다른 프로젝트 초안');
-  console.log(JSON.stringify({ ok: true, checks: ['accepted 401 and settings route', 'original payload and model',
+  console.log(JSON.stringify({ ok: true, checks: ['accepted 401 and settings route', 'original payload with selected model',
     'draft preservation', 'historical attachments', 'pending question', 'stale read and late rejection'] }));
 }
 

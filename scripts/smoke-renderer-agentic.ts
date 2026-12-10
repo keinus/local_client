@@ -723,6 +723,9 @@ function assertCodexCommandVerification(factory, format) {
   const runWorkspaceView = factory(base);
   const { createAgenticView } = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.view[0]);
   const view = createAgenticView({ ...base, runWorkspaceView, transcriptView: {}, git: {}, workspace: {}, modelService: {} });
+  const summaryOnly = { status: 'completed', events: [], completionEvidence: { status: 'implemented', verified: true } };
+  assert.match(view.renderOutcome(summaryOnly), /검증 통과/);
+  assert.doesNotMatch(runWorkspaceView.renderAgenticVerificationView(summaryOnly), /검증 기록 없음/);
   const outcome = view.renderOutcome(run);
   assert.match(outcome, /명령 1건 · 실패 1건/, 'the terminal conversation outcome must count the nonzero exit');
   assert.doesNotMatch(outcome, /<header>/, 'completed Codex replies do not need a separate conversation heading');
