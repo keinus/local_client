@@ -1,16 +1,16 @@
 {
   "repository": "https://github.com/keinus/codex-oss",
-  "sourceCommit": "6243ee07bc2da3d22c1d1713733617fc7fd857d4",
+  "sourceCommit": "b934df6c501e7fd887c896723407c6a29aa447ad",
   "target": "x86_64-pc-windows-msvc",
   "rustc": "1.95.0",
   "profile": "release",
   "cliVersion": "codex-cli 0.0.0",
   "sha256": {
-    "bin/codex-code-mode-host.exe": "99c2536949eb130c64921e65fd7853ac67297b8db9e0158953056ec42d1bb17c",
-    "bin/codex-exec-server.exe": "0345b15ac66d959c26c12adba93691da309ace8770ff95ea54e26325ba9bc8d2",
-    "bin/codex.exe": "03af5ed68290cc363c2d443dd7a53b928f57332133a7c6c3c94a012c18dda019",
+    "bin/codex-code-mode-host.exe": "766b2d5728611bfa767db8a9dda0cb0fa4a9f998b72c6ededd9aa93e84bbc9a7",
+    "bin/codex-exec-server.exe": "0b5c6c0c8f89dd81963b36c077cce4029a2ac1fecbda5800cc5ffc1c075374b5",
+    "bin/codex.exe": "63d97672dd7d5c5521ec87fd87530b3cbebeec2335e26c331dd18ef7e64218a2",
     "codex-path/rg.exe": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680",
-    "codex-resources/codex-command-runner.exe": "d455b4f6400e6e24c7cf3209fc1f5a904f505cc986b5a711bfd1917d11d28b27",
-    "codex-resources/codex-windows-sandbox-setup.exe": "0917cead97826fc55da4d7b782471a3c830281a5127041384f787b3e7b68bbc6"
+    "codex-resources/codex-command-runner.exe": "691332b2f9854c90e782640bd4fa5358bbd2994808b9e6fdec699ff24e045872",
+    "codex-resources/codex-windows-sandbox-setup.exe": "044932117362e293c47499d275cb57b99f90a03f29de510d6d0c1484f2efad44"
   }
 }
