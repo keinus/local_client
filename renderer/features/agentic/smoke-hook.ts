@@ -8,7 +8,6 @@ function createAgenticSmokeHook(dependencies: any = {}) {
     workspace,
     storage,
     events,
-    renderViews,
     updateView,
     scrollMaxTop,
     scrollDistanceFromBottom
@@ -160,7 +159,6 @@ function createAgenticSmokeHook(dependencies: any = {}) {
         if (input.preserveMessages === true) {
           renderAgenticView({ preserveMessages: true, refreshRunId: selectedRunId });
         } else {
-          renderViews();
           updateView();
         }
         return this.snapshot();

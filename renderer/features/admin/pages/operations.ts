@@ -7,7 +7,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
       <section class="admin-sheet" aria-labelledby="admin-vector-maintenance-heading">
         <header class="admin-section-heading">
           <h2 id="admin-vector-maintenance-heading">검색 인덱스 유지보수</h2>
-          <span id="adminVectorSummary" class="admin-list-tools" role="status">LanceDB · 상태 확인 중</span>
+          <span id="adminVectorSummary" class="admin-list-tools" role="status">SQLite · 상태 확인 중</span>
         </header>
         <div class="admin-sheet-body">
           <div class="admin-setting-row">
@@ -36,7 +36,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
           </div>
           <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
           <details class="admin-advanced-disclosure">
-            <summary id="admin-vector-diagnostics-heading">LanceDB 검색 진단</summary>
+            <summary id="admin-vector-diagnostics-heading">SQLite 검색 진단</summary>
             <span id="adminVectorNotice" class="notice neutral" role="status">검색 인덱스 상태를 확인하고 있습니다.</span>
             <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
           </details>
@@ -60,7 +60,7 @@ function createAdminOperationsPage({ agenticAdminView, jobsView }) {
               <option value="canceled">취소됨</option>
             </select>
             <span id="jobCountPill" class="sr-only" role="status"></span>
-            <button type="button" id="refreshJobs" class="secondary">새로고침</button>
+            <button type="button" id="refreshJobs" class="secondary" aria-label="작업 목록 새로고침">새로고침</button>
           </div>
         </header>
         <div class="admin-sheet-body">

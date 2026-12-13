@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { normalizeArch, pickLanceNativePackage, pickRipgrepPackage, ripgrepBinaryName } = require('./electron-native-targets');
+const { normalizeArch, pickRipgrepPackage, ripgrepBinaryName } = require('./electron-native-targets');
 
 function normalizePlatform(raw, fallback) {
   if (typeof raw === 'string') return raw;
@@ -92,10 +92,11 @@ function verifyE5EmbeddingModel(appOutDir) {
     'resources',
     'models',
     'transformers',
-    'dragonkue',
-    'multilingual-e5-small-ko-v2'
+    'exp-models',
+    'dragonkue-KoEn-E5-Tiny-ONNX'
   );
   const required = [
+    path.join(appOutDir, 'resources', 'models', 'default-kb-tiny-v1.sqlite'),
     path.join(modelDir, 'config.json'),
     path.join(modelDir, 'tokenizer.json'),
     path.join(modelDir, 'tokenizer_config.json'),
@@ -125,13 +126,6 @@ function verifyAsarRuntimeFile(appOutDir, packagePath) {
   if (!files.has(normalized)) {
     throw new Error(`[packaging] required runtime file missing in app.asar: ${packagePath}`);
   }
-}
-
-function verifyLanceDbRuntimeDeps(appOutDir) {
-  verifyAsarRuntimeFile(appOutDir, 'node_modules/@lancedb/lancedb/dist/arrow.js');
-  verifyAsarRuntimeFile(appOutDir, 'node_modules/apache-arrow/Arrow.node.js');
-  verifyAsarRuntimeFile(appOutDir, 'node_modules/flatbuffers/js/flatbuffers.js');
-  console.log('[lancedb] afterPack verified apache-arrow runtime deps');
 }
 
 function verifyBundledRipgrep(appOutDir, platform, arch) {
@@ -195,41 +189,16 @@ module.exports = async function afterPack(context) {
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyE5EmbeddingModel(context.appOutDir);
-  verifyLanceDbRuntimeDeps(context.appOutDir);
+  verifyAsarRuntimeFile(context.appOutDir, 'build/src/workers/ragThread.js');
+  verifyAsarRuntimeFile(context.appOutDir, 'build/resources/default-kb/original-wiki.zip');
   verifyAsarRuntimeFile(context.appOutDir, 'node_modules/@playwright/mcp/cli.js');
   verifyBundledRipgrep(context.appOutDir, platform, arch);
   if (platform === 'win32' && arch === 'x64') await verifyCodexOssBundle(context.appOutDir);
 
-  const keepPkg = pickLanceNativePackage(platform, arch);
-  if (!keepPkg) {
-    console.log(`[lancedb] afterPack skip: unsupported target ${platform}/${arch}`);
-    return;
+  const resources = path.join(context.appOutDir, 'resources');
+  const nativeSqlite = path.join(resources, 'app.asar.unpacked', 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node');
+  if (!fs.existsSync(nativeSqlite)) throw new Error('Missing SQLite binding');
+  if (fs.existsSync(path.join(resources, 'app.asar.unpacked', 'node_modules', '@lancedb'))) {
+    throw new Error('Unexpected legacy search runtime');
   }
-
-  const scopeDir = path.join(
-    context.appOutDir,
-    'resources',
-    'app.asar.unpacked',
-    'node_modules',
-    '@lancedb'
-  );
-  if (!fs.existsSync(scopeDir)) return;
-
-  for (const entry of fs.readdirSync(scopeDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    if (!entry.name.startsWith('lancedb-')) continue;
-    const pkgName = `@lancedb/${entry.name}`;
-    if (pkgName === keepPkg) continue;
-    fs.rmSync(path.join(scopeDir, entry.name), { recursive: true, force: true });
-  }
-  const keepDirName = keepPkg.split('/')[1];
-  const keepDir = path.join(scopeDir, keepDirName);
-  if (!fs.existsSync(keepDir)) {
-    throw new Error(`[lancedb] required native package missing in artifact: ${keepPkg}`);
-  }
-  const hasNodeBinary = fs.readdirSync(keepDir).some((name) => name.endsWith('.node'));
-  if (!hasNodeBinary) {
-    throw new Error(`[lancedb] native binary missing in artifact: ${keepPkg}`);
-  }
-  console.log(`[lancedb] afterPack kept ${keepPkg}`);
 };

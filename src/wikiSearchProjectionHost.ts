@@ -1,11 +1,10 @@
-const path = require('node:path');
 const { normalizeError } = require('./errors');
 const {
   embedTextsWithHost,
   getEmbeddingHostRuntimeStatus
 } = require('./embeddingHost');
 const { setBackgroundSearchProjectionRunner } = require('./wikiStore');
-const { startUtilityProcess } = require('./utilityProcessLauncher');
+const { openRagPort } = require('./ragThread');
 
 const DEFAULT_READY_TIMEOUT_MS = 10000;
 const DEFAULT_REQUEST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -24,10 +23,7 @@ function errorMessage(error, fallback) {
 }
 
 function createWikiSearchProjectionHost(dependencies: any = {}) {
-  const startProcess = dependencies.startProcess || (() => startUtilityProcess({
-    modulePath: path.join(__dirname, 'workers', 'wikiSearchProjectionProcess.js'),
-    serviceName: 'PrivateArchive Search Projection'
-  }));
+  const startProcess = dependencies.startProcess || (() => openRagPort('projection'));
   const embedTexts = dependencies.embedTexts || embedTextsWithHost;
   const getRuntimeStatus = dependencies.getRuntimeStatus || getEmbeddingHostRuntimeStatus;
   const readyTimeoutMs = positiveTimeout(dependencies.readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS);
@@ -453,6 +449,7 @@ function createWikiSearchProjectionHost(dependencies: any = {}) {
     return {
       state,
       processRunning: Boolean(processState && !processState.exited),
+      threadId: Number(processState?.child?.threadId || 0),
       pid: Number(processState?.pid || processState?.child?.pid || 0),
       active: Boolean(activeCommand),
       activeElapsedMs: activeCommand ? Math.max(0, now - activeCommand.startedAt) : 0,

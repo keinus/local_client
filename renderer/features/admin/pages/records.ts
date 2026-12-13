@@ -340,7 +340,7 @@ function createAdminRecordsPage({ state, threadDisplayTitle }) {
             <div class="admin-list-tools">
               ${sectionLink('operations/logs', '로그 설정')}
               <input id="adminHistoryFilter" type="search" aria-label="저장된 대화 필터" placeholder="대화 찾기" hidden />
-              <button type="button" id="refreshHistory" class="secondary">새로고침</button>
+              <button type="button" id="refreshHistory" class="secondary" aria-label="저장된 대화 새로고침">새로고침</button>
             </div>
           </header>
           <div class="admin-sheet-body">

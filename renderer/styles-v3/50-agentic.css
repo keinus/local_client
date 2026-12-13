@@ -1302,7 +1302,7 @@
   display: grid;
   width: min(240px, calc(100% - 16px));
   max-width: 240px;
-  max-height: 240px;
+  max-height: min(380px, 42vh);
   overflow-x: hidden;
   overflow-y: auto;
   gap: 2px;

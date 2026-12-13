@@ -10,8 +10,8 @@ const {
   configureIsolatedApp,
   waitForDebugger,
   pickPageTarget,
-  CdpClient,
-  sleep
+  waitForEvaluation,
+  CdpClient
 } = require('./cdp-smoke-utils');
 const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
 const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
@@ -64,7 +64,7 @@ async function main() {
   const config = loadRuntimeConfig(dataRoot);
   config.wiki.semanticSearchEnabled = true;
   config.wiki.embeddingProvider = 'local_transformers';
-  config.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
+  config.wiki.embeddingModel = 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX';
   config.wiki.embeddingDimensions = 384;
   config.wiki.embeddingDevice = 'cpu';
   config.wiki.embeddingDtype = 'q8';
@@ -74,10 +74,11 @@ async function main() {
   saveRuntimeConfig(dataRoot, config);
 
   const packagedExecutable = String(process.env.LOCAL_CLIENT_SMOKE_EXECUTABLE || '').trim();
+  if (packagedExecutable) delete env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
   const executable = packagedExecutable || electronPath;
   const launchArgs = [`--remote-debugging-port=${port}`, ...(packagedExecutable ? [] : ['.'])];
   const child = spawn(executable, launchArgs, {
-    cwd: rootDir,
+    cwd: packagedExecutable ? path.dirname(executable) : rootDir,
     env,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe']
@@ -102,6 +103,7 @@ async function main() {
     client = new CdpClient(page.webSocketDebuggerUrl);
     await client.connect();
     await client.send('Runtime.enable');
+    await waitForEvaluation(client, `document.readyState === 'complete' && typeof window.appApi?.wikiPrewarmEmbedding === 'function' && Boolean(document.getElementById('shutdownOverlay'))`);
     const warmResult: any = await withTimeout(
       client.evaluate(`window.appApi.wikiPrewarmEmbedding({ force: true, timeoutMs: 120000 })`),
       130000,
@@ -122,10 +124,10 @@ async function main() {
       };
     })()`), 10000, 'shutdown_trigger');
     assert(started?.api === 'function' && started?.shutdownApi === 'function' && started?.overlay === true, `shutdown smoke prerequisites missing: ${JSON.stringify(started)}`);
-    await sleep(150);
-    overlayState = await withTimeout(client.evaluate(`(() => {
+    overlayState = await waitForEvaluation(client, `(() => {
       const overlay = document.getElementById('shutdownOverlay');
       const progress = document.getElementById('shutdownProgress');
+      if (!overlay || overlay.hidden || !Number(progress?.getAttribute('aria-valuenow'))) return false;
       return {
         visible: Boolean(overlay && !overlay.hidden),
         phase: String(overlay?.dataset?.phase || ''),
@@ -133,7 +135,7 @@ async function main() {
         status: String(document.getElementById('shutdownStatus')?.textContent || ''),
         progress: Number(progress?.getAttribute('aria-valuenow') || 0)
       };
-    })()`), 5000, 'shutdown_overlay');
+    })()`, 5000);
     assert(overlayState?.visible === true, `shutdown progress overlay should be visible: ${JSON.stringify(overlayState)}`);
     assert(Number(overlayState?.progress || 0) > 0, `shutdown progress should advance: ${JSON.stringify(overlayState)}`);
     if (screenshotPath) {
@@ -146,8 +148,20 @@ async function main() {
     }
     const result: any = await exitPromise;
     assert(result.code === 0, `Electron parent must exit cleanly after embedding cleanup: ${JSON.stringify(result)}\n${stderr}`);
+    let bundledDocs;
+    if (packagedExecutable) {
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(path.join(dataRoot, 'llm_wiki.sqlite'), { readOnly: true });
+      try {
+        bundledDocs = db.prepare("SELECT count(*) AS n FROM wiki_docs WHERE layer='wiki' AND status='active'").get().n;
+        assert(bundledDocs >= 10000, 'packaged KB incomplete: ' + bundledDocs);
+      } finally {
+        db.close();
+      }
+    }
     console.log(JSON.stringify({
       ok: true,
+      bundledDocs,
       packaged: Boolean(packagedExecutable),
       exit: result,
       overlay: overlayState,

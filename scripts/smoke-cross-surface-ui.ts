@@ -68,29 +68,31 @@ const VIEWPORTS = Object.freeze([
 
 const THEMES = Object.freeze({
   dark: {
-    rootBackground: 'rgb(24, 24, 24)',
-    rootColor: 'rgb(243, 243, 243)',
-    navBackground: 'rgb(32, 32, 32)',
-    accent: '#5d83d6',
-    accentStrong: '#82a3ea',
-    surfaces: ['rgb(24, 24, 24)', 'rgb(36, 36, 36)', 'rgb(41, 41, 41)'],
-    border: 'rgb(52, 52, 52)',
-    focus: 'rgb(130, 163, 234)',
-    primaryFocus: 'rgb(93, 131, 214)',
-    tableHeader: 'rgb(41, 41, 41)',
-    tableBody: ['rgb(36, 36, 36)', 'rgba(0, 0, 0, 0)']
+    rootBackground: 'rgb(23, 26, 32)',
+    rootColor: 'rgb(232, 235, 242)',
+    navBackground: 'rgb(18, 21, 27)',
+    accent: '#91b5ff',
+    accentStrong: '#b9d0ff',
+    surfaces: ['rgb(23, 26, 32)', 'rgb(30, 34, 43)', 'rgb(28, 32, 41)', 'rgb(18, 21, 27)'],
+    border: 'rgb(48, 53, 64)',
+    focus: 'rgb(185, 208, 255)',
+    primaryFocus: 'rgb(145, 181, 255)',
+    tableHeader: 'rgb(28, 32, 41)',
+    tableLabel: 'rgb(166, 175, 192)',
+    tableBody: ['rgb(30, 34, 43)', 'rgba(0, 0, 0, 0)']
   },
   light: {
-    rootBackground: 'rgb(247, 248, 249)',
-    rootColor: 'rgb(23, 26, 29)',
-    navBackground: 'rgb(240, 240, 240)',
-    accent: '#315dcc',
-    accentStrong: '#2449a7',
-    surfaces: ['rgb(247, 248, 249)', 'rgb(255, 255, 255)', 'rgb(241, 243, 245)'],
-    border: 'rgb(222, 227, 231)',
-    focus: 'rgb(36, 73, 167)',
-    primaryFocus: 'rgb(49, 93, 204)',
-    tableHeader: 'rgb(241, 243, 245)',
+    rootBackground: 'rgb(255, 255, 255)',
+    rootColor: 'rgb(35, 41, 54)',
+    navBackground: 'rgb(244, 246, 250)',
+    accent: '#275bc7',
+    accentStrong: '#1e4cad',
+    surfaces: ['rgb(255, 255, 255)', 'rgb(247, 249, 252)', 'rgb(244, 246, 250)'],
+    border: 'rgb(224, 229, 237)',
+    focus: 'rgb(30, 76, 173)',
+    primaryFocus: 'rgb(39, 91, 199)',
+    tableHeader: 'rgb(247, 249, 252)',
+    tableLabel: 'rgb(96, 108, 126)',
     tableBody: ['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']
   }
 });
@@ -528,6 +530,7 @@ function snapshotExpression(viewCase) {
         menuRect: rectSnapshot('#menu'),
         navFooterRect: rectSnapshot('.nav-footer'),
         rootRect: {
+          top: Math.round(rootRect.top),
           left: Math.round(rootRect.left),
           right: Math.round(rootRect.right),
           width: Math.round(rootRect.width),
@@ -588,7 +591,7 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
   assert(snapshot.theme === themeName, `${viewCase.key} theme changed: ${snapshot.theme}`);
   assert(snapshot.rootBackground === theme.rootBackground, `${viewCase.key} canvas color changed: ${snapshot.rootBackground}`);
   assert(snapshot.rootColor === theme.rootColor, `${viewCase.key} text color changed: ${snapshot.rootColor}`);
-  assert(snapshot.navBackground === theme.navBackground, `${viewCase.key} global navigation color changed: ${snapshot.navBackground}`);
+  assert(snapshot.navBackground === (viewport.width <= 760 ? theme.navBackground : theme.rootBackground), `${viewCase.key} global navigation color changed: ${snapshot.navBackground}`);
   assert(snapshot.accentToken === theme.accent, `${viewCase.key} accent token changed: ${snapshot.accentToken}`);
   assert(snapshot.accentStrongToken === theme.accentStrong, `${viewCase.key} strong accent changed: ${snapshot.accentStrongToken}`);
   if (viewCase.key === 'admin') {
@@ -615,7 +618,8 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
     assert(snapshot.rootRect.left === 0, `${viewCase.key} mobile navigation took up workspace width`);
   } else {
     assert(snapshot.mainControlsHeight === 0, `${viewCase.key} displayed the mobile shell header on desktop`);
-    assert(snapshot.sideNavRect.left === 0 && snapshot.sideNavRect.width === 48 && snapshot.rootRect.left === 48,
+    assert(snapshot.sideNavRect.left === 0 && snapshot.sideNavRect.width === viewport.width && snapshot.sideNavRect.height === 48
+      && snapshot.rootRect.left === 0 && snapshot.rootRect.top === 48,
       `${viewCase.key} desktop navigation drifted at ${viewport.width}px: ${JSON.stringify(snapshot.sideNavRect)}`);
   }
   assert(snapshot.focused === true, `${viewCase.key} focus target did not receive focus`);
@@ -637,7 +641,7 @@ function assertSnapshot(snapshot, viewport, viewCase, themeName) {
   assert(snapshot.rootRect.right <= viewport.width + 1, `${viewCase.key} root escaped right at ${viewport.width}px`);
   if (viewport.width > 760) {
     assert(snapshot.sideNavScrollTop === 0, `${viewCase.key} desktop navigation scrolled: ${snapshot.sideNavScrollTop}`);
-    assert(snapshot.brandRect.height === 0, `${viewCase.key} desktop rail showed the drawer branding`);
+    assert(snapshot.brandRect.height > 0 && snapshot.brandRect.right < snapshot.menuRect.left, `${viewCase.key} brand missing or overlapping desktop navigation`);
     assert(
       snapshot.navFooterRect.height > 0 && snapshot.navFooterRect.top >= 0 && snapshot.navFooterRect.bottom <= viewport.height,
       `${viewCase.key} desktop navigation footer escaped: ${JSON.stringify(snapshot.navFooterRect)}`
@@ -758,7 +762,11 @@ async function runCrossSurface(port) {
               root.querySelector('.change-file').textContent.includes('note.txt') &&
               typeof window.appApi.runAgenticGitAction === 'function';
             const stage = root.querySelector('[aria-label="note.txt 스테이징"]');
-            if (!visible || !stage || stage.disabled) return false;
+            if (stage?.disabled) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+              continue;
+            }
+            if (!visible || !stage) return { visible, canStage: Boolean(stage), active: document.body.dataset.activeView };
             stage.click();
             for (let step = 0; step < 70; step += 1) {
               if (root.querySelector('[aria-label="note.txt 스테이징 해제"]')) {
@@ -767,13 +775,14 @@ async function runCrossSurface(port) {
               }
               await new Promise(resolve => setTimeout(resolve, 100));
             }
-            return false;
+            return { step: 'stage', alert: root.querySelector('[role="alert"]')?.textContent };
           }
           await new Promise(resolve => setTimeout(resolve, 100));
         }
-        return false;
+        const root = document.getElementById('agenticChangesPanel')?.shadowRoot;
+        return { step: 'open', active: document.body.dataset.activeView, pane: root?.querySelector('.toolbar')?.innerText, alert: root?.querySelector('[role="alert"]')?.textContent };
       })()`);
-      assert(gitReady, 'Agentic Changes must open before a run, stage a file and return to Conversation');
+      assert(gitReady === true, 'Agentic Changes must open before a run, stage a file and return to Conversation: ' + JSON.stringify(gitReady));
     }
 
     for (const themeName of Object.keys(THEMES)) {
@@ -832,7 +841,7 @@ async function runCrossSurface(port) {
             THEMES[themeName].tableBody.includes(knowledgeEvidence.bodyBackground),
             `Knowledge table body surface changed: ${knowledgeEvidence.bodyBackground}`
           );
-          assert(knowledgeEvidence.headerColor === THEMES[themeName].rootColor, `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
+          assert(knowledgeEvidence.headerColor === THEMES[themeName].tableLabel, `Knowledge table header text changed: ${knowledgeEvidence.headerColor}`);
           assert(knowledgeEvidence.bodyColor === THEMES[themeName].rootColor, `Knowledge table body text changed: ${knowledgeEvidence.bodyColor}`);
         }
         let snapshot;

@@ -78,7 +78,7 @@ function createAdminAgentRuntimePage({ state }) {
           <h2 id="admin-processes-heading" tabindex="-1">백그라운드 프로세스</h2>
           <div class="admin-list-tools">
             <span class="admin-field-hint" role="status">${state.adminAgenticToolLoading ? '확인 중…' : `프로세스 ${processes.length}개`}</span>
-            <button type="button" class="secondary" data-admin-agentic-tool-action="processes"${state.adminAgenticToolLoading ? ' disabled' : ''}>새로고침</button>
+            <button type="button" class="secondary" aria-label="백그라운드 프로세스 새로고침" data-admin-agentic-tool-action="processes"${state.adminAgenticToolLoading ? ' disabled' : ''}>새로고침</button>
           </div>
         </header>
         <div class="admin-sheet-body">

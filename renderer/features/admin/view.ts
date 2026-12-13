@@ -25,16 +25,15 @@ function createAdminView({ state, navigation, pages, draftState, settingsSearch,
       <nav class="admin-primary-nav" aria-label="관리 설정 메뉴">${navigation.adminNavigationHtml(state.adminSection)}</nav>
       <div class="admin-top-actions">
         <button type="button" class="secondary admin-find-button" id="adminOpenSearch" aria-haspopup="dialog" aria-label="설정 검색">
-          <span class="admin-search-glyph" aria-hidden="true">⌕</span><span>설정 검색</span><kbd>/</kbd>
+          <span class="admin-search-glyph" aria-hidden="true"></span><span>설정 검색</span><kbd>/</kbd>
         </button>
-        <button type="button" class="secondary admin-icon-button" id="loadConfigBtn" title="저장된 설정 다시 읽기" aria-label="저장된 설정 다시 읽기">↻</button>
-        <button type="button" class="secondary admin-icon-button" data-theme-toggle title="테마 전환" aria-label="테마 전환">◐</button>
+        <button type="button" class="secondary admin-icon-button" id="loadConfigBtn" title="저장된 설정 다시 읽기" aria-label="저장된 설정 다시 읽기"><span class="control-icon icon-refresh" aria-hidden="true"></span></button>
       </div>
     </header>`;
   }
 
   function dialogHead(titleId, title) {
-    return `<header class="admin-dialog-head"><h2 id="${titleId}">${title}</h2><button type="button" class="secondary admin-icon-button" data-admin-close-dialog aria-label="닫기">×</button></header>`;
+    return `<header class="admin-dialog-head"><h2 id="${titleId}">${title}</h2><button type="button" class="secondary admin-icon-button" data-admin-close-dialog aria-label="닫기"><span class="control-icon icon-close" aria-hidden="true"></span></button></header>`;
   }
 
   function mountAdminView() {

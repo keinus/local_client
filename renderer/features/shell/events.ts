@@ -21,6 +21,17 @@ function createShellEvents({
     if (boundNavigationHosts.has(document)) return;
     boundNavigationHosts.add(document);
 
+    window.matchMedia?.('(max-width: 760px)').addEventListener('change', () => setPrimaryNavigationOpen(false));
+    const nav = document.getElementById('sideNav');
+    nav?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab' || !document.body.classList.contains('nav-open')) return;
+      const first = document.getElementById('closeNavBtn');
+      const last = nav.querySelector('[data-nav-open-help]');
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
     document.getElementById('openNavBtn').addEventListener('click', () => {
       setPrimaryNavigationOpen(true);
     });

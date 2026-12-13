@@ -1,7 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const { normalizeArch, pickLanceNativePackage, pickRipgrepPackage, ripgrepBinaryName } = require('./electron-native-targets');
+const { normalizeArch, pickRipgrepPackage, ripgrepBinaryName } = require('./electron-native-targets');
 
 function normalizePlatform(raw) {
   if (!raw) return process.platform;
@@ -54,27 +54,6 @@ function ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch) {
   runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
 }
 
-function ensureTargetLancePackage(appDir, rootPkg, platform, arch) {
-  const pkg = pickLanceNativePackage(platform, arch);
-  if (!pkg) {
-    console.log(`[lancedb] skip: unsupported target ${platform}/${arch}`);
-    return;
-  }
-
-  const rawVersion = rootPkg.dependencies && rootPkg.dependencies['@lancedb/lancedb'];
-  const version = String(rawVersion || '').replace(/^[~^]/, '') || 'latest';
-  const targetPkg = `${pkg}@${version}`;
-  const installedPkgJson = path.join(appDir, 'node_modules', ...pkg.split('/'), 'package.json');
-
-  if (fs.existsSync(installedPkgJson)) {
-    console.log(`[lancedb] target=${platform}/${arch} reuse-installed=${pkg}`);
-    return;
-  }
-
-  console.log(`[lancedb] target=${platform}/${arch} install=${targetPkg}`);
-  runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
-}
-
 module.exports = async function beforeBuild(context) {
   const platform = normalizePlatform(context.platform);
   const arch = normalizeArch(context.arch);
@@ -87,7 +66,6 @@ module.exports = async function beforeBuild(context) {
 
   const rootPkg = require(path.join(appDir, 'package.json'));
   ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch);
-  ensureTargetLancePackage(appDir, rootPkg, platform, arch);
 
   return true;
 };

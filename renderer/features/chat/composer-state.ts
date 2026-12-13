@@ -22,7 +22,7 @@ function createChatComposerState({ state, now = () => Date.now() }) {
 
   function getThreadView(threadId = state.threadId) {
     return entry('chatThreadViewsByThreadId', threadId, () => ({
-      conversationScrollTop: 0, pinnedToBottom: true, sourceTab: 'conversation'
+      conversationScrollTop: 0, pinnedToBottom: true, sourceTab: 'conversation', sourceTabChosen: false
     }));
   }
 

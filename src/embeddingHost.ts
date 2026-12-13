@@ -534,6 +534,7 @@ function resetEmbeddingHost(reason = 'embedding_host_reset') {
   lastTelemetryKey = '';
   if (state?.process) {
     state.closing = true;
+    refEmbeddingProcess(state);
     try {
       state.process.postMessage({ type: 'shutdown' });
     } catch {
@@ -641,6 +642,7 @@ function closeEmbeddingHost(options: any = {}) {
     }
 
     state.closing = true;
+    refEmbeddingProcess(state);
     try {
       state.process.postMessage({ type: 'shutdown' });
     } catch {
@@ -677,6 +679,7 @@ function getEmbeddingHostLifecycleState() {
     state: hostState,
     active: Boolean(activeRequest),
     queued: queue.length,
+    threadId: Number(processState?.process?.threadId || 0),
     processRunning: Boolean(processState?.process && !processState.exited)
   };
 }

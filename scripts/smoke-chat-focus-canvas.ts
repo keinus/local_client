@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { assert, sleep, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, CdpClient } = require('./cdp-smoke-utils');
+const { key, viewport } = require('./chat-usability-smoke-utils');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 const outputDir = process.env.CHAT_CANVAS_QA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'chat-focus-canvas-qa-'));
@@ -24,7 +25,7 @@ const fixture = {
       ].join('\n'),
       rag_trace: { included_hits: [
         { citation_id: 'D1', title: '고객 인터뷰 종합 노트', source_uri: 'wiki:research/customer-interviews.md' },
-        { citation_id: 'D2', title: '반복 업무 관찰 기록', source_uri: 'wiki:research/workflow.md' },
+        { citation_id: 'D2', title: '반복 업무 관찰 기록', source_uri: 'wiki:research/workflow.md', packed_excerpt: '## 관찰 기록\n\n반복 작업을 줄이는 방법' },
         { citation_id: 'D3', title: '팀 협업 인터뷰', source_uri: 'wiki:research/collaboration.md' },
         { citation_id: 'D4', title: '인용하지 않은 검색 결과', source_uri: 'wiki:unused.md' }
       ] }
@@ -126,10 +127,60 @@ async function main() {
     const identity = await client.evaluate("({title:document.title,url:location.href})");
     assert(identity.title === '개인 기록' && identity.url.includes('index.html'), 'wrong page');
     checks.push('Electron page identity and nonblank renderer');
+    const shell = await client.evaluate(`(async () => {
+      await document.fonts.ready;
+      const nav = document.getElementById('sideNav').getBoundingClientRect();
+      const menu = [...document.querySelectorAll('#menu button')].map(button => button.getBoundingClientRect());
+      const rail = document.querySelector('.workspace-sources-drawer').getBoundingClientRect();
+      return {
+        title: document.querySelector('#workspaceSourcesHeading').textContent,
+        theme: document.documentElement.dataset.theme,
+        font: Array.from(document.fonts).some(face => face.family.includes('Pretendard') && face.status === 'loaded'),
+        topBar: nav.height === 48 && nav.width === innerWidth && menu.length === 4 &&
+          menu.every((box, i) => box.height >= 40 && (!i || box.left >= menu[i - 1].right)),
+        sources: rail.top === nav.bottom && rail.right === innerWidth && rail.width >= 345
+      };
+    })()`);
+    assert(shell.theme === 'light' && shell.font && shell.topBar && shell.sources && shell.title === '답변 근거',
+      'Desktop shell or source alignment changed: ' + JSON.stringify(shell));
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
+    await waitFor(client, "document.getElementById('workspaceSourcesPanel').hidden", 'automatic panel closed on resize');
+    await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await waitFor(client, "!document.getElementById('workspaceSourcesPanel').hidden", 'automatic panel redocked');
+    await waitFor(client, "document.querySelectorAll('#chatMessages [data-rag-citation-id=D1][aria-current=true]').length === 2", 'both occurrences of the active reference');
+    await click(client, '[data-source-pick="D2"]');
+    await waitFor(client, "document.querySelector('#chatMessages [data-rag-citation-id=D2][aria-current=true]') && !document.querySelector('#chatMessages [data-rag-citation-id=D1][aria-current]')", 'inline reference follows panel selection');
+    await waitFor(client, "document.querySelector('.source-excerpt h2')?.textContent.includes('관찰 기록')", 'saved Markdown excerpt');
+    assert(await client.evaluate("document.querySelector('[data-source-pick=D2]').getAttribute('aria-pressed')==='true' && document.querySelector('[data-source-wiki]') && !document.getElementById('chatCitationModal')"), 'source selection opened a modal or lost its Wiki action');
+    const underlyingScroll = await client.evaluate("document.getElementById('chatMessages').scrollTop");
+    await click(client, '[data-source-detail]');
+    await waitFor(client, "!!document.querySelector('dialog#chatCitationModal:modal .markdown-anchor')", 'source dialog with a keyboard-accessible heading');
+    assert(await client.evaluate("document.activeElement.matches('[data-chat-citation-close]')"), 'source dialog did not focus Close');
+    await key(client, 'Tab');
+    await waitFor(client, "document.activeElement.matches('.markdown-anchor:focus-visible') && getComputedStyle(document.activeElement).opacity === '1' && document.activeElement.getAttribute('aria-label').includes('관찰 기록')", 'heading link needs a visible focus ring and a title');
+    await key(client, 'Tab');
+    await key(client, 'Tab');
+    assert(await client.evaluate("document.activeElement.matches('[data-chat-citation-open-doc]')"), 'Tab escaped the source dialog');
+    await key(client, 'Tab', 8);
+    assert(await client.evaluate("document.activeElement.matches('.chat-citation-details summary')"), 'Shift+Tab escaped the source dialog');
+    await key(client, 'Escape');
+    await waitFor(client, "!document.getElementById('chatCitationModal') && document.activeElement.matches('[data-source-detail]')", 'closing sources did not restore focus');
+    assert(await client.evaluate("document.getElementById('chatMessages').scrollTop") === underlyingScroll, 'opening a citation dialog must preserve the underlying reading position');
+    checks.push('Source dialog cycles focus in both directions and reveals heading links');
+    const secondAnswer = { ...fixture.messages[1], id: 'second-answer', rag_trace: fixture.messages[1].rag_trace };
+    await seed(client, { ...fixture, messages: [...fixture.messages, secondAnswer] });
+    await click(client, '[data-group="0"][data-source-pick="D2"]');
+    await waitFor(client, "Array.from(document.querySelectorAll('#chatMessages [data-rag-citation-id=D2]')).map(el => el.getAttribute('aria-current')).join(',') === 'true,'", 'D2 must be scoped to its answer');
+    await click(client, '[data-workspace-close-sources]');
+    await waitFor(client, "!document.querySelector('#chatMessages [data-rag-citation-id][aria-current]')", 'hidden panel cleared inline selection');
+    await seed(client);
+    assert(await client.evaluate("document.getElementById('workspaceSourcesPanel').hidden"), 'Rerender reopened a dismissed source panel');
+    checks.push('Horizontal menu, local Pretendard, docked evidence, saved Markdown and per-thread dismissal');
     await screenshot(client, 'conversation-1440');
     const widthBefore = await client.evaluate("document.querySelector('.workspace-main-canvas').getBoundingClientRect().width");
     assert(widthBefore >= 1100, `main canvas too narrow: ${widthBefore}`);
-    assert(await client.evaluate("document.getElementById('workspaceConversationRail').getBoundingClientRect().width===244 && !document.getElementById('workspaceConversationRail').inert"), 'Desktop history was not docked');
+    assert(await client.evaluate("Math.abs(document.getElementById('workspaceConversationRail').getBoundingClientRect().width-Math.max(246,Math.min(265,innerWidth*.138)))<1 && !document.getElementById('workspaceConversationRail').inert"), 'Desktop history was not docked');
+    assert(await client.evaluate("!document.querySelector('#newThreadBtn').getClientRects().length && !document.querySelector('#openConversationRailBtn').getClientRects().length && document.querySelector('#newConversationBtn').getClientRects().length && document.querySelector('#attachChatImageBtn').offsetWidth>=32"), 'duplicate history actions or small file attachment target');
     await click(client, '#toggleConversationRailBtn');
     assert(await client.evaluate("document.getElementById('workspaceConversationRail').inert"), 'Collapsed history is not inert');
     await click(client, '#openConversationRailBtn');
@@ -142,6 +193,14 @@ async function main() {
     checks.push('Docked history has the requested width, can be collapsed, and returns keyboard focus');
     await click(client, '#workspaceSourcesTab');
     assert(await client.evaluate("!document.getElementById('workspaceSourcesPanel').hidden && !document.getElementById('workspaceConversationPanel').hidden && document.getElementById('workspaceSourcesCount').textContent==='3'"), 'source panel or used-only count failed');
+    await viewport(client, 1299, 800);
+    await waitFor(client, "document.querySelector('.workspace-chat-layout').inert && document.activeElement.matches('[data-workspace-close-sources]')", 'overlapping sources did not isolate chat');
+    await key(client, 'Escape');
+    await waitFor(client, "!document.querySelector('.workspace-chat-layout').inert && document.activeElement.id==='workspaceSourcesTab'", 'closing source panel did not restore focus');
+    await click(client, '#workspaceSourcesTab');
+    await viewport(client, 1300, 800);
+    await waitFor(client, "!document.querySelector('.workspace-chat-layout').inert && !document.querySelector('#workspaceSourcesPanel').hidden", 'docked sources kept conversation inert');
+    await viewport(client, 1440, 900);
     await screenshot(client, 'sources-tab');
     await click(client, '[data-source-index="0"]');
     await waitFor(client, "document.querySelector('#workspaceSourcesPanel .chat-source-feedback:not([hidden])')", 'missing document feedback visible in sources tab');

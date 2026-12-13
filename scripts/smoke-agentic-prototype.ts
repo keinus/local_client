@@ -215,7 +215,7 @@ async function verifyLayout(c, screen, running = false) {
   if (['desktop', 'wide', 'ultrawide'].includes(screen.mode)) {
     assert(m.history && m.inspector && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
-    assert(m.history.width >= 180 && m.history.width <= 280 && m.inspector.width >= 248 && m.inspector.width <= 305
+    assert(m.history.width >= 180 && m.history.width <= 280 && Math.abs(m.inspector.width - Math.max(272, Math.min(m.width * .2, 384))) <= 1
       && m.reviewSummary && m.reviewSummary.top - m.inspector.top < 90
       && m.reviewTabs && m.reviewTabs.top >= m.reviewSummary.bottom, 'The selected run summary should precede the inspector tabs: ' + details);
     assert(screen.diff === 'dock' ? m.dock && m.inspector.right <= m.dock.left + 1 : !m.dock, 'Unexpected diff column: ' + details);

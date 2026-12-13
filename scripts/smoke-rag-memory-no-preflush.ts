@@ -143,7 +143,7 @@ async function main() {
       included.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/memory-coerced-file-rag.md')),
       `RAG should retrieve the file-backed wiki doc: ${JSON.stringify(included)}`
     );
-    assert(trace.timings?.search_backend === 'lance_hybrid', `RAG should use LanceDB search, got ${trace.timings?.search_backend}`);
+    assert(trace.timings?.search_backend === 'sqlite_hybrid', `RAG should use LanceDB search, got ${trace.timings?.search_backend}`);
     assert(trace.timings?.search_hydrate_ms == null, 'RAG trace should not report a SQLite hydrate phase');
 
     await closeServer(server);

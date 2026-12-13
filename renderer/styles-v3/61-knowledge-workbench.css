@@ -3,7 +3,7 @@
 #view-knowledge {
   --knowledge-canvas: var(--v3-bg);
   --knowledge-chrome: var(--v3-surface);
-  --knowledge-explorer: var(--v3-surface);
+  --knowledge-explorer: var(--sidebar);
   --knowledge-reader: var(--v3-surface);
   --knowledge-reader-soft: var(--v3-surface-soft);
   --knowledge-line: var(--v3-line);
@@ -2136,7 +2136,7 @@
 .knowledge-editor-head h2 {
   margin: 0;
   color: var(--v3-text);
-  font-size: clamp(25px, 3vw, 36px);
+  font-size: 17px;
   line-height: 1.18;
   letter-spacing: -0.035em;
 }

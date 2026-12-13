@@ -28,6 +28,13 @@ body {
   margin: 0;
 }
 
+::selection {
+  color: var(--accent-foreground);
+  background: var(--accent);
+}
+
+:where(input, textarea, [contenteditable]) { caret-color: var(--primary); }
+
 html {
   background: var(--v3-bg);
   text-rendering: optimizeLegibility;
@@ -188,11 +195,6 @@ pre {
   box-shadow: none;
 }
 
-::selection {
-  color: var(--v3-text);
-  background: var(--v3-accent-soft);
-}
-
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--v3-line-strong) transparent;
@@ -227,6 +229,19 @@ pre {
 [hidden] {
   display: none !important;
 }
+
+.control-icon {
+  display: inline-block;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  background: currentColor;
+  mask: var(--control-icon) center / contain no-repeat;
+}
+
+.control-icon.icon-close { --control-icon: url('assets/icons/lucide/x.svg'); }
+.control-icon.icon-refresh { --control-icon: url('assets/icons/lucide/refresh-cw.svg'); }
 
 .sr-only {
   position: absolute !important;

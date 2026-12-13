@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-theme="dark">
+<html lang="ko" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -34,18 +34,18 @@
           <div class="theme-control" aria-label="화면 테마">
             <span class="theme-control-label">화면</span>
             <div class="theme-toggle-group" role="group" aria-label="화면 테마 선택">
-              <button type="button" data-theme-choice="dark" aria-pressed="true">어둡게</button>
-              <button type="button" data-theme-choice="light" aria-pressed="false">밝게</button>
+              <button type="button" data-theme-choice="dark" aria-pressed="false" title="어두운 테마">어둡게</button>
+              <button type="button" data-theme-choice="light" aria-pressed="true" title="밝은 테마">밝게</button>
             </div>
           </div>
-          <button type="button" class="nav-footer-item" data-nav-open-settings title="설정">
+          <button type="button" class="nav-footer-item" data-nav-open-settings title="설정 검색" aria-haspopup="dialog">
             <span class="nav-footer-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.86 2.86-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.1A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.86-2.86.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.1A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06L7.06 3.8l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.1A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.86 2.86-.06.06A1.7 1.7 0 0 0 19.4 9c.14.38.36.72.65 1 .3.27.68.42 1.08.4H21v4h-.1A1.7 1.7 0 0 0 19.4 15Z" />
               </svg>
             </span>
-            <span>설정</span>
+            <span>설정 검색</span>
           </button>
           <button type="button" class="nav-footer-item" data-nav-open-help title="도움말 및 지원">
             <span class="nav-footer-icon" aria-hidden="true">
@@ -62,16 +62,16 @@
       <main class="main-panel">
         <div class="main-controls">
           <button id="openNavBtn" class="nav-toggle" type="button" aria-label="주요 메뉴 열기" aria-controls="sideNav" aria-expanded="false">메뉴</button>
-          <strong class="main-controls-title" data-current-view-label>Chat</strong>
-          <button class="theme-quick-toggle" type="button" data-theme-toggle data-active-theme="dark" aria-label="밝은 테마로 전환">
-            <span data-theme-toggle-label>Dark</span>
+          <strong class="main-controls-title" data-current-view-label>대화</strong>
+          <button class="theme-quick-toggle" type="button" data-theme-toggle data-active-theme="light" aria-label="어두운 테마로 전환">
+            <span data-theme-toggle-label>어둡게</span>
           </button>
         </div>
 
-        <section id="view-workspace" class="view" aria-label="Chat"></section>
-        <section id="view-agentic" class="view hidden" aria-label="Agentic"></section>
-        <section id="view-knowledge" class="view hidden" aria-label="Knowledge"></section>
-        <section id="view-admin" class="view hidden" aria-label="Admin"></section>
+        <section id="view-workspace" class="view" aria-label="대화"></section>
+        <section id="view-agentic" class="view hidden" aria-label="에이전트"></section>
+        <section id="view-knowledge" class="view hidden" aria-label="지식"></section>
+        <section id="view-admin" class="view hidden" aria-label="관리"></section>
       </main>
     </div>
 

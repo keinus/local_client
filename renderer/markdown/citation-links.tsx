@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 
@@ -145,17 +146,37 @@ export function createRemarkPlugins(citationMap) {
     : REMARK_PLUGINS;
 }
 
+// Inline references are React nodes, while the evidence panel belongs to the shell.
+let selectedMessage = '';
+let selectedCitation = '';
+const selectionListeners = new Set<() => void>();
+
+export function setActiveCitation(messageKey = '', citationId = '') {
+  if (messageKey === selectedMessage && citationId === selectedCitation) return;
+  selectedMessage = messageKey;
+  selectedCitation = citationId;
+  selectionListeners.forEach((notify) => notify());
+}
+
+function subscribeSelection(notify: () => void) {
+  selectionListeners.add(notify);
+  return () => { selectionListeners.delete(notify); };
+}
+
 export function CitationLink({ href, children, citationMap, messageKey }) {
   const citationId = normalizeRagCitationId(decodeURIComponent(href.slice(CITATION_LINK_PREFIX.length)));
   const normalizedMap = normalizeCitationMap(citationMap);
   const citation = normalizedMap[citationId] || null;
+  const active = useSyncExternalStore(subscribeSelection, () =>
+    Boolean(citation) && messageKey === selectedMessage && citationId === selectedCitation);
   return (
     <button
       type="button"
       className="markdown-citation-btn"
       data-rag-citation-id={citationId}
+      aria-current={active || undefined}
       disabled={!citation}
-      title={citation ? `Open source ${citationId}` : `Source ${citationId} is unavailable`}
+      title={citation ? `${citationId} 근거 보기` : `${citationId} 근거를 찾을 수 없습니다`}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();

@@ -95,7 +95,7 @@ async function checkSlowSemanticSearch() {
       buildWikiSearchHeadRow(docs[0], 1, true),
       buildWikiSearchHeadRow({ ...docs[1], revision: 2 }, 1)
     ], { tableName: generation.names.heads });
-    const deleted = await search.searchWikiLanceHybrid(dataRoot, {
+    const deleted = await search.searchWikiSqliteHybrid(dataRoot, {
       query: 'deadlineneedle', limit: 20, ann: false, graph: false, debug: true
     }, config);
     assert.equal(afterBodyRead, null, 'deletion must happen after bodies are read');

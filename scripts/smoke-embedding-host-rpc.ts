@@ -15,7 +15,7 @@ const { assert, tempDataRoot, smokeEmbeddingVector } = require('./wiki-smoke-uti
 
 function bundledE5Root() {
   const root = path.join(process.cwd(), 'resources', 'models', 'transformers');
-  const tokenizerPath = path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2', 'tokenizer.json');
+  const tokenizerPath = path.join(root, 'exp-models', 'dragonkue-KoEn-E5-Tiny-ONNX', 'tokenizer.json');
   assert(fs.existsSync(tokenizerPath), `bundled E5 tokenizer missing: ${tokenizerPath}`);
   return root;
 }
@@ -24,7 +24,7 @@ function localEmbeddingConfig() {
   return {
     semanticSearchEnabled: true,
     embeddingProvider: 'local_transformers',
-    embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+    embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
     embeddingDimensions: 384,
     embeddingDevice: 'webgpu',
     embeddingDtype: 'q8',
@@ -319,7 +319,7 @@ async function smokeEmbeddingHostTelemetry() {
   const config = {
     semanticSearchEnabled: true,
     embeddingProvider: 'local_transformers',
-    embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+    embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
     embeddingDimensions: 384,
     embeddingDevice: 'cpu',
     embeddingDtype: 'q8'

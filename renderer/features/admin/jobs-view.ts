@@ -200,8 +200,8 @@ function createAdminJobsView({
     const support = state.status?.wikiVectorSupport || {};
     const stats = state.wikiStats || {};
     const searchStatus = state.status?.wikiSearchStatus || stats.wikiSearchStatus || {};
-    if (!state.status?.wikiSearchStatus && !stats.wikiSearchStatus && !stats.searchSupport && typeof state.status?.lanceEnabled !== 'boolean') {
-      if (summary) replaceAdminHtml(summary, 'LanceDB · 상태 미확인');
+    if (!state.status?.wikiSearchStatus && !stats.wikiSearchStatus && !stats.searchSupport && typeof state.status?.sqliteSearchEnabled !== 'boolean') {
+      if (summary) replaceAdminHtml(summary, 'SQLite · 상태 미확인');
       grid.innerHTML = '<p class="empty-note">아직 검색 진단 정보를 받지 못했습니다. 설정을 다시 읽거나 유지보수 작업 후 상태를 확인하세요.</p>';
       setNotice('adminVectorNotice', '검색 인덱스 상태를 아직 확인하지 못했습니다.', 'neutral');
       renderAdminVectorProgress();
@@ -211,13 +211,13 @@ function createAdminJobsView({
     const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
     const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
     const provider = String(support.embeddingProvider || wiki.embeddingProvider || 'local_transformers');
-    const model = String(support.embeddingModel || wiki.embeddingModel || 'dragonkue/multilingual-e5-small-ko-v2');
+    const model = String(support.embeddingModel || wiki.embeddingModel || 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX');
     const dimensions = Number(support.embeddingDimensions || wiki.embeddingDimensions || 384);
     const device = String(support.embeddingDevice || wiki.embeddingDevice || 'cpu');
     const dtype = String(support.embeddingDtype || wiki.embeddingDtype || 'q8');
     const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
-    const lanceOk = Boolean(searchStatus.ok ?? stats.searchSupport?.ok ?? state.status?.lanceEnabled);
-    const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && lanceOk));
+    const sqliteOk = Boolean(searchStatus.ok ?? stats.searchSupport?.ok ?? state.status?.sqliteSearchEnabled);
+    const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && sqliteOk));
     const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
     const searchState = stats.searchState && typeof stats.searchState === 'object' ? stats.searchState : {};
     const activeDrain = activeVectorDrainJob();
@@ -261,13 +261,13 @@ function createAdminJobsView({
     if (summary) {
       const documentCount = stats.searchSearchable == null ? '' : ` · 검색 문서 ${formatNumber(searchable)}개`;
       const label = embeddingChanged ? '키워드 검색' : searchReady ? '사용 가능' : '확인 필요';
-      replaceAdminHtml(summary, `LanceDB${documentCount} <span class="pill ${statusTone}">${label}</span>`);
+      replaceAdminHtml(summary, `SQLite${documentCount} <span class="pill ${statusTone}">${label}</span>`);
     }
 
     grid.innerHTML = `
       <section class="admin-meta-hero compact two-col">
         <div class="admin-meta-copy">
-          <span class="admin-meta-label">LanceDB hybrid search</span>
+          <span class="admin-meta-label">SQLite hybrid search</span>
           <strong class="admin-meta-title">${esc(statusValue)}</strong>
           <span class="admin-meta-note">${esc(issueText)}</span>
         </div>
@@ -279,7 +279,7 @@ function createAdminJobsView({
           ${support.embeddingRuntimeDevice ? `<span class="admin-meta-chip">runtime ${esc(support.embeddingRuntimeDevice)}</span>` : ''}
         </div>
       </section>
-      ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
+      ${adminMiniStatHtml('SQLite', sqliteOk ? 'Ready' : 'Missing', support.loadedName || 'native module', sqliteOk ? 'good' : 'warning')}
       ${adminMiniStatHtml('Generation', formatNumber(searchStatus.generation || 0), searchReady ? 'active and verified' : issueText, statusTone)}
       ${adminMiniStatHtml('ANN', embeddingChanged ? 'Inactive' : semanticEnabled ? 'Enabled' : 'Disabled', `cutoff ${scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'off'}`, embeddingChanged ? 'warning' : semanticEnabled && supportEnabled ? 'good' : '')}
       ${adminMiniStatHtml('Queue', queueProgressValue, queueDetail, failed ? 'warning' : '')}
@@ -304,7 +304,7 @@ function createAdminJobsView({
     setNotice(
       'adminVectorNotice',
       searchReady
-        ? 'LanceDB hybrid 검색 generation과 필수 인덱스가 준비됐습니다.'
+        ? 'SQLite hybrid 검색 generation과 필수 인덱스가 준비됐습니다.'
         : `검색 인덱스를 확인하세요: ${issueText}`,
       searchReady ? 'good' : 'warning'
     );

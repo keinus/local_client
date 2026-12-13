@@ -11,7 +11,7 @@ let extractorCalls = 0;
 
 function createFakeE5Root() {
   const root = tempDataRoot('local-rag-e5-models');
-  const modelDir = path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2');
+  const modelDir = path.join(root, 'exp-models', 'dragonkue-KoEn-E5-Tiny-ONNX');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
@@ -45,7 +45,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
       pipeline: async (task, model, options) => {
         pipelineLoadAttempts.push({ task, model, options });
         assert(task === 'feature-extraction', `unexpected pipeline task ${task}`);
-        assert(model === 'dragonkue/multilingual-e5-small-ko-v2', `unexpected pipeline model ${model}`);
+        assert(model === 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX', `unexpected pipeline model ${model}`);
         assert(options?.device === 'cpu', `E5 pipeline should load on cpu, got ${options?.device}`);
         assert(options?.dtype === 'q8', `E5 pipeline should use q8, got ${options?.dtype}`);
         return async (inputs, callOptions) => {
@@ -83,7 +83,7 @@ async function main() {
   try {
     const config = e5Config('webgpu', 'fp32');
     const support = getWikiVectorSupportStatus(config);
-    assert(support.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', `support should report Korean E5, got ${support.embeddingModel}`);
+    assert(support.embeddingModel === 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX', `support should report Korean E5, got ${support.embeddingModel}`);
     assert(support.embeddingDimensions === 384, `support should report 384 dims, got ${support.embeddingDimensions}`);
     assert(support.embeddingDevice === 'cpu' && support.embeddingDtype === 'q8',
       `legacy settings should resolve to CPU Q8: ${JSON.stringify(support)}`);
@@ -104,7 +104,7 @@ async function main() {
     const postLoadSupport = getWikiVectorSupportStatus(config);
     assert(postLoadSupport.embeddingRuntimeDevice === 'cpu', `runtime device should report cpu, got ${postLoadSupport.embeddingRuntimeDevice}`);
 
-    fs.unlinkSync(path.join(root, 'dragonkue', 'multilingual-e5-small-ko-v2', 'onnx', 'model_quantized.onnx'));
+    fs.unlinkSync(path.join(root, 'exp-models', 'dragonkue-KoEn-E5-Tiny-ONNX', 'onnx', 'model_quantized.onnx'));
     const missing = getWikiVectorSupportStatus(config);
     assert(!missing.embeddingEnabled && missing.reason === 'local_transformers_model_missing',
       `legacy FP32 files must not satisfy model availability: ${JSON.stringify(missing)}`);

@@ -1,12 +1,13 @@
 /* The workbench shares its center column with the real transcript, tab panels and composer. */
 #view-agentic .agentic-focused-workspace[data-agentic-layout] {
-  --ag-unit: 14px;
+  --ag-unit: 13px;
+  --conversation-width: 960px;
   --ag-context-height: 46px;
   --ag-panel-inset: calc(1.25 * var(--ag-unit));
   --ag-rail-inset: calc(1.17 * var(--ag-unit));
   --conversation-inset: 24px;
-  --conversation-history-width: clamp(180px, 16vw, 236px);
-  --conversation-review-width: clamp(248px, 15vw, 304px);
+  --conversation-history-width: clamp(190px, 16vw, 265px);
+  --conversation-review-width: clamp(272px, 20vw, 384px);
   --history-track: 0px;
   --review-track: 0px;
   grid-template-columns: var(--history-track) minmax(0, 1fr) var(--review-track);
@@ -150,7 +151,7 @@
     grid-area: 2 / 2 / -1 / 3;
     min-width: 0;
     border: 0;
-    --conversation-inset: max(16px, min(3cqw, 32px), calc((100cqw - 960px) / 2));
+    --conversation-inset: max(16px, min(3cqw, 32px), calc((100cqw - var(--conversation-width)) / 2));
   }
   .agentic-center-bar { --conversation-inset: 24px; min-height: 36px; }
   .agentic-center-tabs { min-height: 36px; align-items: stretch; gap: 18px; padding-inline: var(--conversation-inset) .7em; scrollbar-width: none; }
@@ -181,7 +182,7 @@
   }
   .agentic-history-brand { display: flex; min-width: 0; align-items: center; gap: .6em; padding-inline: var(--ag-rail-inset); border-bottom: 1px solid var(--v3-line); }
   .agentic-history-brand strong { font-size: 13px; font-weight: 600; }
-  [data-agentic-history-close] { margin-left: auto; padding: .35em; color: var(--v3-text-soft); background: transparent; border: 0; }
+  [data-agentic-history-close] { min-width: 32px; min-height: 32px; margin-left: auto; padding: .35em; color: var(--v3-text-soft); background: transparent; border: 0; }
   .agentic-task-inbox-head { grid-row: 3; min-height: 0; padding: .5em var(--ag-rail-inset) 0; }
   #newAgenticConversationBtn { width: 100%; min-height: max(38px, 2.6em); justify-content: flex-start; padding-inline: .7em; gap: .5em; border: 1px solid var(--v3-line); border-radius: 7px; color: var(--v3-text); background: var(--v3-surface-soft); font-size: max(14px, .85em); font-weight: 650; }
   #newAgenticConversationBtn:not(:disabled):hover { background: var(--conversation-selected); }
@@ -206,17 +207,18 @@
     color: var(--v3-text);
   }
   .agentic-run-item:hover:not(:disabled) { border-color: transparent; background: var(--conversation-selected); }
-  .agentic-run-item:is(.active, [aria-current='true']) { border-color: var(--v3-line); background: var(--conversation-selected); box-shadow: inset 2px 0 var(--v3-accent); }
+  .agentic-run-item:is(.active, [aria-current='true']) { border-color: transparent; background: var(--conversation-selected); box-shadow: none; }
   .agentic-history-dot { grid-area: 1 / 1 / 3 / 2; width: .42em; height: .42em; margin-top: .45em; border: 1.5px solid var(--v3-text-soft); border-radius: 50%; }
   :is([data-agentic-history-status='waiting_approval'], [data-agentic-history-status='needs_reply']) .agentic-history-dot { border-color: var(--v3-warning); background: var(--v3-warning); }
   [data-agentic-history-status='running'] .agentic-history-dot { border-color: var(--v3-accent); background: var(--v3-accent); }
   .agentic-run-item-main { display: grid; grid-column: 2; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .35em; }
   .agentic-run-item-main strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: max(13px, .84em); font-weight: 565; }
   .agentic-run-item.active strong { font-weight: 680; }
-  .agentic-run-item-main time { flex: none; color: var(--v3-text-soft); font: max(10px, .65em)/1.4 var(--v3-font-mono); }
+  .agentic-run-item-main time { flex: none; color: var(--v3-text-soft); font: max(11px, .65em)/1.4 var(--v3-font-mono); font-variant-numeric: tabular-nums; }
   .agentic-run-item-meta { grid-column: 2; flex-wrap: nowrap; justify-content: space-between; color: var(--v3-text-soft); font-size: max(11px, .68em); }
   .agentic-history-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agentic-history-detail { grid-column: 2; color: var(--v3-text-soft); font-size: max(11px, .68em); }
+  .agentic-run-item.active :is(time, .agentic-run-item-meta, .agentic-history-detail) { color: var(--v3-accent-strong); }
   [data-agentic-history-command-failure] { color: var(--v3-danger); }
   .agentic-run-item-meta .pill { min-height: 0; padding: 0; border: 0; color: inherit; background: transparent; font-size: 1em; }
   [data-agentic-history-status='needs_reply'] [data-agentic-history-label],
@@ -302,7 +304,8 @@
   .agentic-document-lead h3, .agentic-verification-view h3, .agentic-command-log > header h3 { font-size: 16px; line-height: 1.5; }
   .agentic-command-log > header { min-height: 48px; padding-block: 8px; }
   .agentic-document-section { padding-block: 14px; }
-  .agentic-empty-state h3 { color: var(--v3-text); font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
+  .agentic-empty-state h3 { color: var(--v3-text); font-size: 17px; font-weight: 600; letter-spacing: -.02em; }
+  .agentic-empty-state [data-agentic-workspace-picker] { width: fit-content; margin-inline: auto; padding-inline: 18px; font-size: 13px; }
   .agentic-empty-state[data-agentic-ready-state]::before { content: none; }
   .agentic-run-canvas:has(#agenticConversationPanel:not([hidden]) [data-agentic-ready-state]) {
     grid-template-rows: auto minmax(min-content, 1fr) auto minmax(0, 1.15fr);
@@ -621,6 +624,7 @@
     .agentic-approval-interrupt dt { flex: none; }
     .agentic-approval-interrupt dd { min-width: 0; margin-block: 0; line-height: 1.45; }
     .agentic-approval-actions button, .agentic-review-file button, .agentic-task-inbox [data-agentic-history-close], .agentic-history-search { min-height: 44px; }
+    .agentic-task-inbox [data-agentic-history-close] { min-width: 44px; }
     .agentic-composer-panel { margin-block: .35em max(.5em, env(safe-area-inset-bottom)); padding: .35em .5em; }
     .agentic-composer-panel #agenticTaskPrompt { min-height: 34px; }
     .agentic-composer-panel .composer-input-shell { grid-template-columns: auto auto minmax(0, 1fr) auto auto; gap: 3px; }

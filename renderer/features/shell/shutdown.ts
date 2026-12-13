@@ -4,7 +4,7 @@ const SHUTDOWN_PHASES = {
   stopping_chat: { progress: 32, status: '서비스 정리 중', detail: '새 요청을 차단하고 로컬 서비스를 안전하게 닫습니다.' },
   canceling_queue: { progress: 44, status: '임베딩 대기열 취소 중', detail: '아직 시작하지 않은 임베딩 작업을 취소합니다.' },
   waiting_for_embedding: { progress: 58, status: '현재 임베딩 작업 완료 대기 중', detail: '실행 중인 임베딩 작업을 마칩니다.' },
-  stopping_embedding: { progress: 72, status: '임베딩 프로세스 정리 중', detail: '임베딩 런타임과 프로세스를 닫습니다.' },
+  stopping_embedding: { progress: 72, status: '임베딩 워커 정리 중', detail: '임베딩 런타임과 워커를 닫습니다.' },
   closing_storage: { progress: 86, status: '벡터 저장소 정리 중', detail: '검색 인덱스와 저장소 연결을 안전하게 닫습니다.' },
   closing_database: { progress: 94, status: '데이터베이스 정리 중', detail: '남은 데이터베이스 연결을 마무리합니다.' },
   complete: { progress: 100, status: '종료 준비 완료', detail: '정리가 완료되었습니다. 앱을 종료합니다.' }

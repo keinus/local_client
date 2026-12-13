@@ -4,7 +4,7 @@ const path = require('node:path');
 const { assert } = require('./wiki-smoke-utils');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const e5Dir = path.join(repoRoot, 'resources', 'models', 'transformers', 'dragonkue', 'multilingual-e5-small-ko-v2');
+const e5Dir = path.join(repoRoot, 'resources', 'models', 'transformers', 'exp-models', 'dragonkue-KoEn-E5-Tiny-ONNX');
 const gteDir = path.join(repoRoot, 'resources', 'models', 'transformers', 'onnx-community', 'gte-multilingual-reranker-base');
 const mainText = fs.readFileSync(path.join(repoRoot, 'main.ts'), 'utf8');
 const providerText = fs.readFileSync(path.join(repoRoot, 'src', 'chatService.ts'), 'utf8');

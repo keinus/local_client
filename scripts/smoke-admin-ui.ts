@@ -135,7 +135,7 @@ function buildExpression() {
       filter.click();
 
       const ids = all('[data-admin-setting-id]').map(row => row.dataset.adminSettingId).filter(id => id !== 'adminAgenticMcpJson');
-      expect(ids.length === 52 && new Set(ids).size === 52, 'mounted_setting_count:' + ids.length);
+      expect(ids.length === 53 && new Set(ids).size === 53, 'mounted_setting_count:' + ids.length);
       for (const id of ids) {
         inputValue('#adminSettingsSearch', id);
         const hit = el('[data-admin-search-result="' + id + '"]');
@@ -280,8 +280,9 @@ async function main() {
     await client.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     const result = await client.evaluate(buildExpression());
 
-    assert(result?.ok === true && result.searchableSettings === 52, 'Admin interaction coverage did not finish');
+    assert(result?.ok === true && result.searchableSettings === 53, 'Admin interaction coverage did not finish');
     const viewportCases = [
+      { width: 1920, height: 1080 },
       { width: 1487, height: 1058 },
       { width: 1440, height: 900 },
       { width: 1180, height: 800 },

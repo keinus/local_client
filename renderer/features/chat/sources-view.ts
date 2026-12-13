@@ -37,11 +37,69 @@ function conversationSourceGroups(messages, messageRagTrace, messageKey) {
   });
 }
 
-function createChatSourcesView() {
+function createChatSourcesView(openKnowledgeDoc) {
   let signatures = [];
   const groupSignatures = new WeakMap();
   let previousGroups = [];
   let previousPanel = null;
+
+  function unmountExcerpt(container) {
+    const host = container.querySelector('.source-excerpt');
+    if (host) window.ChatMarkdownViewer?.unmountMarkdown?.(host);
+  }
+
+  function selectCitation(group, citation, reveal = false) {
+    const panel = document.getElementById('workspaceSourcesPanel');
+    const preview = panel?.querySelector('.source-preview');
+    if (!preview || !citation) return;
+    const label = citation.title || citation.wiki_path || '검색 근거';
+    const excerpt = String(citation.packed_excerpt || '').trim();
+    const location = citation.wiki_path || citation.source_uri || citation.section_path || '';
+    const groupIndex = previousGroups.indexOf(group);
+    panel.dataset.activeMessage = group.messageKey;
+    panel.dataset.activeCitation = citation.citation_id;
+    if (!panel.hidden) window.ChatMarkdownViewer?.setActiveCitation?.(group.messageKey, citation.citation_id);
+    panel.querySelectorAll('[data-source-pick]').forEach((button) => {
+      const active = Number(button.dataset.group) === groupIndex && button.dataset.sourcePick === citation.citation_id;
+      button.setAttribute('aria-pressed', String(active));
+      if (active && reveal) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    unmountExcerpt(preview);
+    preview.innerHTML = `
+      <p class="source-location">${esc(location)}</p>
+      <h3>${esc(label)}</h3>
+      <p class="source-version">${excerpt ? '답변에 사용된 발췌문' : '저장된 발췌문이 없습니다.'}</p>
+      ${excerpt ? '<div class="source-excerpt"></div>' : ''}
+      <div class="source-actions">
+        ${citation.wiki_path ? '<button type="button" class="secondary slim-btn" data-source-wiki>지식에서 열기</button>' : ''}
+        <button type="button" class="secondary slim-btn" data-source-detail>근거 자세히 보기</button>
+      </div>`;
+    const host = preview.querySelector('.source-excerpt');
+    if (host) {
+      if (window.ChatMarkdownViewer?.renderMarkdown) {
+        window.ChatMarkdownViewer.renderMarkdown(host, { content: excerpt, messageKey: group.messageKey + '-' + citation.citation_id });
+      } else {
+        host.textContent = excerpt;
+      }
+    }
+    preview.querySelector('[data-source-wiki]')?.addEventListener('click', () => openKnowledgeDoc(citation.wiki_path));
+    preview.querySelector('[data-source-detail]').addEventListener('click', () => openDetail(group, citation));
+    if (reveal) panel.scrollTop = 0;
+  }
+
+  function openDetail(group, citation) {
+    window.dispatchEvent(new CustomEvent('chat:citation-click', {
+      detail: { citationId: citation.citation_id, citation, messageKey: group.messageKey, showDetail: true }
+    }));
+  }
+
+  function reveal(messageKey, citationId) {
+    const group = previousGroups.find((item) => item.messageKey === messageKey);
+    const citation = group?.citations.find((item) => item.citation_id === citationId);
+    if (!citation) return false;
+    selectCitation(group, citation, true);
+    return true;
+  }
 
   function render(groups) {
     const panel = document.getElementById('workspaceSourcesPanel');
@@ -60,8 +118,20 @@ function createChatSourcesView() {
     });
     if (samePanel && signatures.length === nextSignatures.length && signatures.every((value, index) => value === nextSignatures[index]) && panel.childElementCount) return;
     signatures = nextSignatures;
+    unmountExcerpt(panel);
+    delete panel.dataset.activeMessage;
+    delete panel.dataset.activeCitation;
     panel.innerHTML = groups.length ? `
       <div class="workspace-sources-content">
+        ${count ? `
+          <div class="source-picks" role="group" aria-label="근거 선택">
+            ${groups.map((group, index) => group.citations.map((citation) => `
+              <button type="button" data-group="${index}" data-source-pick="${escAttr(citation.citation_id)}" title="${escAttr(citation.title || citation.wiki_path)}">
+                ${groups.length > 1 ? '답변 ' + group.answerNumber + ' · ' : ''}${esc(citation.citation_id)} ${esc(citation.title || citation.wiki_path || '검색 근거')}
+              </button>`).join('')).join('')}
+          </div>
+          <article class="source-preview" aria-live="polite"></article>
+        ` : ''}
         <h3>대화에 사용된 출처</h3>
         ${groups.map((group, groupIndex) => `
           <section class="workspace-source-group" data-chat-source-message-key="${escAttr(group.messageKey)}">
@@ -79,19 +149,23 @@ function createChatSourcesView() {
           </section>
         `).join('')}
       </div>` : '<div class="workspace-sources-empty"><h3>아직 표시할 출처가 없습니다</h3><p>답변에 인용된 근거가 있으면 여기에 모아 보여드립니다.</p></div>';
+    const latest = groups.slice().reverse().find((group) => group.citations.length);
+    if (latest) selectCitation(latest, latest.citations[0], true);
+    panel.querySelectorAll('[data-source-pick]').forEach((button) => {
+      button.addEventListener('click', () => reveal(groups[Number(button.dataset.group)].messageKey, button.dataset.sourcePick));
+    });
     panel.querySelectorAll('[data-source-group]').forEach((button) => {
       button.addEventListener('click', () => {
         const group = groups[Number(button.dataset.sourceGroup)];
         const citation = group?.citations[Number(button.dataset.sourceIndex)];
         if (!citation) return;
-        window.dispatchEvent(new CustomEvent('chat:citation-click', {
-          detail: { citationId: citation.citation_id, citation, messageKey: group.messageKey }
-        }));
+        selectCitation(group, citation, true);
+        openDetail(group, citation);
       });
     });
   }
 
-  return { render };
+  return { render, reveal };
 }
 
 module.exports = { conversationSourceGroups, createChatSourcesView };

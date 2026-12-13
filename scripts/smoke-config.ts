@@ -50,7 +50,7 @@ function baseConfig() {
       includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+      embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
       embeddingDimensions: 384,
       embeddingDevice: 'cpu',
       embeddingDtype: 'q8',
@@ -122,7 +122,7 @@ function main() {
     }
   }
   assert(defaults.upstream.timeoutMs === 900000, 'upstream idle timeout should default to 15 minutes');
-  assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
+  assert(defaults.rag.contextCompactionEnabled === false, 'context compaction should default to disabled');
   assert(defaults.rag.upstreamMaxBytes === 100000, 'RAG upstream max bytes should default to 100000 bytes');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
@@ -131,13 +131,13 @@ function main() {
   assert(defaults.wiki.includeNeedsRefreshInRag === false, 'stale Wiki pages should be excluded from RAG by default');
   assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
-  assert(defaults.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'default embedding model should be the Korean E5 fine-tune');
+  assert(defaults.wiki.embeddingModel === 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX', 'default embedding model should be the Korean E5 fine-tune');
   assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for the Korean E5 model');
   assert(defaults.wiki.embeddingDevice === 'cpu', 'default embedding device should be cpu');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
-  assert(defaults.wiki.embeddingBatchMode === 'auto', 'embedding batch mode should default to auto');
-  assert(defaults.wiki.embeddingBatchSize === 16 && defaults.wiki.embeddingMaxBatchSize === 32,
-    'embedding batch start/max defaults should be 16/32');
+  assert(defaults.wiki.embeddingBatchMode === 'fixed', 'embedding batch mode should default to fixed');
+  assert(defaults.wiki.embeddingBatchSize === 1 && defaults.wiki.embeddingMaxBatchSize === 1,
+    'embedding batch start/max defaults should be 1/1');
   assert(defaults.wiki.embeddingMaxBatchTokens === 16384, 'embedding batch token limit should default to 16384');
   assert(defaults.wiki.embeddingCacheEnabled === true, 'embedding cache should be enabled by default');
   assert(defaults.wiki.searchLexicalFirst === true, 'lexical-first projection should be enabled by default');
@@ -332,16 +332,20 @@ function main() {
   });
   persisted.wiki.vectorSyncMode = 'manual';
   delete persisted.wiki.vectorSyncModeVersion;
-  persisted.rag.contextCompactionEnabled = false;
+  persisted.rag.mcpSearchEnabled = true;
+  persisted.rag.longContextSynthesisEnabled = true;
+  persisted.rag.contextCompactionEnabled = true;
   persisted.rag.contextCompactionUseLlm = false;
   persisted.rag.contextCompactionTargetChars = 1800;
   persisted.rag.contextCompactionMaxDocs = 12;
   fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
   const migrated = loadRuntimeConfig(migratedRoot);
+  assert(!migrated.rag.mcpSearchEnabled && !migrated.rag.contextCompactionEnabled
+    && !migrated.rag.longContextSynthesisEnabled, 'migration to Tiny should keep RAG local');
   assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
-  assert(migrated.wiki.embeddingModel === 'dragonkue/multilingual-e5-small-ko-v2', 'persisted multilingual E5 should migrate to the Korean E5 fine-tune');
+  assert(migrated.wiki.embeddingModel === 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX', 'persisted multilingual E5 should migrate to the Korean E5 fine-tune');
   assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
   assert(migrated.wiki.embeddingDevice === 'cpu', 'persisted WebGPU setting should migrate to cpu');
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted FP32 setting should migrate to q8');
@@ -450,7 +454,7 @@ function main() {
   const promptBudgetCustom = normalizeRagSettings({ upstreamMaxBytes: 300000 });
   assert(promptBudgetCustom.upstreamMaxBytes === 300000, 'rag upstream max bytes should keep Admin value below max');
   const mcpRagDefaults = normalizeRagSettings({});
-  assert(mcpRagDefaults.mcpSearchEnabled === true, 'read-only MCP data search should be enabled for RAG by default');
+  assert(mcpRagDefaults.mcpSearchEnabled === false, 'external MCP search should be disabled for RAG by default');
   assert(mcpRagDefaults.mcpSearchMaxServers === 4, 'MCP RAG should keep a bounded server fan-out');
   assert(mcpRagDefaults.mcpSearchMaxHits === 8, 'MCP RAG should keep a bounded evidence quota');
   const mcpRagClamped = normalizeRagSettings({
@@ -461,7 +465,7 @@ function main() {
   });
   assert(mcpRagClamped.mcpSearchMaxServers === 10, 'MCP RAG server fan-out should clamp');
   assert(mcpRagClamped.mcpSearchMaxHits === 30, 'MCP RAG evidence count should clamp');
-  assert(mcpRagClamped.mcpSearchTimeoutMs === 1900, 'MCP RAG timeout should fit the shared retrieval budget');
+  assert(mcpRagClamped.mcpSearchTimeoutMs === 900, 'MCP RAG timeout should fit the shared retrieval budget');
   assert(mcpRagClamped.mcpSearchMaxCharsPerHit === 20000, 'MCP RAG hit size should clamp');
   const promptBudgetOverMax = normalizeRagSettings({ upstreamMaxBytes: MAX_UPSTREAM_MAX_BYTES + 1 });
   assert(
@@ -538,7 +542,7 @@ function main() {
   richImportOff.wiki.richImportEnabled = false;
   validateRuntimeConfig(richImportOff);
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
-  localEmbeddingConfig.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
+  localEmbeddingConfig.wiki.embeddingModel = 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX';
   localEmbeddingConfig.wiki.embeddingDimensions = 384;
   localEmbeddingConfig.wiki.embeddingDevice = 'cpu';
   localEmbeddingConfig.wiki.embeddingDtype = 'q8';

@@ -1,5 +1,5 @@
 const THEME_STORAGE_KEY = 'private-archive-theme';
-const DEFAULT_THEME = 'dark';
+const DEFAULT_THEME = 'light';
 const THEMES = new Set(['dark', 'light']);
 
 function normalizeTheme(value) {
@@ -39,7 +39,7 @@ function createShellTheme() {
       button.setAttribute('title', nextLabel);
       button.setAttribute('data-active-theme', activeTheme);
       const label = button.querySelector('[data-theme-toggle-label]');
-      if (label) label.textContent = activeTheme === 'dark' ? 'Dark' : 'Light';
+      if (label) label.textContent = activeTheme === 'dark' ? '밝게' : '어둡게';
     });
   }
 

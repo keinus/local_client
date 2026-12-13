@@ -1,5 +1,5 @@
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'dragonkue/multilingual-e5-small-ko-v2';
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'cpu';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';

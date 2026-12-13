@@ -34,7 +34,7 @@ function createAgenticView(dependencies: any = {}) {
     followUpsAvailable
   } = dependencies;
   const {
-    agenticCommandToken,
+    agenticCommandOptions,
     renderAgenticCommandBadge,
     agenticRunTitle,
     agenticRunTimeLabel,
@@ -70,17 +70,6 @@ function createAgenticView(dependencies: any = {}) {
   } = workspace;
   const { findModelRecord, agenticCapableModelRecords } = modelService;
 
-  const AGENTIC_COMMAND_MENU_ITEMS = Object.freeze([
-    { action: 'attach', label: '파일 첨부' },
-    { command: 'document-organize', label: '문서정리' },
-    { command: 'plan', label: '플랜' },
-    { command: 'design', label: '디자인' },
-    { command: 'goal', label: 'Goal' },
-    { command: 'misra', label: 'MISRA' },
-    { command: 'review', label: '리뷰' },
-    { command: 'debug', label: '디버그' },
-    { command: 'delegate', label: '분담' }
-  ]);
   let agenticElapsedTimer = null;
   let focusedApprovalId = '';
   let focusedApprovalRunId = '';
@@ -328,14 +317,11 @@ function createAgenticView(dependencies: any = {}) {
     const isDisabled = disabled === true;
     const open = state.agenticCommandMenuOpen === true && !isDisabled;
     const menu = open ? `
-      <div id="agenticCommandMenu" class="agentic-command-menu" role="menu" aria-label="Agentic command menu">
-        ${AGENTIC_COMMAND_MENU_ITEMS.map((item) => {
-          if (item.action === 'attach') {
-            return `<button type="button" role="menuitem" data-agentic-command-menu-action="attach" ${(state.agenticAttachments || []).length >= CHAT_ATTACHMENT_MAX_COUNT ? 'disabled title="첨부는 최대 4개까지 가능합니다"' : ''}>${esc(item.label)}</button>`;
-          }
-          const token = agenticCommandToken(item.command);
-          return `<button type="button" role="menuitem" data-agentic-command-menu-action="command" data-agentic-command="${escAttr(item.command)}"><span>${esc(item.label)}</span><small>${esc(token)}</small></button>`;
-        }).join('')}
+      <div id="agenticCommandMenu" class="agentic-command-menu" role="menu" aria-label="파일 첨부 및 작업 모드">
+        <button type="button" role="menuitem" data-agentic-command-menu-action="attach" ${(state.agenticAttachments || []).length >= CHAT_ATTACHMENT_MAX_COUNT ? 'disabled title="첨부는 최대 4개까지 가능합니다"' : ''}>파일 첨부</button>
+        ${agenticCommandOptions().map(({ command, label, token }) => `
+          <button type="button" role="menuitem" data-agentic-command-menu-action="command" data-agentic-command="${escAttr(command)}"><span>${esc(label)}</span><small>${esc(token)}</small></button>
+        `).join('')}
       </div>
     ` : '';
     return `

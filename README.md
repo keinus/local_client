@@ -16,7 +16,7 @@ Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있�
 - 패키징 이름: `PrivateArchive`
 - 현재 버전: `0.8.5`
 - 문서 기준일: `2026-12-10`
-- 주요 기술: Electron, TypeScript, SQLite, LanceDB, Transformers.js, React, OpenAI-compatible API
+- 주요 기술: Electron, TypeScript, SQLite FTS5, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
 
@@ -28,7 +28,7 @@ Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있�
 - **Wiki 하나만 관리한다.** 직접 작성하거나 가져온 내용을 공통 편집기에서 정리하고 저장합니다.
 - **AI 결과도 직접 편집한다.** AI는 초안을 작성하며, 사용자가 확인하고 저장한 Wiki를 검색과 답변에 사용합니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
-- **로컬 검색을 기본값으로 삼는다.** SQLite는 문서 원본·revision·상태·durable queue를 관리하고, 실제 검색은 LanceDB의 벡터 우선 검색과 중복 없는 BM25 추가로 수행합니다. n-gram은 fallback, 기본 활성화된 graph는 유효 벡터에서 직접 링크를 1단계 확장하는 데 사용합니다.
+- **로컬 검색을 기본값으로 삼는다.** 문서 원본과 변경 대기열은 앱 DB에 보관합니다. 별도 서버 없이 같은 앱에서 SQLite FTS5 키워드·식별자 검색과 Tiny 벡터 유사도 검색을 결합합니다.
 - **실행 권한을 확인한다.** Agentic의 기본 설정은 `항상 승인`입니다. 작업을 맡기기 전에 [실행 권한과 기록 위치](#agentic-runtime)를 확인하세요.
 
 ## 핵심 경험
@@ -214,10 +214,10 @@ Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변�
 
 ## 검색과 RAG
 
-Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한 뒤 LanceDB 채널을 결합합니다.
+Wiki 검색은 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출한 뒤 SQLite 채널을 결합합니다.
 
 ```text
-ANN + BM25 + n-gram candidates
+Cosine + BM25 + n-gram candidates
 -> revision head validation
 -> vector top 20 in original order
 -> append up to 2 unique BM25 documents
@@ -228,7 +228,7 @@ ANN + BM25 + n-gram candidates
 
 기본 `wiki.searchRankingMode=vector_first`는 벡터 후보를 우선 선택하고, 선택된 벡터 문서와 중복되지 않는 BM25 상위 문서를 뒤에 붙입니다. 일반 질의에서 BM25 1위가 벡터 후보에도 있으면, 코사인 거리 차이가 `denseLexicalWeight` 이내인 후보만 앞지를 수 있습니다. 인용구·식별자가 있는 질의와 BM25 1위가 이동하지 않은 경우에는 기존 방식대로 벡터 선두에 BM25 근거가 없을 때만 `cosine distance - denseLexicalWeight / BM25 순위`를 적용합니다. 기본 `wiki.denseLexicalWeight=0.01`이며 0이면 벡터 순서를 그대로 사용합니다(허용 범위 0~0.05). 한 문서만 이동하고 나머지 후보의 상대 순서와 출처별 할당량은 유지합니다.
 
-ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
+벡터 전체 후보 60개와 중복을 비교하지 않으므로 벡터 40위 문서도 BM25 추가 후보가 될 수 있습니다. 중복 문서의 서로 다른 근거 청크는 합치되 벡터 청크를 우선 보존합니다. 최신 revision·상태 검증 뒤 선택하고 matched chunk만 가져오며 검색 요청 중 SQLite hydrate는 수행하지 않습니다.
 
 기본 선택은 **벡터 20개 → 중복 없는 BM25 최대 2개 → 중복 없는 그래프 최대 3개**, 총 최대 25개입니다. 설정은 `wiki.denseTopK=20`, `wiki.bm25AppendTopN=2`, `wiki.graphAppendTopN=3`, `wiki.bm25MinAppend=0`이며 환경 설정 → 검색 옵션에서 조정합니다. 후보가 없거나 그래프를 꺼도 빈 몫을 다른 채널로 채우지 않습니다. Chat·Agentic·지식 RAG 검색의 기본 Top K는 25이고 저장된 사용자 설정은 유지됩니다. 명시적 Top K는 총 상한이며, 20이면 벡터 20개를 보존합니다. 설정된 세 채널 합보다 큰 명시적 요청만 벡터 몫을 늘리며 대량 조회 최대 1,000개 계약을 유지합니다.
 
@@ -240,7 +240,7 @@ ANN 전체 후보 60개와 중복을 비교하지 않으므로 ANN 40위 문서�
 
 한국어 질문의 lexical 검색은 `연차는 어떻게 신청하나요?`에서 `연차`, `신청` 같은 후보 단어를 함께 검색합니다. 일반적인 질문 표현은 제외하고 각 단어의 원래 표기는 유지하며, 한 번에 조사·어미 하나만 보완합니다. 따옴표·백틱이 있는 질의는 그대로 처리하고 ANN에는 원래 질문을 전달합니다. 채팅 RAG, 지식 검색, Agentic의 공통 Wiki 검색에 적용되며 추가 모델이나 전체 재색인은 필요하지 않습니다. 완전한 한국어 형태소 분석이나 번역은 아니므로 동의어·복잡한 활용형의 검색은 의미 검색 결과에도 영향을 받습니다.
 
-원형과 확장형은 같은 검색 개념의 대안으로 가중치를 나눕니다. BM25·n-gram·ANN 후보 수는 문서 단위로 채우고, 긴 문서의 청크가 중복되면 기존 필터와 시간 제한 안에서 다른 문서 후보를 보충합니다(채널별 최대 4회 조회·1,000행).
+원형과 확장형을 FTS5 검색어로 함께 사용합니다. BM25·n-gram·벡터 후보 수는 문서 단위로 채우고, 긴 문서의 청크가 중복되면 기존 필터와 시간 제한 안에서 다른 문서 후보를 보충합니다(채널별 최대 4회 조회·1,000행).
 
 RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. 순서 점수나 비교용 RRF 점수를 관련성 확률처럼 잘라내지 않습니다. 모델 토큰 한도에서는 벡터 근거부터 포함하고 BM25 누락 이유를 기록합니다. MCP와 혼합하면 기존 출처별 몫과 총 Top K가 적용되므로 로컬 25개 또는 BM25 2개의 최종 포함을 보장하지 않습니다. `ragTrace.search_selection`과 `included_hits`/`omitted_hits`의 `retrieval_tier`, `retrieval_order`로 검색·MCP 배분·토큰 누락을 구분할 수 있습니다. 답이 없는 질문을 판정하는 별도 확률 모델은 추가하지 않았습니다.
 
@@ -250,7 +250,7 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 
 `npm run benchmark:rag-vector-first`는 같은 고정 문서·질의와 실제 로컬 임베딩으로 RRF(20/25), 벡터 단독, 벡터+BM25(20/25), 최소 2개 옵션(20/25)을 비교합니다. `output/rag_eval/vector-first/latest.json`에 언어별 Hit@1/5/20, 반환 상한 내 정답 문서, 32K/4K 컨텍스트 포함, BM25 추가·누락, 지연과 기존 품질 하한 통과 여부를 기록합니다. 비교 순서는 질의마다 순환합니다. 합성 96문서는 IVF-PQ 사용 규모보다 작으며, 답 없음 6건은 검색 결과 관찰이지 생성 답변 평가가 아닙니다. `npm run smoke:rag-vector-first`는 중복·최소 개수·fallback·1,000개 조회·컨텍스트·MCP 계약을 검사합니다.
 
-`wiki.annRefineFactor`는 ANN의 PQ 근사 후보를 원본 벡터로 재정렬하는 배수입니다. 기본값은 `10`이며 `1~100` 정수로 설정합니다. 기존 설정에 키가 없어도 `10`이 적용됩니다. 값을 높이면 후보 재검사량과 검색 지연이 늘어날 수 있지만, 최종 문서 수나 RAG 컨텍스트 상한은 늘어나지 않습니다. 인덱스 재생성은 필요하지 않습니다.
+벡터는 384차원 Float32로 저장하고 코사인 유사도를 직접 계산합니다. 이전 설정의 `wiki.annRefineFactor`는 호환성을 위해 읽으며 전수 검색에는 영향을 주지 않습니다. 한국어 일반 질문은 상위 5개 안에서 한글 두 글자 단위 일치율과 날짜·수량 단서를 반영합니다.
 
 `rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`이고 `ragSearchEnabled`가 꺼지지 않은 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. 새 Private Airgap Docs 패키지는 Chat 질문당 `search_docs` 한 번을 우선 호출하고, 이 capability가 없는 기존 패키지는 `list_libraries`/`query_docs` 경로로 자동 fallback합니다. Air-gap SAST의 `search_rules`도 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·모델 입력 토큰 예산 및 citation audit를 통과합니다. Wiki와 MCP 검색은 겹쳐 실행되므로 검색 준비 시간은 두 경로의 합보다 느린 branch에 가까우며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
@@ -258,17 +258,17 @@ RAG는 `retrieval_order` 순서를 컨텍스트 조립까지 보존합니다. �
 
 Wiki/MCP 혼합 순위는 각 검색기의 내부 순서와 기존 출처별 할당량을 유지하면서, 다음 근거 본문에 실제로 포함된 질의어 수를 비교합니다. 검색기가 선택적으로 반환한 `query_terms`는 최대 16개, 각 80자로 제한하고 원문 질의어와 합쳐 양쪽 본문에 똑같이 적용합니다. 한국어 기술 용어를 영어 문서와 비교할 수 있으며 메타데이터 자체에는 근거 점수를 주지 않습니다. 이 경로는 추가 모델 호출을 하지 않습니다. 현재 판본 코딩 평가와 원본 평가의 분리 기준은 [검색 검증](docs/search-benchmark.md)을 참고하세요.
 
-MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 앱 시작 뒤 활성 서버를 background warmup하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, 도구 관리 → MCP 서버 → 런타임 상태의 `전체 다시 불러오기`는 활성 서버를 명시적으로 다시 discovery합니다.
+MCP stdio 서버는 앱이 소유한 별도 utility process에서 관리됩니다. 기본 로컬 검색에서는 MCP 호스트를 시작하지 않습니다. MCP 검색을 명시적으로 활성화하면 앱 시작 뒤 활성 서버를 준비하고 Private Airgap Docs package router를 미리 compile하지만, Markdown 본문 전체를 미리 읽지는 않습니다. 같은 연결과 discovery cache를 Chat RAG, Agentic runtime, 승인 replay, Admin 상태/테스트가 공유합니다. Chat 또는 Agentic 요청이 끝나면 해당 요청 scope와 대기 중 호출만 취소하며 정상 MCP 서버 프로세스는 유지됩니다. 서버 설정이 바뀌거나 비활성화되면 변경된 서버만 다시 시작하고, 도구 관리 → MCP 서버 → 런타임 상태의 `전체 다시 불러오기`는 활성 서버를 명시적으로 다시 discovery합니다.
 
-Private Docs 검색에는 앱의 공통 1900ms 검색 예산과 새 패키지 내부의 1700ms deadline이 따로 적용됩니다. 새 `search_docs`가 내부 deadline까지 모은 bounded evidence를 `partial`로 반환하면 사용할 수 있는 근거는 답변에 포함될 수 있습니다. 기존 legacy 서버가 앱 guard를 넘기면 100ms 뒤 응답 probe를 실행하고, 응답하지 않은 경우에만 그 서버 연결 하나를 교체합니다. 다른 MCP 연결과 Wiki 검색은 유지됩니다.
+검색은 900ms의 공통 제한을 적용하고 문맥 조립과 전달에 100ms를 남기는 것을 목표로 합니다. OS 및 네이티브 I/O 지연에 따라 실제 시간이 달라질 수 있습니다. MCP 검색, 외부 문맥 압축과 장문 합성은 기본적으로 끄고, 구형 모델에서 전환할 때도 동일하게 적용합니다.
 
 Chat RAG 상세 trace의 MCP 서버 행에는 `connection_reused`, `wait_ms`, `discovery_ms`, `tool_ms`, `restart_count`가 표시됩니다. Airgap 상세 timing의 `route_ms`, `ripgrep_ms`, `hydrate_ms`, `rank_ms`(JSON에서는 각각 `airgap.timing_ms.route`, `ripgrep`, `hydrate`, `rank`)는 범위 선택, 후보 검색, 본문 적재, 최종 정렬 시간을 뜻합니다. 선택된 scope ID와 `candidate_count`/`documents_read`는 router가 고른 공개 범위, 검색 후보 수, 실제 읽은 문서 수이며, `recovery_scheduled`는 legacy timeout 뒤 해당 연결의 100ms recovery probe가 예약됐음을 뜻합니다. `MCP warm`은 기존 연결과 discovery cache를 재사용한 요청, `MCP cold`는 시작 또는 discovery 비용을 낸 요청, `MCP timeout`은 요청 상한 초과입니다. 도구 관리 → MCP 서버에서는 서버별 warm/cold 상태, 최근 discovery/call 시간, 재시작 횟수와 redaction된 마지막 오류를 확인할 수 있습니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 한국어와 영문을 지원하는 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 448 content token, overlap은 최대 32 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 64 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. 로컬 임베딩은 배포에 포함된 Q8 ONNX 모델을 CPU에서 실행합니다. 기존 장치·정밀도 설정은 `cpu`와 `q8`로 정규화합니다.
+앱에 포함된 `exp-models/dragonkue-KoEn-E5-Tiny-ONNX` Q8 모델 하나로 한국어와 영어를 검색합니다. 모델은 시작 시 미리 준비하며, 색인 갱신과 임베딩은 같은 프로세스의 워커 스레드에서 수행합니다. 기본 추론 스레드와 색인 임베딩 배치를 각각 1로 설정합니다.
 
-Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 설정된 token 상한과 CPU 최대 8개 내에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 LanceDB commit을 겹칩니다.
+Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, projection drain/rebuild의 처리 속도, 경과 시간, ETA, 검색 가능 문서 수와 vector 대기 수를 확인할 수 있습니다. 로컬 embedding text batch는 설정된 token 상한과 CPU 최대 8개 내에서 동작하고, 메모리 압력 오류가 나면 자동으로 절반씩 줄여 재시도합니다. projection은 기본 깊이 2의 bounded pipeline으로 다음 batch의 chunk 준비·embedding과 직전 SQLite commit을 겹칩니다.
 
-색인은 기본적으로 두 단계입니다. 먼저 BM25/n-gram/graph/head를 commit해 문서를 즉시 검색 가능하게 만들고, vector mask만 durable queue에 남겨 같은 utility process가 이어서 채웁니다. embedding text와 model/dimensions/dtype/chunk-policy fingerprint가 같은 벡터는 LanceDB cache에서 재사용합니다. Full rebuild는 새 shadow generation에 append-only로 기록한 뒤 FTS·scalar·label-list index와 head/revision/hash를 검증해 먼저 전환하고, ANN은 후속 vector 단계가 완료된 뒤 사용할 수 있습니다. ANN을 사용할 수 없어도 LanceDB BM25/exact/n-gram 검색은 계속 동작합니다. 기본 모드에서는 유효 벡터 출발점이 없으면 graph 확장을 생략합니다.
+기본 색인은 원문 전체의 청크, 그래프, 최신본 정보를 먼저 검증한 뒤 벡터를 채웁니다. 초기 설치에는 기본 Wiki 10,920건과 문서별 대표 벡터를 제공합니다. 기본 문서의 제목·요약·본문이 같을 때만 이 벡터를 사용하며, 추가·수정한 문서는 Tiny로 청크마다 다시 임베딩합니다. `npm run build:default-vectors`로 번들 자료만 사용해 대표 벡터를 재생성할 수 있습니다. 기존 사용자의 문서와 삭제 이력을 유지하기 위해 초기 자료는 빈 프로필에 한 번만 설치합니다.
 
 검색 trace는 `embedding_ms`, `ann_ms`, `bm25_ms`, `ngram_ms`, `seed_rrf_ms`, `graph_ms`, `final_rrf_ms`, `head_validate_ms`, `fetch_ms`를 구분합니다. 과거 설정에 남은 `rerank*` 키는 불러오기·저장 과정에서 제거되며 별도 reranker는 사용하지 않습니다.
 
@@ -322,7 +322,7 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | Renderer 진단 로그 | `data/logs/renderer-diagnostics.log` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | Wiki assets | `data/wiki_assets/` |
-| LanceDB vector store | `data/lancedb/wiki_vectors/` |
+| SQLite vector store | `data/wiki_search.sqlite` |
 | Transformers model cache | `data/models/transformers/` |
 | RAG 평가 결과 | `output/rag_eval/` |
 
@@ -355,8 +355,8 @@ upstream token는 config JSON에 저장하지 않고 local AES-GCM secret file�
 │  ├─ sqliteDb.ts                  # 공용 SQLite 연결, WAL/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
 │  ├─ wikiStore.ts                 # SQLite Wiki, 상태, projection queue, import/export
-│  ├─ wikiSearchProjection.ts      # SQLite 변경분의 LanceDB projection/rebuild
-│  ├─ wikiSearchStore.ts           # LanceDB hybrid index와 query
+│  ├─ wikiSearchProjection.ts      # SQLite 변경분의 SQLite projection/rebuild
+│  ├─ wikiSearchStore.ts           # SQLite hybrid index와 query
 │  ├─ wikiSearchFusion.ts          # vector-first union and comparison RRF
 │  ├─ wikiVectorStore.ts           # tokenizer-aware chunking과 embedding 호출
 │  ├─ contextAssembler.ts          # citation context packing
@@ -535,15 +535,15 @@ Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL에
 
 ### Wiki 검색 결과가 부족합니다
 
-먼저 Wiki page가 `active`이고 freshness가 `current`인지 확인한 다음 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled multilingual E5 모델 파일, LanceDB index 상태, vector repair/full rebuild 상태도 확인합니다.
+먼저 Wiki page가 `active`이고 freshness가 `current`인지 확인한 다음 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 KoEn E5 Tiny 모델 파일, SQLite index 상태, vector repair/full rebuild 상태도 확인합니다.
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, search projection queue/reindex 이유, active generation과 임베딩 런타임 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 복구가 아니라 `전체 재색인`을 실행하세요. 기본 균형 모드는 UI 응답성을 우선하고 처리량 모드는 CPU·디스크 사용량을 높입니다. 작업은 별도 utility process에서 실행되며 중단된 shadow generation은 SQLite checkpoint에서 재개됩니다. 완료 전 검색은 마지막으로 검증된 active LanceDB generation을 계속 사용합니다.
+기본 `after_commit` 모드에서는 기존 검색 색인이 없거나 임베딩 모델이 변경되면 앱의 원본 DB에서 새 SQLite 검색 색인을 만듭니다. 수동 모드는 작업과 기록에서 전체 재색인을 실행합니다. 기존 `data/lancedb/` 자료는 삭제하지 않습니다. 앱 실행에는 모델과 기본 벡터 파일도 필요하므로 이 변경을 설치할 때는 전체 패키지를 사용하세요.
 
 ### 검색 순서 품질을 확인하고 싶습니다
 
-먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_ranking_ms`, `search_head_validate_ms`, `search_fetch_ms`로 관계 확장, 후보 선택, revision 검증, LanceDB chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다. `search_selection_ms`는 최신성 검증 뒤 벡터·BM25 몫을 결정하는 시간입니다.
+먼저 ANN 상태와 current Wiki의 색인 완료 여부를 확인하고 `npm run benchmark:wiki-search-fusion -- --mode semantic-first-locked --warm-runs 20`을 실행하세요. 상세 trace의 `search_graph_ms`, `search_ranking_ms`, `search_head_validate_ms`, `search_fetch_ms`로 관계 확장, 후보 선택, revision 검증, SQLite chunk fetch 중 어느 단계가 느린지 구분할 수 있습니다. `search_selection_ms`는 최신성 검증 뒤 벡터·BM25 몫을 결정하는 시간입니다.
 
 ### 가져온 자료가 채팅 근거로 바로 쓰이지 않습니다
 

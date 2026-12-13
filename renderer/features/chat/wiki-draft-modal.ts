@@ -119,7 +119,7 @@ function createChatWikiDraftModal({ state, buildDraft, createWikiDoc, onWikiDraf
       if (!event.target.closest('[data-chat-wiki-draft-save]') || !session.draft || savingMessages.has(messageKey)) return;
       const draft = session.draft;
       if (!draft.title.trim()) { error('제목을 입력하세요.', 'chatWikiDraftTitle'); return; }
-      if (!draft.path.trim()) { error('Wiki Path를 입력하세요.', 'chatWikiDraftPath'); return; }
+      if (!draft.path.trim()) { error('Wiki 경로를 입력하세요.', 'chatWikiDraftPath'); return; }
       if (!draft.bodyMarkdown.trim()) { setMode('markdown'); error('본문을 입력하세요.', 'chatWikiDraftBody'); return; }
       const selectedSources = draft.sources.filter((source) => draft.selectedSourceKeys.includes(source.key));
       const rawSources = selectedSources.filter((source) => source.kind === 'raw');
@@ -171,7 +171,7 @@ function createChatWikiDraftModal({ state, buildDraft, createWikiDoc, onWikiDraf
         <div id="chatWikiDraftError" class="notice danger" role="alert" tabindex="-1" hidden></div>
         <div class="field-grid two">
           <label class="field"><span>제목</span><input id="chatWikiDraftTitle" value="${escAttr(draft.title)}" /></label>
-          <label class="field"><span>Wiki Path</span><input id="chatWikiDraftPath" value="${escAttr(draft.path)}" /></label>
+          <label class="field"><span>Wiki 경로</span><input id="chatWikiDraftPath" value="${escAttr(draft.path)}" /></label>
           <label class="field"><span>요약</span><input id="chatWikiDraftSummary" value="${escAttr(draft.summary)}" /></label>
           <label class="field"><span>관리 방식</span><select id="chatWikiDraftManagement"><option value="hybrid">혼합 관리</option><option value="human_curated">사람 관리</option><option value="llm_managed">LLM 관리</option></select></label>
         </div>

@@ -597,6 +597,7 @@ async function run(port, kbRestoreZipPath) {
     const scrollRaces = await exerciseCatalogScrollRaces(client);
     if (process.argv.includes('--scroll-restore-only')) return { ok: true, scrollRaces };
 
+    await evaluate(client, `document.querySelector('[data-theme-choice="dark"]').click(); document.documentElement.dataset.theme;`, 'select_dark');
     const catalogDark = await collectCatalogEvidence(client);
     assert(catalogDark.theme === 'dark', `dark theme missing:${catalogDark.theme}`);
     assert(catalogDark.surface === 'catalog' && catalogDark.rowCount >= fixtureDocs.length, `catalog default missing:${JSON.stringify(catalogDark)}`);

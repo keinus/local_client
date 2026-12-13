@@ -2513,7 +2513,7 @@ function main() {
   assert(!knowledgeViewText.includes('renderWikiSourceDrawer'), 'legacy Source drawer must be removed');
   assert(!knowledgeViewText.includes('renderWikiOutlineDrawer'), 'legacy outline drawer must be removed');
   assert(!knowledgeStylesText.includes('.wiki-page-markdown-section .markdown-viewer td'), 'Wiki table body must inherit the shared Markdown contract');
-  assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[\s\S]*border-right:\s*1px solid var\(--v3-line\)/.test(markdownStylesText), 'shared Markdown table cell contract missing');
+  assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[\s\S]*border-bottom:\s*1px solid var\(--v3-line\)/.test(markdownStylesText), 'shared Markdown table cell contract missing');
   assert(/\.markdown-table-wrap\s*\{[\s\S]*background:\s*var\(--v3-surface\)/.test(markdownStylesText), 'shared Markdown table surface missing');
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));

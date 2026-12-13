@@ -1,9 +1,9 @@
-// Retrieval gets 1900ms; leave 100ms of the 2s target for context/transport.
+// Retrieval gets 900ms; leave 100ms of the 1s target for context/transport.
 // Deadlines bound waits, not synchronous JS or uncancellable native I/O.
-const SEARCH_BUDGET_MS = 1900;
+const SEARCH_BUDGET_MS = 900;
 // Candidate searches must leave time to validate current document heads and
 // finish evidence reads, including on a cold or busy local index.
-const ANN_RESERVE_MS = 500;
+const ANN_RESERVE_MS = 100;
 
 function searchDeadline(value?: number) {
   const now = Date.now();

@@ -259,7 +259,7 @@ function checkConfigFormConstruction() {
       includeNeedsRefreshInRag: true,
       semanticScoreThreshold: 0.65,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+      embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
       embeddingDimensions: 384,
       embeddingDevice: 'cpu',
       embeddingDtype: 'q8',
@@ -777,12 +777,12 @@ function checkAdminJobsViewConstruction() {
     historyMeta: { mode: 'sqlite' },
     status: {
       historyStoreMode: 'sqlite',
-      lanceEnabled: true,
+      sqliteSearchEnabled: true,
       wikiVectorSupport: {
         ok: true,
         embeddingEnabled: true,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+        embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
         embeddingDimensions: 384,
         embeddingDevice: 'cpu',
         embeddingDtype: 'q8'
@@ -811,7 +811,7 @@ function checkAdminJobsViewConstruction() {
         semanticSearchEnabled: true,
         semanticScoreThreshold: 0.7,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+        embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
         embeddingDimensions: 384,
         embeddingDevice: 'cpu',
         embeddingDtype: 'q8'
@@ -856,7 +856,7 @@ function checkAdminJobsViewConstruction() {
   state.jobFilter = 'all';
 
   jobsView.renderAdminVectorStatus();
-  assert(elements.adminVectorStatusGrid.innerHTML.includes('LanceDB hybrid search'), 'Admin LanceDB search status rendering changed');
+  assert(elements.adminVectorStatusGrid.innerHTML.includes('SQLite hybrid search'), 'Admin LanceDB search status rendering changed');
   assert(elements.adminVectorStatusGrid.innerHTML.includes('BM25 · n-gram · ANN'), 'Admin hybrid index rendering changed');
   jobsView.renderAdminVectorProgress();
   assert(elements.adminVectorProgress.className.includes('warning'), 'Admin vector progress tone changed');

@@ -104,6 +104,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     return Object.keys(AGENTIC_COMMAND_TOKENS).map((command) => ({
       id: `command:${command}`,
       kind: 'command',
+      command,
       token: AGENTIC_COMMAND_TOKENS[command],
       label: AGENTIC_COMMAND_LABELS[command],
       description: descriptions[command],

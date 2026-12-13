@@ -24,6 +24,33 @@ const {
   WIKI_SEARCH_ALL_MASK
 } = require('./wikiSearchTypes');
 
+// Match a bundled document by content and model, never by title or path alone.
+// Edited documents fall through to normal chunk-level embedding.
+function bundledVectors(items, config) {
+  const map = new Map();
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  if (cfg.provider !== 'local_transformers' || !items.length) return map;
+  const root = require('./paths').resolveTransformersModelRoot();
+  if (!root) return map;
+  const file = require('node:path').join(root, '..', 'default-kb-tiny-v1.sqlite');
+  if (!require('node:fs').existsSync(file)) return map;
+  const db = new (require('better-sqlite3'))(file, { readonly: true, fileMustExist: true });
+  try {
+    const lookup = db.prepare('SELECT vector FROM embeddings WHERE key=?').pluck();
+    for (const { doc } of items) {
+      const key = crypto.createHash('sha256')
+        .update(JSON.stringify([cfg.model, doc.title, doc.summary, doc.body_markdown])).digest('hex');
+      const bytes = lookup.get(key);
+      if (bytes?.length === cfg.dimensions * 4) {
+        map.set(String(doc.id), new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return map;
+}
+
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
@@ -381,8 +408,9 @@ async function prepareWikiSearchDocuments(snapshots, config: any = {}, options: 
   const chunkRows = [];
   const chunksByDoc = new Map();
   const chunkItems = lexicalEnabled ? items : vectorEnabled ? vectorItems : [];
+  const bundled = bundledVectors(vectorItems, config);
   const reusableRowsByDoc = new Map();
-  if (!lexicalEnabled && vectorEnabled && options.dataRoot && options.chunksTable && vectorItems.length) {
+  if (!lexicalEnabled && vectorEnabled && options.dataRoot && options.chunksTable && vectorItems.length > bundled.size) {
     const estimatedLimit = vectorItems.reduce((sum, item) => {
       const bodyLength = String(item.doc?.body_markdown || item.doc?.body_text || '').length;
       return sum + Math.max(1, Math.ceil(bodyLength / 200));
@@ -422,7 +450,8 @@ async function prepareWikiSearchDocuments(snapshots, config: any = {}, options: 
       const docId = String(item.doc.id);
       const documentChars = String(item.doc?.body_markdown || item.doc?.body_text || '').length;
       const reusableBoundaries = reusableWikiChunkBoundaries(item.doc, reusableRowsByDoc.get(docId));
-      const chunkSource = reusableBoundaries ? 'lance' : isWikiEmbeddingEnabled(config) ? 'tokenizer' : 'markdown';
+      const preset = bundled.get(docId);
+      const chunkSource = reusableBoundaries ? 'sqlite' : !preset && isWikiEmbeddingEnabled(config) ? 'tokenizer' : 'markdown';
       let chunkMetrics: any = {};
       const emitDocumentProgress = (meta: any = {}) => emitStage('chunking', {
         documents: Number(sharedProgress.total || chunkItems.length),
@@ -442,12 +471,14 @@ async function prepareWikiSearchDocuments(snapshots, config: any = {}, options: 
       });
       emitDocumentProgress({ chunkCurrent: 0, charCurrent: 0, charTotal: documentChars });
       const chunks = await buildWikiSearchChunks(item.doc, config, {
-        lexicalOnly: !isWikiEmbeddingEnabled(config),
+        lexicalOnly: Boolean(preset) || !isWikiEmbeddingEnabled(config),
         boundaries: reusableBoundaries || undefined,
         onChunk: (progress) => emitDocumentProgress(progress),
         onMetrics: (metrics) => { chunkMetrics = metrics || {}; }
       });
-      chunksByDoc.set(docId, chunks);
+      // FTS covers the full body. Only the representative vector is document-wide.
+      if (preset && chunks.length) chunks[0].presetVector = preset;
+      chunksByDoc.set(docId, preset ? chunks.slice(0, 1) : chunks);
       if (lexicalEnabled) chunkRows.push(...buildWikiSearchChunkRows(item.doc, chunks, generation, config));
       sharedProgress.current = Number(sharedProgress.current || 0) + 1;
       emitStage('chunking', {
@@ -497,7 +528,7 @@ async function embedPreparedWikiSearchDocuments(dataRoot, prepared, config: any 
   const emitStage = (phase, meta: any = {}) => options.onStage?.(phase, meta);
   try {
     throwIfProjectionCanceled(options);
-    const texts = flattened.map((item) => item.chunk.embedding_text);
+    const texts = flattened.filter(item => !item.chunk.presetVector).map((item) => item.chunk.embedding_text);
     emitStage('reading_embedding_cache', { rows: texts.length });
     const cached = await readWikiEmbeddingCache(dataRoot, texts, cfg);
     const vectorByCacheKey = new Map(cached);
@@ -523,7 +554,7 @@ async function embedPreparedWikiSearchDocuments(dataRoot, prepared, config: any 
     const vectorByChunk = new Map();
     flattened.forEach((item) => {
       const key = embeddingCacheKeyForText(item.chunk.embedding_text, cfg).cacheKey;
-      const vector = vectorByCacheKey.get(key);
+      const vector = item.chunk.presetVector || vectorByCacheKey.get(key);
       if (vector) vectorByChunk.set(String(item.chunk.chunk_id || ''), vector);
     });
     const vectorRows = [];
@@ -663,6 +694,7 @@ async function projectWikiSearchDocumentBatches(dataRoot, snapshotBatches, confi
   try {
     for (let index = 0; index < batches.length; index += 1) {
       throwIfProjectionCanceled(options);
+      await new Promise<void>(resolve => setImmediate(resolve));
       const prepared = await preparations.get(index);
       preparations.delete(index);
       schedulePreparation(index + depth);

@@ -54,7 +54,7 @@ async function main() {
     fileDefaultResult.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/file-default-rag-worker.md')),
     `worker should retrieve file-backed wiki docs when wikiConfig is omitted: ${JSON.stringify(fileDefaultResult.ragTrace || {})}`
   );
-  assert(fileDefaultResult.ragTrace?.timings?.search_backend === 'lance_hybrid', 'worker should default to LanceDB hybrid search');
+  assert(fileDefaultResult.ragTrace?.timings?.search_backend === 'sqlite_hybrid', 'worker should default to SQLite hybrid search');
 
   const wikiConfig = {
     semanticSearchEnabled: false,
@@ -136,7 +136,7 @@ async function main() {
     'worker should preserve matched chunk citation metadata'
   );
   assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
-  assert(result.ragTrace.timings.search_backend === 'lance_hybrid', 'worker should use LanceDB hybrid retrieval');
+  assert(result.ragTrace.timings.search_backend === 'sqlite_hybrid', 'worker should use SQLite hybrid retrieval');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'pre_search_ms'), 'worker timing should include pre_search_ms');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'post_search_ms'), 'worker timing should include post_search_ms');

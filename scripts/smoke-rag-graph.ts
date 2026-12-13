@@ -64,7 +64,7 @@ async function main() {
     await search.finalizeWikiSearchGeneration(root, 1, config);
     await search.writeActiveWikiSearchManifest(root, 1, config, { vectorsEnabled: true });
     const input = { query: 'graphprobe', limit: 25, debug: true };
-    const found = await search.searchWikiLanceHybrid(root, input, config);
+    const found = await search.searchWikiSqliteHybrid(root, input, config);
     assert.deepEqual(found.debug.sourceWarnings, []);
     assert.deepEqual(found.hits.map(row => row.search_tier), [...Array(20).fill('dense'), ...Array(2).fill('bm25_append'), ...Array(3).fill('graph_expand')]);
     assert.equal(new Set(found.hits.map(row => row.id)).size, 25);
@@ -74,7 +74,7 @@ async function main() {
       assert.equal(hit.matched_chunks[0].chunk_index, 1);
       assert(!hit.retrieval_text.includes('UNRELATED_INTRO'));
     }
-    const withoutGraph = await search.searchWikiLanceHybrid(root, { ...input, graph: false }, config);
+    const withoutGraph = await search.searchWikiSqliteHybrid(root, { ...input, graph: false }, config);
     assert.equal(withoutGraph.hits.length, 22, 'unused graph slots must not become vector23');
     assert.deepEqual(found.hits.slice(0, 22).map(row => row.id), withoutGraph.hits.map(row => row.id));
     const unavailable = selectWikiCandidatesVectorFirst(found.hits.slice(0, 20), { limit: 25, includeGraph: true });
@@ -101,7 +101,7 @@ async function main() {
     const reopened = await search.openWikiSearchDb(root);
     await reopened.dropTable(generation.names.edges);
     await search.closeWikiSearchDbs(root);
-    const degraded = await search.searchWikiLanceHybrid(root, input, config);
+    const degraded = await search.searchWikiSqliteHybrid(root, input, config);
     assert.deepEqual(degraded.hits.map(row => row.id), withoutGraph.hits.map(row => row.id));
     assert(degraded.debug.sourceWarnings.some(row => row.channel === 'graph'));
     console.log(JSON.stringify({ ok: true, selection: found.debug.selection,

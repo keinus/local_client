@@ -820,7 +820,8 @@ async function loadLocalEmbeddingRuntime(config) {
       if (typeof pipeline !== 'function') throw new Error('local_transformers_pipeline_unavailable');
       const extractor = await pipeline('feature-extraction', runtimeModel, {
         device: DEFAULT_LOCAL_EMBEDDING_DEVICE,
-        dtype: DEFAULT_LOCAL_EMBEDDING_DTYPE
+        dtype: DEFAULT_LOCAL_EMBEDDING_DTYPE,
+        session_options: { intraOpNumThreads: 1, interOpNumThreads: 1, executionMode: 'sequential' }
       });
       const runtime = { kind: 'pipeline', extractor, runtimeDevice: DEFAULT_LOCAL_EMBEDDING_DEVICE };
       recordLocalEmbeddingRuntimeStatus(key, runtime);

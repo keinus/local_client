@@ -17,7 +17,7 @@ async function main() {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
       const style=getComputedStyle(owner), w=owner.clientWidth;
-      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(w * .03, 32), (w - 960) / 2) : parseFloat(style.getPropertyValue('--conversation-inset'));
+      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(w * .03, 32), (w - 960) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 880) / 2);
       const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
       return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
         rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
@@ -56,13 +56,13 @@ async function main() {
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await click(c, '[data-view="agentic"]');
-    check(await c.evaluate(`(() => {const visible=s=>[...document.querySelectorAll(s)].some(e=>e.getBoundingClientRect().height>0);return !visible('.agentic-run-state, [data-agentic-center-tabs], [data-agentic-composer]') && [...document.querySelectorAll('[data-agentic-workspace-picker]')].filter(e=>e.getBoundingClientRect().height>0).length===1;})()`), 'No-project state should have one project action and no inactive execution chrome');
+    check(await c.evaluate(`(() => {const visible=s=>[...document.querySelectorAll(s)].some(e=>e.getBoundingClientRect().height>0);return !visible('.agentic-run-state, #agenticCenterTab-verification, [data-agentic-composer]') && visible('#agenticCenterTab-changes') && [...document.querySelectorAll('[data-agentic-workspace-picker]')].filter(e=>e.getBoundingClientRect().height>0).length===1;})()`), 'No-project state should have one project action and no inactive execution chrome');
     for (const theme of ['dark', 'light']) {
       await click(c, `[data-theme-choice="${theme}"]`);
       check(await contrast('.agentic-empty-state .primary') >= 4.5, theme + ' project action contrast');
     }
     await seed({ ...agenticFixture, activeRunId: '', selectedRunId: '', runs: [] });
-    check(await c.evaluate(`document.querySelector('[data-agentic-ready-state]').innerText.trim()==='어떤 작업을 할까요?' && document.querySelector('[data-agentic-composer]').getBoundingClientRect().height>0 && document.querySelector('[data-agentic-center-tabs]').getBoundingClientRect().height===0`), 'Ready state should present the first instruction and composer together');
+    check(await c.evaluate(`document.querySelector('[data-agentic-ready-state]').innerText.trim()==='어떤 작업을 할까요?' && document.querySelector('[data-agentic-composer]').getBoundingClientRect().height>0 && document.querySelector('#agenticCenterTab-changes').getBoundingClientRect().height>0 && !document.querySelector('#agenticCenterTab-verification')`), 'Ready state should present the first instruction and composer together');
 
     for (const theme of ['dark', 'light']) {
       await viewport(c, 1440, 900);
@@ -85,7 +85,7 @@ async function main() {
         await aligned('.agentic-run-canvas', ['#agenticMessages > .message.assistant', '[data-agentic-composer]', '.agentic-outcome'], `Agentic ${theme} ${width}`);
         await aligned('[data-agentic-composer]', ['.composer-field'], `Agentic editor ${theme} ${width}`, true);
         for (const [tab, content] of [
-          ['document', '.agentic-document-lead'], ['changes', '.agentic-git-view-layout'],
+          ['document', '.agentic-document-lead'], ['changes', '#agenticChangesPanel'],
           ['verification', '#agenticVerificationPanel .agentic-verification-view > header'],
           ['logs', '.agentic-command-log-scroll > [data-agentic-execution-log]']
         ]) {
@@ -93,12 +93,18 @@ async function main() {
           check(await c.evaluate(`Math.abs(document.querySelector('.agentic-center-bar').getBoundingClientRect().height-${centerBarHeight})<=1`), `Agentic tab bar height changed on ${tab} ${theme} ${width}`);
           // The execution log has its own shell; use the visible legacy log if it has no records.
           const selector = tab === 'logs' ? '.agentic-command-log-scroll > .agentic-legacy-log' : content;
-          await aligned('.agentic-run-canvas', [selector, '[data-agentic-composer]'], `Agentic ${tab} ${theme} ${width}`);
+          if (tab === 'changes') {
+            await waitFor(c, "Boolean(document.getElementById('agenticChangesPanel')?.shadowRoot?.querySelector('.app'))");
+            await aligned('.agentic-center-stage', [selector], `Git workbench ${theme} ${width}`, true);
+            await aligned('.agentic-run-canvas', ['[data-agentic-composer]'], `Agentic changes ${theme} ${width}`);
+          } else {
+            await aligned('.agentic-run-canvas', [selector, '[data-agentic-composer]'], `Agentic ${tab} ${theme} ${width}`);
+          }
           if (['changes', 'verification'].includes(tab)) check(await c.evaluate(`!document.querySelector('[data-agentic-review-tab="${tab}"]')`), 'Inspector duplicates central ' + tab);
         }
         await h.seed(chatFixture);
         await click(c, '[data-view="workspace"]');
-        await headerAligned('.conversation-stage-head', ['.conversation-rail-open-btn'], '.conversation-head-actions button', `Chat header ${theme} ${width}`);
+        await headerAligned('.conversation-stage-head', ['.conversation-title-block'], '.conversation-head-actions button', `Chat header ${theme} ${width}`);
         await aligned('#workspaceConversationPanel', ['#chatMessages > .message.assistant', '.chat-composer-area', '.chat-composer-area .composer-shell'], `Chat ${theme} ${width}`);
         await click(c, '#expandChatComposerBtn');
         await aligned('#workspaceConversationPanel', ['.chat-composer-area', '.chat-composer-area .composer-shell'], `Chat expanded ${theme} ${width}`);
@@ -118,6 +124,7 @@ async function main() {
     await click(c, '#expandChatComposerBtn');
     await click(c, '[data-workspace-chat-tab="sources"]');
     await click(c, '#toggleConversationRailBtn');
+    check(await c.evaluate("document.getElementById('workspaceConversationRail').inert && !document.getElementById('openConversationRailBtn').hidden"), 'History toggle lost its listener after switching from Agentic');
     await aligned('#workspaceConversationPanel', ['#chatMessages > .message.assistant', '.chat-composer-area', '.chat-composer-area .composer-shell'], 'Chat history collapsed');
     await click(c, '#openConversationRailBtn');
     await seed();

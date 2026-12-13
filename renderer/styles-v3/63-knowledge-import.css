@@ -282,7 +282,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-import-workspace h2 {
-  font-size: 25px;
+  font-size: 17px;
   line-height: 1.3;
   letter-spacing: -.025em;
 }
@@ -520,11 +520,11 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-source-paper .markdown-viewer h1, .knowledge-rich-wiki-preview .markdown-viewer h1 {
-  font-size: 24px;
+  font-size: 17px;
 }
 
 .knowledge-source-paper .markdown-viewer h2, .knowledge-rich-wiki-preview .markdown-viewer h2 {
-  font-size: 20px;
+  font-size: 17px;
 }
 
 .knowledge-source-paper .markdown-viewer h3, .knowledge-rich-wiki-preview .markdown-viewer h3 {
@@ -810,7 +810,7 @@ application's existing surface/color tokens. */
 .knowledge-rich-title-preview {
   margin: 0;
   padding: 5px 0;
-  font-size: 26px;
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.35;
   letter-spacing: -.02em;
@@ -819,7 +819,7 @@ application's existing surface/color tokens. */
 
 .knowledge-import-workspace input.knowledge-rich-wiki-title:not([type=checkbox]) {
   font-family: inherit;
-  font-size: 26px;
+  font-size: 17px;
   font-weight: 700;
   letter-spacing: -.02em;
   padding: 5px 0;
@@ -905,7 +905,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-rich-entry h3 {
-  font-size: 24px;
+  font-size: 17px;
 }
 
 .knowledge-rich-entry p {
@@ -1009,7 +1009,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-rich-progress h3 {
-  font-size: 20px;
+  font-size: 17px;
 }
 
 .knowledge-rich-progress p {
@@ -1114,7 +1114,7 @@ application's existing surface/color tokens. */
 }
 
 .knowledge-rich-complete h3 {
-  font-size: 28px;
+  font-size: 17px;
   margin-bottom: 16px;
 }
 
@@ -1234,7 +1234,7 @@ application's existing surface/color tokens. */
   }
 
   .knowledge-import-workspace h2 {
-    font-size: 20px;
+    font-size: 17px;
   }
 
   .knowledge-rich-header-actions {
@@ -1357,7 +1357,7 @@ application's existing surface/color tokens. */
   }
 
   .knowledge-rich-entry h3 {
-    font-size: 22px;
+    font-size: 17px;
   }
 
   .knowledge-rich-entry .knowledge-rich-history {
@@ -1639,7 +1639,7 @@ application's existing surface/color tokens. */
 
   .wiki-page-title-block h2,
   .knowledge-editor-head h2 {
-    font-size: 27px;
+    font-size: 17px;
   }
 
   .wiki-coverage-head,
@@ -1680,7 +1680,7 @@ application's existing surface/color tokens. */
   }
 
   #view-knowledge .knowledge-add-data-head h2 {
-    font-size: 20px;
+    font-size: 17px;
   }
 
   #view-knowledge .knowledge-add-data-head p {
@@ -2090,7 +2090,7 @@ application's existing surface/color tokens. */
   }
 
   #view-knowledge .wiki-page-title-block h2 {
-    font-size: 20px;
+    font-size: 17px;
     overflow-wrap: anywhere;
   }
 

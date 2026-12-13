@@ -54,6 +54,12 @@ function main() {
   });
   assert(resolvedModelRoot === modelRoot, `transformers model root mismatch: ${resolvedModelRoot} !== ${modelRoot}`);
 
+  const bundledRoot = path.join(tempRoot, 'resources', 'models', 'transformers');
+  fs.mkdirSync(bundledRoot, { recursive: true });
+  assert(resolveTransformersModelRoot({
+    env: {}, resourcesPath: '', execPath: path.join(tempRoot, 'PrivateArchive.exe'), cwd: os.tmpdir()
+  }) === bundledRoot, 'worker must resolve packaged models without resourcesPath or project cwd');
+
   console.log(JSON.stringify({ ok: true, dataRoot: actual, portableDataRoot: portableActual }));
 }
 

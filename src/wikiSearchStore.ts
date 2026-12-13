@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { MAX_PAGINATED_RAG_DOCS } = require('./ragOptions');
 const { hasLiteralWikiSearchTerm, prepareWikiLexicalQuery } = require('./wikiSearchQuery');
+const { rerankWikiEvidence } = require('./wikiEvidenceRanking');
 const { createQueryEmbeddingCache } = require('./queryEmbeddingCache');
 const {
   embedTexts,
@@ -21,7 +22,6 @@ const { normalizeStringArray, matchedChunkRows, validateWikiSearchCandidates, bu
 const WIKI_SEARCH_SCHEMA_VERSION = 2;
 const WIKI_SEARCH_META_TABLE = 'wiki_search_meta_v2';
 const WIKI_SEARCH_MANIFEST_CACHE_TTL_MS = 5000;
-const WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS = 4096;
 const WIKI_EMBEDDING_CACHE_SCHEMA_VERSION = 1;
 const WIKI_SEARCH_RESULT_COLUMNS = [
   'chunk_id', 'doc_id', 'revision', 'chunk_index', 'heading',
@@ -34,7 +34,7 @@ const WIKI_SEARCH_CHUNK_BODY_COLUMNS = [
   'char_start', 'char_end', 'start_line', 'end_line'
 ];
 
-let cachedLanceModule: any = null;
+const { openSearchSqlite } = require('./wikiSearchSqlite');
 const connectionCache = new Map();
 const tableCache = new Map();
 const manifestCache = new Map();
@@ -49,35 +49,20 @@ function wikiConfig(config: any = {}) {
 }
 
 function wikiSearchDir(dataRoot) {
-  return path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors');
+  return path.join(String(dataRoot || ''), 'wiki_search.sqlite');
 }
 
 function wikiSearchDirKey(dataRoot) {
   return path.resolve(wikiSearchDir(dataRoot));
 }
 
-function loadLance() {
-  if (cachedLanceModule) return cachedLanceModule;
-  try {
-    cachedLanceModule = { ok: true, module: require('@lancedb/lancedb'), error: '' };
-  } catch (err) {
-    cachedLanceModule = { ok: false, module: null, error: err?.message || String(err || '') };
-  }
-  return cachedLanceModule;
-}
-
 function searchIndexSupport() {
-  const lance = loadLance();
-  if (!lance.ok) return { ok: false, reason: 'lancedb_unavailable', errors: [lance.error].filter(Boolean) };
-  const Index = lance.module?.Index;
-  const missing = ['fts', 'btree', 'bitmap', 'labelList', 'ivfPq'].filter((name) => typeof Index?.[name] !== 'function');
-  return {
-    ok: missing.length === 0,
-    reason: missing.length ? 'lancedb_index_api_missing' : '',
-    errors: missing.map((name) => `Index.${name}_missing`),
-    schemaVersion: WIKI_SEARCH_SCHEMA_VERSION,
-    lanceOk: true
-  };
+  try {
+    require('better-sqlite3');
+    return { ok: true, reason: '', errors: [], schemaVersion: WIKI_SEARCH_SCHEMA_VERSION, sqliteOk: true, loadedName: 'SQLite FTS5' };
+  } catch (err) {
+    return { ok: false, reason: 'sqlite_unavailable', errors: [err.message], sqliteOk: false };
+  }
 }
 
 function embeddingFingerprint(config: any = {}) {
@@ -138,19 +123,12 @@ function validPhysicalTableName(value) {
 
 async function openWikiSearchDb(dataRoot, options: any = {}) {
   const support = searchIndexSupport();
-  if (!support.ok) throw new Error(`wiki_search_lancedb_unavailable:${support.errors.join('|')}`);
+  if (!support.ok) throw new Error(`wiki_search_sqlite_unavailable:${support.errors.join('|')}`);
   const key = wikiSearchDirKey(dataRoot);
   if (connectionCache.has(key)) return connectionCache.get(key);
-  if (options.create === true) fs.mkdirSync(key, { recursive: true });
-  if (!fs.existsSync(key)) return null;
-  const promise = support.lanceOk
-    // Import/index workers commit through another connection/process. Cached
-    // reader handles must observe those versions without restarting the app.
-    ? loadLance().module.connect(key, {readConsistencyInterval:0}).catch((err) => {
-        connectionCache.delete(key);
-        throw err;
-      })
-    : null;
+  if (options.create === true) fs.mkdirSync(path.dirname(key), { recursive: true });
+  else if (!fs.existsSync(key)) return null;
+  const promise = Promise.resolve(openSearchSqlite(key));
   connectionCache.set(key, promise);
   return promise;
 }
@@ -191,20 +169,6 @@ function hasColumnIndex(indices, column) {
   return (Array.isArray(indices) ? indices : []).some((row) =>
     Array.isArray(row?.columns) && row.columns.map(String).includes(String(column || ''))
   );
-}
-
-async function ensureIndex(table, column, config) {
-  const indices = await listIndices(table);
-  if (hasColumnIndex(indices, column)) return { created: false, skipped: true, reason: 'already_exists' };
-  try {
-    await table.createIndex(column, config ? { config } : undefined);
-    if (typeof table.waitForIndex === 'function') {
-      await table.waitForIndex([`${column}_idx`], 120).catch(() => {});
-    }
-    return { created: true, skipped: false, reason: '' };
-  } catch (err) {
-    return { created: false, skipped: false, reason: err?.message || String(err || 'index_create_failed') };
-  }
 }
 
 function generationSeedRows(generation, config: any = {}) {
@@ -308,66 +272,31 @@ async function ensureWikiSearchGenerationIndexes(dataRoot, generation, config: a
   const tableNames = await db.tableNames();
   const missing = [names.chunks, names.edges, names.heads].filter((name) => !tableNames.includes(name));
   if (missing.length) throw new Error(`wiki_search_generation_missing:${missing.join(',')}`);
-  const lance = loadLance().module;
-  const chunks = await openWikiSearchTable(dataRoot, names.chunks);
-  const edges = await openWikiSearchTable(dataRoot, names.edges);
-  const heads = await openWikiSearchTable(dataRoot, names.heads);
-  const out: any = { chunks: {}, edges: {}, heads: {}, vectors: {} };
-  out.chunks.searchText = await ensureIndex(chunks, 'search_text', lance.Index.fts({ baseTokenizer: 'simple', lowercase: true }));
-  out.chunks.identifierText = await ensureIndex(chunks, 'identifier_text', lance.Index.fts({
-    baseTokenizer: 'ngram', ngramMinLength: 2, ngramMaxLength: 3, prefixOnly: false, lowercase: true
-  }));
-  for (const column of ['chunk_id', 'doc_id', 'revision', 'path']) out.chunks[column] = await ensureIndex(chunks, column, lance.Index.btree());
-  for (const column of ['status', 'layer', 'doc_type', 'freshness_status', 'source_kind']) out.chunks[column] = await ensureIndex(chunks, column, lance.Index.bitmap());
-  out.chunks.tags = await ensureIndex(chunks, 'tags', lance.Index.labelList());
-  for (const column of ['owner_doc_id', 'from_doc_id', 'to_doc_id', 'from_path', 'to_path', 'relation_key']) {
-    out.edges[column] = await ensureIndex(edges, column, lance.Index.btree());
+  const definitions = {
+    chunks: ['search_text', 'identifier_text', 'chunk_id', 'doc_id', 'tags', 'path'],
+    edges: ['owner_doc_id', 'from_doc_id', 'to_doc_id', 'relation_key'],
+    heads: ['path', 'tags'],
+    vectors: ['chunk_id', 'doc_id']
+  };
+  const indices: any = {};
+  for (const [key, columns] of Object.entries(definitions)) {
+    const table = await openWikiSearchTable(dataRoot, names[key]);
+    if (!table) continue;
+    await table.ensureIndexes(columns);
+    indices[key] = await table.listIndices();
   }
-  for (const column of ['relation_type', 'direction']) out.edges[column] = await ensureIndex(edges, column, lance.Index.bitmap());
-  for (const column of ['doc_id', 'path', 'current_revision']) out.heads[column] = await ensureIndex(heads, column, lance.Index.btree());
-  for (const column of ['layer', 'doc_type', 'status', 'freshness_status', 'deleted']) out.heads[column] = await ensureIndex(heads, column, lance.Index.bitmap());
-  out.heads.tags = await ensureIndex(heads, 'tags', lance.Index.labelList());
-  if (tableNames.includes(names.vectors)) {
-    const vectors = await openWikiSearchTable(dataRoot, names.vectors);
-    for (const column of ['chunk_id', 'doc_id', 'revision', 'path']) {
-      out.vectors[column] = await ensureIndex(vectors, column, lance.Index.btree());
-    }
-    for (const column of ['status', 'layer', 'doc_type', 'freshness_status', 'source_kind']) {
-      out.vectors[column] = await ensureIndex(vectors, column, lance.Index.bitmap());
-    }
-    out.vectors.tags = await ensureIndex(vectors, 'tags', lance.Index.labelList());
-    const rowCount = Number(await vectors.countRows()) || 0;
-    out.vectors.rowCount = rowCount;
-    if (rowCount >= WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS) {
-      const partitions = Math.max(64, Math.min(1024, Math.round(Math.sqrt(rowCount))));
-      out.vectors.vector = await ensureIndex(vectors, 'vector', lance.Index.ivfPq({
-        distanceType: 'cosine', numSubVectors: 24, numPartitions: partitions
-      }));
-    } else {
-      out.vectors.vector = { created: false, skipped: true, reason: `row_count_below_${WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS}` };
-    }
-  }
-  return { generation, names, indices: out };
+  return { generation, names, indices };
 }
 
 async function createWikiSearchGeneration(dataRoot, generation, config: any = {}, options: any = {}) {
   const names = wikiSearchTableNames(generation, config);
   const seeds = generationSeedRows(names.generation, config);
-  const tables = {
-    chunks: await openWikiSearchTable(dataRoot, names.chunks, { create: true, createRows: seeds.chunks }),
-    vectors: await openWikiSearchTable(dataRoot, names.vectors, { create: true, createRows: seeds.vectors }),
-    edges: await openWikiSearchTable(dataRoot, names.edges, { create: true, createRows: seeds.edges }),
-    heads: await openWikiSearchTable(dataRoot, names.heads, { create: true, createRows: seeds.heads })
-  };
+  for (const part of ['chunks', 'vectors', 'edges', 'heads']) {
+    await openWikiSearchTable(dataRoot, names[part], { create: true, createRows: seeds[part] });
+  }
   const indexResult = options.deferIndexes === true
     ? { indices: {}, deferred: true }
     : await ensureWikiSearchGenerationIndexes(dataRoot, names.generation, config);
-  await Promise.all([
-    tables.chunks.delete("doc_id = '__seed__'"),
-    tables.vectors.delete("doc_id = '__seed__'"),
-    tables.edges.delete("owner_doc_id = '__seed__'"),
-    tables.heads.delete("doc_id = '__seed__'")
-  ]);
   return { ok: true, generation: names.generation, names, indices: indexResult.indices };
 }
 
@@ -441,23 +370,21 @@ async function writeActiveWikiSearchManifest(dataRoot, generation, config: any =
   };
   const seed = { ...row, manifest_id: '__seed__', generation: 0 };
   const table = await openWikiSearchTable(dataRoot, WIKI_SEARCH_META_TABLE, { create: true, createRows: [seed] });
-  await table.delete("manifest_id = 'active'");
   await table.add([row]);
-  await table.delete("manifest_id = '__seed__'").catch(() => {});
   clearWikiSearchManifestCache(dataRoot);
   const verified = await readActiveWikiSearchManifest(dataRoot, config, { fresh: true });
   if (!verified || Number(verified.generation) !== names.generation) throw new Error('wiki_search_manifest_invalid');
   return verified;
 }
 
-function escapeLanceStringLiteral(value) {
+function escapeSqlLiteral(value) {
   return String(value || '').replace(/'/g, "''");
 }
 
 function inPredicate(column, values) {
   const clean = [...new Set((Array.isArray(values) ? values : [values]).map((value) => String(value || '').trim()).filter(Boolean))];
   if (!clean.length) return 'FALSE';
-  return `${column} IN (${clean.map((value) => `'${escapeLanceStringLiteral(value)}'`).join(', ')})`;
+  return `${column} IN (${clean.map((value) => `'${escapeSqlLiteral(value)}'`).join(', ')})`;
 }
 
 function docRevisionPredicate(rows) {
@@ -468,7 +395,7 @@ function docRevisionPredicate(rows) {
     if (docId) unique.set(`${docId}\n${revision}`, { docId, revision });
   }
   const clauses = Array.from(unique.values()).map(({ docId, revision }) =>
-    `(doc_id = '${escapeLanceStringLiteral(docId)}' AND revision = ${revision})`
+    `(doc_id = '${escapeSqlLiteral(docId)}' AND revision = ${revision})`
   );
   return clauses.length ? clauses.join(' OR ') : 'FALSE';
 }
@@ -577,11 +504,7 @@ async function writeWikiEmbeddingCache(dataRoot, entries, config: any = {}) {
     created_at: ''
   };
   const table = await openWikiSearchTable(dataRoot, tableName, { create: true, createRows: [seed] });
-  const lance = loadLance().module;
-  await ensureIndex(table, 'cache_key', lance.Index.btree());
-  await table.delete(inPredicate('cache_key', clean.map((entry) => entry.cache_key)));
   await addRowsBatched(table, clean, 1000);
-  await table.delete("cache_key = '__seed__'").catch(() => {});
   const cleanup = await pruneWikiEmbeddingCache(dataRoot, table, cfg);
   return { ok: true, count: clean.length, cleanup };
 }
@@ -624,7 +547,6 @@ async function commitWikiSearchHeads(dataRoot, rows, options: any = {}) {
     Number(row.current_revision || 0) >= Number(revisionById.get(String(row.doc_id || '')) || 0)
   );
   if (!accepted.length) return { ok: true, count: 0, skipped: clean.length, committedDocIds: [] };
-  await table.delete(inPredicate('doc_id', accepted.map((row) => row.doc_id)));
   await table.add(accepted);
   return {
     ok: true,
@@ -678,7 +600,7 @@ async function deleteWikiSearchDocuments(dataRoot, docIds, options: any = {}) {
 
 async function cleanupWikiSearchRevisions(dataRoot, rows, options: any = {}) {
   const clauses = (Array.isArray(rows) ? rows : []).map((row) =>
-    `(doc_id = '${escapeLanceStringLiteral(row.doc_id)}' AND revision != ${Math.max(0, Number(row.revision || 0))})`
+    `(doc_id = '${escapeSqlLiteral(row.doc_id)}' AND revision != ${Math.max(0, Number(row.revision || 0))})`
   );
   if (!clauses.length) return { ok: true, count: 0 };
   const predicate = clauses.join(' OR ');
@@ -735,14 +657,9 @@ async function searchWikiBm25Chunks(dataRoot, queryText, options: any = {}) {
   const table = await openWikiSearchTable(dataRoot, options.tableName);
   if (!table) throw new Error('wiki_search_chunks_table_missing');
   const lexical = prepareWikiLexicalQuery(queryText);
-  const { BooleanQuery, MatchQuery, Occur } = loadLance().module;
-  // Surface and stem are alternatives for one concept, not two independent
-  // votes. Equalize each group so expansion cannot double generic term weight.
-  const text = lexical.expanded ? new BooleanQuery(lexical.termGroups.map((terms) => [
-    Occur.Should, new MatchQuery(terms.join(' '), 'search_text', { boost: 1 / terms.length })
-  ])) : lexical.text;
+  const text = lexical.text;
   const rows = await searchDiverseChunkRows((filter) => selectIfSupported(
-    applyWhere(table.search(text, 'fts', ['search_text']), filter), [...WIKI_SEARCH_RESULT_COLUMNS, '_score']
+    applyWhere(table.search(text, 'search_text'), filter), [...WIKI_SEARCH_RESULT_COLUMNS, '_score']
   ), options);
   return rows.map((row, index) => ({
     ...row,
@@ -757,7 +674,7 @@ async function searchWikiNgramChunks(dataRoot, queryText, options: any = {}) {
   if (!table) throw new Error('wiki_search_chunks_table_missing');
   const lexicalQuery = prepareWikiLexicalQuery(queryText);
   const rows = await searchDiverseChunkRows((filter) => selectIfSupported(
-    applyWhere(table.search(lexicalQuery.text, 'fts', ['identifier_text']), filter), [...WIKI_SEARCH_RESULT_COLUMNS, '_score']
+    applyWhere(table.search(lexicalQuery.text, 'identifier_text'), filter), [...WIKI_SEARCH_RESULT_COLUMNS, '_score']
   ), options);
   const normalizedQuery = String(queryText || '').normalize('NFKC').toLowerCase().trim();
   const queryTerms = normalizedQuery.split(/[\s\\/_\-.:@#%+~]+/).filter((term) => term.length >= 2);
@@ -788,10 +705,7 @@ async function searchWikiAnnChunks(dataRoot, vector, options: any = {}) {
   const table = await openWikiSearchTable(dataRoot, options.tableName);
   if (!table) return [];
   const rows = await searchDiverseChunkRows((filter) => {
-    let query = table.search(vector);
-    if (typeof query.distanceType === 'function') query = query.distanceType('cosine');
-    if (typeof query.nprobes === 'function') query = query.nprobes(Math.max(1, Number(options.nprobes || 16)));
-    if (typeof query.refineFactor === 'function') query = query.refineFactor(normalizeAnnRefineFactor(options.refineFactor));
+    const query = table.search(vector);
     return selectIfSupported(applyWhere(query, filter), [...WIKI_SEARCH_RESULT_COLUMNS, '_distance']);
   }, options, 60, '_distance');
   const threshold = Number(options.scoreThreshold);
@@ -882,7 +796,7 @@ async function fetchWikiSearchHitChunks(dataRoot, candidates, headById, options:
       doc_id: request.head.doc_id, revision: request.head.current_revision
     })));
     const metadata = await table.query()
-      .where(`(${predicate}) AND chunk_text IS NOT NULL AND btrim(chunk_text, ' \t\r\n') != ''`)
+      .where(`(${predicate}) AND chunk_text IS NOT NULL AND trim(chunk_text, ' \t\r\n') != ''`)
       .select(['doc_id', 'revision', 'chunk_id', 'chunk_index']).toArray();
     for (const request of batch) {
       const available = metadata.filter((row) => String(row.doc_id || '') === String(request.head.doc_id || '') &&
@@ -909,7 +823,7 @@ async function readWikiSearchDocument(dataRoot, idOrPath, options: any = {}) {
   const value = String(idOrPath || '').trim();
   if (!value) return null;
   const heads = await openWikiSearchTable(dataRoot, manifest.heads_table);
-  const escaped = escapeLanceStringLiteral(value);
+  const escaped = escapeSqlLiteral(value);
   const rows = await heads.query().where(`doc_id = '${escaped}' OR path = '${escaped}'`).limit(2).toArray();
   const head = rows.find((row) => !row.deleted);
   if (!head) return null;
@@ -949,8 +863,8 @@ function compileWikiSearchConstraints(input: any = {}, config: any = {}) {
   if (types.length) clauses.push(inPredicate('doc_type', types));
   const tagsAny = normalizeStringArray(input.tagsAny || input.tags_any);
   const tagsAll = normalizeStringArray(input.tagsAll || input.tags_all);
-  if (tagsAny.length) clauses.push(`array_has_any(tags, [${tagsAny.map((tag) => `'${escapeLanceStringLiteral(tag)}'`).join(', ')}])`);
-  for (const tag of tagsAll) clauses.push(`array_contains(tags, '${escapeLanceStringLiteral(tag)}')`);
+  if (tagsAny.length) clauses.push(`EXISTS (SELECT 1 FROM json_each(tags) WHERE ${inPredicate('value', tagsAny)})`);
+  for (const tag of tagsAll) clauses.push(`EXISTS (SELECT 1 FROM json_each(tags) WHERE value = '${escapeSqlLiteral(tag)}')`);
 
   function allowHead(head) {
     if (!head || head.deleted === true || String(head.status || '') !== 'active') return false;
@@ -1109,7 +1023,7 @@ async function searchWikiGraphCandidates(dataRoot, seeds, options: any = {}) {
   if (seedTags.length && options.headsTable) {
     const heads = await openWikiSearchTable(dataRoot, options.headsTable);
     if (heads) {
-      const tagPredicate = `array_has_any(tags, [${seedTags.map((tag) => `'${escapeLanceStringLiteral(tag)}'`).join(', ')}])`;
+      const tagPredicate = `EXISTS (SELECT 1 FROM json_each(tags) WHERE ${inPredicate('value', seedTags)})`;
       const tagged = await heads.query().where(`${tagPredicate} AND deleted = false AND status = 'active'`)
         .limit(Math.max(10, Number(options.totalLimit || 60) * 2)).toArray();
       for (const head of tagged) {
@@ -1241,7 +1155,7 @@ function startWikiSearchChannels(dataRoot, queryText, {
   return { bm25Promise, ngramPromise, annPromise, vectorsTable, getQueryVector: () => queryVector };
 }
 
-async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}) {
+async function searchWikiSqliteHybrid(dataRoot, input: any = {}, config: any = {}) {
   const totalStartedAt = performance.now();
   const { searchDeadline, withinSearchBudget, ANN_RESERVE_MS } = require('./searchBudget');
   const deadlineMs = searchDeadline(input.deadlineMs);
@@ -1262,7 +1176,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
     bm25_ms: 0, ngram_ms: 0, seed_rrf_ms: 0, graph_ms: 0,
     final_rrf_ms: 0, selection_ms: 0, head_validate_ms: 0, fetch_ms: 0
   };
-  if (!queryText) return input.debug === true ? { hits: [], debug: { backend: 'lance_hybrid', candidateCounts: {}, timings } } : [];
+  if (!queryText) return input.debug === true ? { hits: [], debug: { backend: 'sqlite_hybrid', candidateCounts: {}, timings } } : [];
 
   const manifestStartedAt = performance.now();
   const manifestResult = await timedCall(() => bounded(() => readActiveWikiSearchManifest(dataRoot, config)));
@@ -1271,7 +1185,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   if (!manifest) {
     timings.total_ms = performance.now() - totalStartedAt;
     const debug = {
-      backend: 'lance_hybrid', schemaVersion: WIKI_SEARCH_SCHEMA_VERSION, generation: 0,
+      backend: 'sqlite_hybrid', schemaVersion: WIKI_SEARCH_SCHEMA_VERSION, generation: 0,
       candidateCounts: { ann: 0, bm25: 0, ngram: 0, exact: 0, graph: 0, merged: 0, headValidated: 0, returned: 0 },
       timings,
       sourceWarnings: [{ channel: 'index', code: manifestResult.error ? 'wiki_search_budget_exhausted' : 'wiki_search_index_not_ready' }]
@@ -1407,7 +1321,8 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
 
   const validated = await hydrateCandidates(ranked, true, true);
   const fetchedRows = Array.from(fetchedById.values());
-  const hits = buildWikiSearchHits(validated, headById, fetchedRows, cfg.maxChunksPerDoc);
+  const evidence = buildWikiSearchHits(validated, headById, fetchedRows, cfg.maxChunksPerDoc);
+  const hits = vectorFirst ? rerankWikiEvidence(queryText, evidence) : evidence;
   timings.total_ms = performance.now() - totalStartedAt;
   timings.semantic_ms = timings.embedding_ms + timings.ann_ms;
   timings.trigram_ms = timings.ngram_ms;
@@ -1429,7 +1344,7 @@ async function searchWikiLanceHybrid(dataRoot, input: any = {}, config: any = {}
   return {
     hits,
     debug: {
-      backend: 'lance_hybrid',
+      backend: 'sqlite_hybrid',
       schemaVersion: WIKI_SEARCH_SCHEMA_VERSION,
       generation: manifest.generation,
       candidateLimit,
@@ -1476,11 +1391,11 @@ async function verifyWikiSearchGeneration(dataRoot, generation, expectedDocument
   if (!chunks || !edges || !heads) throw new Error('wiki_search_generation_missing');
   const expected = (Array.isArray(expectedDocuments) ? expectedDocuments : [])
     .filter((doc) => doc?.id && String(doc.status || 'active') === 'active');
-  const rowLimit = Math.max(10, expected.length * 32);
+  const rowLimit = await chunks.countRows();
   const [headRows, chunkRows, vectorRows, indices] = await Promise.all([
     heads.query().limit(Math.max(10, expected.length + 10)).toArray(),
-    chunks.query().limit(rowLimit).toArray(),
-    vectors ? vectors.query().limit(rowLimit).toArray() : Promise.resolve([]),
+    chunks.query().select(['doc_id']).limit(rowLimit).toArray(),
+    vectors ? vectors.countRows() : Promise.resolve(0),
     Promise.all([listIndices(chunks), vectors ? listIndices(vectors) : [], listIndices(edges), listIndices(heads)])
   ]);
   const errors = [];
@@ -1511,14 +1426,14 @@ async function verifyWikiSearchGeneration(dataRoot, generation, expectedDocument
     graphFrom: hasColumnIndex(edgeIndices, 'from_doc_id'),
     graphTo: hasColumnIndex(edgeIndices, 'to_doc_id'),
     headDocId: hasColumnIndex(headIndices, 'doc_id'),
-    ann: !vectors || vectorRows.length < WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS || hasColumnIndex(vectorIndices, 'vector')
+    ann: !vectors || hasColumnIndex(vectorIndices, 'chunk_id')
   };
   for (const [key, ready] of Object.entries(required)) if (!ready) errors.push(`index_missing:${key}`);
   return {
     ok: errors.length === 0,
     generation: Number(generation || 0),
     expectedDocuments: expected.length,
-    rows: { chunks: chunkRows.length, vectors: vectorRows.length, heads: headById.size },
+    rows: { chunks: chunkRows.length, vectors: vectorRows, heads: headById.size },
     required,
     errors: [...new Set(errors)].slice(0, 100)
   };
@@ -1563,7 +1478,7 @@ async function getWikiSearchDiagnostics(dataRoot, config: any = {}) {
     graphFrom: hasColumnIndex(indices.edges, 'from_doc_id'),
     graphTo: hasColumnIndex(indices.edges, 'to_doc_id'),
     headDocId: hasColumnIndex(indices.heads, 'doc_id'),
-    ann: hasColumnIndex(indices.vectors, 'vector') || rows.vectors < WIKI_SEARCH_VECTOR_INDEX_MIN_ROWS
+    ann: !rows.vectors || hasColumnIndex(indices.vectors, 'chunk_id')
   };
   const ready = Object.values(required).every(Boolean);
   return {
@@ -1695,7 +1610,7 @@ module.exports = {
   fetchWikiSearchChunks,
   fetchWikiSearchHitChunks,
   readWikiSearchDocument,
-  searchWikiLanceHybrid,
+  searchWikiSqliteHybrid,
   optimizeWikiSearchIndex,
   cleanupWikiSearchGenerations,
   dropWikiSearchGeneration,

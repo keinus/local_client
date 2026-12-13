@@ -117,9 +117,9 @@ function defaultConfig() {
       embeddingDimensions: DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
       embeddingDevice: DEFAULT_LOCAL_EMBEDDING_DEVICE,
       embeddingDtype: DEFAULT_LOCAL_EMBEDDING_DTYPE,
-      embeddingBatchMode: 'auto',
-      embeddingBatchSize: 16,
-      embeddingMaxBatchSize: 32,
+      embeddingBatchMode: 'fixed',
+      embeddingBatchSize: 1,
+      embeddingMaxBatchSize: 1,
       embeddingMaxBatchTokens: 16384,
       embeddingCacheEnabled: true,
       embeddingCacheMaxEntries: 250000,
@@ -157,6 +157,13 @@ function mergeConfig(defaults, raw) {
   forceWikiDatabaseFileMode(merged);
   migrateUpstreamTimeout(merged, raw);
   delete merged.provider;
+  // Older profiles saved external RAG features as enabled by default.
+  // Migrate once with the Tiny model. Explicit later choices remain configurable.
+  if (raw?.wiki?.embeddingModel && raw.wiki.embeddingModel !== DEFAULT_LOCAL_EMBEDDING_MODEL) {
+    merged.rag.mcpSearchEnabled = false;
+    merged.rag.contextCompactionEnabled = false;
+    merged.rag.longContextSynthesisEnabled = false;
+  }
   migrateAlwaysOnLocalEmbedding(merged);
   migrateRemovedWikiReranker(merged, raw);
   delete merged.wiki.searchBackend;
@@ -191,6 +198,10 @@ function migrateAlwaysOnLocalEmbedding(config) {
   wiki.embeddingBaseUrl = '';
   wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
   wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
+  if (wiki.embeddingBatchMode === 'auto' && wiki.embeddingBatchSize === 16 && wiki.embeddingMaxBatchSize === 32) {
+    wiki.embeddingBatchMode = 'fixed';
+    wiki.embeddingBatchSize = wiki.embeddingMaxBatchSize = 1;
+  }
   return config;
 }
 

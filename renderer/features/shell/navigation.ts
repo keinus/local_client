@@ -1,15 +1,15 @@
 const VIEW_META = {
-  workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
-  agentic: { title: 'Agentic', desc: 'workspace 폴더를 지정해 Private Agent 방식 작업을 실행합니다.' },
-  knowledge: { title: 'Knowledge', desc: 'Wiki를 작성하고 검수하며 저장된 지식을 조회합니다.' },
-  admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
+  workspace: { title: '대화', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
+  agentic: { title: '에이전트', desc: 'workspace 폴더를 지정해 Private Agent 방식 작업을 실행합니다.' },
+  knowledge: { title: '지식', desc: 'Wiki를 작성하고 검수하며 저장된 지식을 조회합니다.' },
+  admin: { title: '관리', desc: '런타임 연결과 기본 정책을 관리합니다.' }
 };
 
 const MENU = [
-  { key: 'workspace', label: 'Chat', detail: '대화와 세션' },
-  { key: 'agentic', label: 'Agentic', detail: 'workspace 기반 자동 작업' },
-  { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
-  { key: 'admin', label: 'Admin', detail: '런타임 설정' }
+  { key: 'workspace', label: '대화', detail: '대화와 세션' },
+  { key: 'agentic', label: '에이전트', detail: 'workspace 기반 자동 작업' },
+  { key: 'knowledge', label: '지식', detail: 'LLM Wiki 관리' },
+  { key: 'admin', label: '관리', detail: '런타임 설정' }
 ];
 
 const PROMPT_AUTOSIZE_CHAR_LIMIT = 8 * 1024;
@@ -132,9 +132,23 @@ function createShellNavigation({
   }
 
   function setPrimaryNavigationOpen(open) {
-    const expanded = Boolean(open);
+    const compact = window.innerWidth <= 760;
+    const expanded = compact && Boolean(open);
+    const nav = document.getElementById('sideNav');
+    const main = document.querySelector('.main-panel');
+    const trigger = document.getElementById('openNavBtn');
+    const focusInNav = nav?.contains(document.activeElement);
     document.body.classList.toggle('nav-open', expanded);
-    document.getElementById('openNavBtn')?.setAttribute('aria-expanded', String(expanded));
+    trigger?.setAttribute('aria-expanded', String(expanded));
+    if (nav) nav.inert = compact && !expanded;
+    if (main) main.inert = expanded;
+    if (expanded) {
+      document.getElementById('closeNavBtn')?.focus({ preventScroll: true });
+    } else if (compact && focusInNav) {
+      trigger?.focus({ preventScroll: true });
+    } else if (!compact && document.activeElement?.id === 'closeNavBtn') {
+      nav?.querySelector('[aria-current="page"]')?.focus();
+    }
   }
 
   function setView(view) {
@@ -224,7 +238,10 @@ function createShellNavigation({
     const settingsButton = document.querySelector('[data-nav-open-settings]');
     if (settingsButton && !settingsButton.dataset.bound) {
       settingsButton.dataset.bound = 'true';
-      settingsButton.addEventListener('click', () => setView('admin'));
+      settingsButton.addEventListener('click', () => {
+        setView('admin');
+        if (state.view === 'admin') document.getElementById('adminOpenSearch')?.click();
+      });
     }
     const helpButton = document.querySelector('[data-nav-open-help]');
     if (helpButton && !helpButton.dataset.bound) {
@@ -240,6 +257,7 @@ function createShellNavigation({
   }
 
   function mount() {
+    setPrimaryNavigationOpen(false);
     bindNavFooter();
     mountChat();
     mountAgentic();

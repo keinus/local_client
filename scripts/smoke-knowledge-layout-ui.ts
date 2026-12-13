@@ -5,6 +5,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { assert, sleep, findFreePort, createIsolatedElectronEnv, waitForDebugger, pickPageTarget, waitForEvaluation, CdpClient, ELECTRON_UI_SMOKE_FLAGS } = require('./cdp-smoke-utils');
 const fixture = require('./smoke-knowledge-living-catalog-ui');
+const { click, key } = require('./chat-usability-smoke-utils');
 const root = path.resolve(__dirname, '..', '..');
 const outputDir = path.resolve(process.env.KNOWLEDGE_UI_CAPTURE_DIR || path.join(os.tmpdir(), 'personal-archive-knowledge-ui'));
 const baseline = process.argv.includes('--baseline');
@@ -23,7 +24,7 @@ const inspectExpression = `(() => {
     rawEditorCount:document.querySelectorAll('#chatCitationModal textarea, #chatCitationModal [data-wiki-save-source-body]').length,
     contextLayout:document.querySelector('.knowledge-stage-body')?.dataset.contextLayout,folder:document.querySelector('.knowledge-collection-nav-item .knowledge-icon')?.className,
     actionIcons:[...document.querySelectorAll('.knowledge-shell-action-buttons > button .knowledge-icon')].map(el=>({...rect(el),display:getComputedStyle(el).display})),
-    sourceDialog:info('#chatCitationModal [role="dialog"]'),readerHeading:info('.wiki-page-title-block h2')};
+    sourceDialog:info('dialog#chatCitationModal:modal .chat-citation-modal-card'),readerHeading:info('.wiki-page-title-block h2')};
 })()`;
 
 function contrast(color, background) {
@@ -144,6 +145,12 @@ async function main() {
       }
       await fixture.setViewport(client, 1586, 992);
       await fixture.openKnowledgeCatalog(client);
+      await click(client, '.knowledge-mobile-utility-actions summary');
+      await key(client, 'Escape');
+      await waitForEvaluation(client, "document.activeElement.matches('.knowledge-mobile-utility-actions:not([open]) summary')");
+      await click(client, '.knowledge-mobile-utility-actions summary');
+      await click(client, '#wikiDocSearch');
+      await waitForEvaluation(client, "document.activeElement.id === 'wikiDocSearch' && !document.querySelector('.knowledge-mobile-utility-actions[open]')");
       for (const [width, height] of [[1586, 992], [1366, 900], [1280, 800], [1024, 800], [760, 900], [390, 844]]) {
         await fixture.setViewport(client, width, height);
         const data = await capture(client, `${theme}-catalog-${width}`);

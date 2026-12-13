@@ -19,7 +19,8 @@ async function copyText(text) {
   textarea.style.position = 'fixed';
   textarea.style.opacity = '0';
   textarea.style.pointerEvents = 'none';
-  document.body.appendChild(textarea);
+  const origin = document.activeElement;
+  (origin?.closest('dialog[open]') || document.body).appendChild(textarea);
   textarea.select();
   textarea.setSelectionRange(0, normalized.length);
   let copied = false;
@@ -29,21 +30,26 @@ async function copyText(text) {
     copied = false;
   }
   textarea.remove();
+  origin?.focus?.({ preventScroll: true });
   return copied;
 }
 
-export function CopyButton({ text, label = 'Copy', doneLabel = 'Copied', className = '' }) {
-  const [copied, setCopied] = useState(false);
+export function CopyButton({ text, label = '코드 복사', doneLabel = '복사됨', className = '' }) {
+  const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
-    setCopied(false);
+    setFeedback('');
   }, [text]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   async function handleClick() {
     const ok = await copyText(text);
-    if (!ok) return;
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
+    setFeedback(ok ? doneLabel : '복사 실패');
   }
 
   return (
@@ -51,9 +57,10 @@ export function CopyButton({ text, label = 'Copy', doneLabel = 'Copied', classNa
       type="button"
       className={['markdown-copy-btn', className].filter(Boolean).join(' ')}
       onClick={handleClick}
-      aria-label={label}
+      aria-live="polite"
+      aria-label={feedback ? `${label} · ${feedback}` : label}
     >
-      {copied ? doneLabel : label}
+      {feedback || label}
     </button>
   );
 }

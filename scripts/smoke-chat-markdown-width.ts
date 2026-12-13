@@ -104,7 +104,7 @@ function markdownWidthExpression() {
       const hostStyle = getComputedStyle(host);
       return {
         viewportWidth: innerWidth,
-        inset: parseFloat(hostStyle.getPropertyValue('--conversation-inset')),
+        inset: Math.max(parseFloat(hostStyle.getPropertyValue('--conversation-inset')), (hostRect.width - 880) / 2),
         layoutTier: host.dataset.layout,
         host: {
           left: Math.round(hostRect.left),

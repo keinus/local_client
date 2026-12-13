@@ -120,6 +120,14 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
   resizeHost.addEventListener('keydown', readerEvents.handleReaderBackInput, true);
   resizeHost.addEventListener('auxclick', readerEvents.handleReaderBackInput, true);
   resizeHost.addEventListener('mousedown', readerEvents.handleReaderBackInput, true);
+  function dismissManagementMenu(event) {
+    const menu = host.querySelector('.knowledge-mobile-utility-actions');
+    if (!menu?.open) return;
+    const action = event.type === 'click' && event.target.closest?.('.knowledge-more-popover button');
+    if (!menu.contains(event.target) || action) menu.open = false;
+  }
+  resizeHost.addEventListener('click', dismissManagementMenu, true);
+  resizeHost.addEventListener('focusin', dismissManagementMenu);
   host.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
   host.addEventListener('scroll', (event) => {
     const catalogScroll = event.target.closest?.('.knowledge-catalog-scroll');
@@ -377,6 +385,15 @@ function bindKnowledgeEvents({ host, state, addData = {}, layout = {}, library =
       if (event.key === 'Escape') {
         event.preventDefault();
         addDataEvents.closeAddData();
+        return;
+      }
+    }
+    if (event.key === 'Escape' && !event.isComposing) {
+      const menu = host.querySelector('.knowledge-mobile-utility-actions');
+      if (menu?.open) {
+        event.preventDefault();
+        menu.open = false;
+        menu.querySelector('summary').focus({ preventScroll: true });
         return;
       }
     }

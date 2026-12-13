@@ -1182,7 +1182,7 @@
 /* Chat reading column shares the composer's inner text axis. */
 #view-workspace .workspace-focus-canvas .markdown-table-wrap :is(th, td) { min-width: 5.5em; }
 #view-workspace .workspace-focus-canvas #chatMessages {
-  --chat-prose-size: 16px;
+  --chat-prose-size: 14px;
   --chat-prose-line-height: 1.72;
   --markdown-prose-max-width: 958px;
   scrollbar-gutter: stable both-edges;
@@ -1217,9 +1217,9 @@
 #view-workspace .workspace-focus-canvas .message.user .message-meta::before { mask-image: url('assets/icons/lucide/circle-user-round.svg'); }
 #view-workspace .workspace-focus-canvas .message-role { min-height: 24px; padding: 0; border-radius: 0; background: transparent; color: var(--v3-accent-strong); font-size: 14px; font-weight: 650; }
 #view-workspace .workspace-focus-canvas .message-body :is(h1, h2, h3) { margin-block: 24px 12px; line-height: 1.4; }
-#view-workspace .workspace-focus-canvas .message-body h1 { font-size: 24px; }
-#view-workspace .workspace-focus-canvas .message-body h2 { font-size: 20px; }
-#view-workspace .workspace-focus-canvas .message-body h3 { font-size: 18px; }
+#view-workspace .workspace-focus-canvas .message-body h1 { font-size: 17px; }
+#view-workspace .workspace-focus-canvas .message-body h2 { font-size: 16px; }
+#view-workspace .workspace-focus-canvas .message-body h3 { font-size: 15px; }
 #view-workspace .workspace-focus-canvas .message-body > :first-child { margin-top: 0; }
 #view-workspace .workspace-focus-canvas .message-body > :last-child { margin-bottom: 0; }
 #view-workspace .workspace-focus-canvas .message-body li + li { margin-top: 5px; }
@@ -1266,7 +1266,9 @@
 
 #view-workspace .workspace-focus-canvas .composer-shell:focus-within {
   border-color: var(--v3-accent-strong);
-  box-shadow: var(--v3-focus-ring);
+  outline: 2px solid var(--v3-accent-strong);
+  outline-offset: 1px;
+  box-shadow: none;
 }
 
 #view-workspace .workspace-focus-canvas #chatPrompt {
@@ -1492,10 +1494,11 @@
 }
 #view-workspace .workspace-focus-canvas .composer-send-btn { margin-left: 0; min-height: 40px; min-width: 76px; border-radius: 8px; font-size: 14px; }
 #view-workspace .workspace-focus-canvas .chat-knowledge-toggle { display: inline-flex; align-items: center; gap: 9px; border-left: 1px solid var(--v3-line); padding-left: 16px; font-size: 14px; cursor: pointer; }
-#view-workspace .chat-knowledge-toggle input {
+#view-workspace input[role='switch'] {
   appearance: none;
   position: relative;
   width: 34px;
+  min-width: 34px;
   height: 20px;
   min-height: 0;
   margin: 0;
@@ -1506,11 +1509,11 @@
   background: var(--v3-surface-soft);
   cursor: pointer;
 }
-#view-workspace .chat-knowledge-toggle input::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--v3-text-soft); transition: transform 120ms ease; }
-#view-workspace .chat-knowledge-toggle input:checked { background: var(--v3-accent); border-color: var(--v3-accent); }
-#view-workspace .chat-knowledge-toggle input:checked::before { transform: translateX(14px); background: var(--primary-foreground); }
+#view-workspace input[role='switch']::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--v3-text-soft); box-shadow: none; transition: transform 120ms ease; }
+#view-workspace input[role='switch']:checked { background: var(--v3-accent); border-color: var(--v3-accent); }
+#view-workspace input[role='switch']:checked::before { transform: translateX(14px); background: var(--primary-foreground); }
 #view-workspace .chat-knowledge-toggle input:checked + span { color: var(--v3-accent-strong); }
-#view-workspace .chat-knowledge-toggle input:disabled { cursor: default; opacity: .6; }
+#view-workspace input[role='switch']:disabled { cursor: default; opacity: .6; }
 #view-workspace .workspace-focus-canvas .chat-composer-guidance { display: flex; justify-content: space-between; gap: 12px; padding: 6px 6px 0; color: var(--v3-text-soft); font-size: 12px; line-height: 1.5; }
 #view-workspace .workspace-focus-canvas .composer-tip { flex: 0 0 auto; font-size: 12px; }
 #view-workspace .workspace-focus-canvas .workspace-context-panel { top: 64px; width: min(440px, calc(100% - 32px)); max-height: calc(100% - 88px); overflow-y: auto; padding: 20px; border-radius: 14px; }
@@ -1551,7 +1554,7 @@
   #view-workspace .workspace-focus-canvas .chat-composer-guidance { flex-direction: column; gap: 4px; }
   #view-workspace .workspace-focus-canvas .workspace-context-panel { right: 12px; top: 92px; max-height: calc(100% - 108px); }
 }
-@media (prefers-reduced-motion: reduce) { #view-workspace .chat-knowledge-toggle input::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #view-workspace input[role='switch']::before { transition: none; } }
 #view-workspace .workspace-focus-canvas .chat-settings-heading h3 { flex: 1 1 auto; white-space: nowrap; }
 #view-workspace .workspace-focus-canvas .chat-settings-heading button { flex: 0 0 auto; width: auto; min-height: 32px; padding: 4px 10px; background: transparent; color: var(--v3-text-soft); border: 1px solid var(--v3-line); border-radius: 6px; font-size: 12px; }
 

@@ -154,7 +154,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     return `
       <header class="agentic-run-header" data-agentic-run-header tabindex="-1">
         <div class="agentic-context-bar">
-          ${context.projectHeader || '<strong class="agentic-context-name">Agentic</strong>'}
+          ${context.projectHeader || '<strong class="agentic-context-name">에이전트</strong>'}
           <div class="agentic-run-heading"${run ? '' : ' hidden'}>
             <div class="agentic-run-title"><h2 title="${escAttr(title)}">${esc(title)}</h2></div>
             <div class="agentic-run-state">

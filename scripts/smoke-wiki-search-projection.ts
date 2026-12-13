@@ -38,7 +38,7 @@ async function verifyEmbeddingModelSwitch() {
     }
   };
   const current = { wiki: { ...legacy.wiki, embeddingProvider: 'local_transformers', searchSyncMode: 'after_commit', searchLexicalFirst: true,
-    embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2', embeddingBaseUrl: '' } };
+    embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX', embeddingBaseUrl: '' } };
   let embeddings = 0;
   const vector = Array.from({ length: 384 }, (_value, index) => Number(index === 0));
   setLocalEmbeddingRunner(async (texts) => {
@@ -103,7 +103,7 @@ async function main() {
     const first = createWikiDoc(dataRoot, {
       path: 'wiki/hybrid.md',
       title: 'Hybrid Retrieval Guide',
-      summary: 'LanceDB 검색 가이드',
+      summary: 'SQLite 검색 가이드',
       body_markdown: '# Hybrid Retrieval\n\nalpha-bravo projection needle\n\n## Details\n\nrevision one',
       tags: ['search', 'lancedb']
     }, config);
@@ -132,7 +132,7 @@ async function main() {
       tagsAll: ['search', 'lancedb'],
       debug: true
     }, config);
-    assert(initial.debug?.backend === 'lance_hybrid', 'search did not use LanceDB backend');
+    assert(initial.debug?.backend === 'sqlite_hybrid', 'search did not use LanceDB backend');
     assert(initial.hits[0]?.path === 'wiki/hybrid.md', `BM25/filter result missing: ${JSON.stringify(initial.debug)}`);
     assert(initial.hits[0]?.matched_chunks?.length > 0, 'matched chunks missing');
     assert(String(initial.hits[0]?.retrieval_text || '').includes('alpha-bravo'), 'retrieval text missing');

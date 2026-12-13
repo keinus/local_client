@@ -21,7 +21,7 @@ const {
   readActiveWikiSearchManifest,
   writeActiveWikiSearchManifest,
   getWikiSearchDiagnostics,
-  searchWikiLanceHybrid,
+  searchWikiSqliteHybrid,
   readWikiSearchDocument
 } = require('./wikiSearchStore');
 const {
@@ -170,13 +170,13 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   includeNeedsRefreshInRag: false,
   semanticScoreThreshold: 0.7,
   embeddingProvider: 'local_transformers',
-  embeddingModel: 'dragonkue/multilingual-e5-small-ko-v2',
+  embeddingModel: 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX',
   embeddingDimensions: 384,
   embeddingDevice: 'cpu',
   embeddingDtype: 'q8',
-  embeddingBatchMode: 'auto',
-  embeddingBatchSize: 16,
-  embeddingMaxBatchSize: 32,
+  embeddingBatchMode: 'fixed',
+  embeddingBatchSize: 1,
+  embeddingMaxBatchSize: 1,
   embeddingMaxBatchTokens: 16384,
   embeddingCacheEnabled: true,
   embeddingCacheMaxEntries: 250000,
@@ -1151,7 +1151,12 @@ function initWiki(dataRoot, config: any = {}) {
     searchPending: pendingSearchIndexSyncCount(db)
   };
   const pendingProjectionCount = Number(out.searchPending || 0);
-  if (pendingProjectionCount > 0) {
+  // A completed legacy generation can have an empty queue and no SQLite index.
+  const searchState = wikiSearchState(db);
+  const needsMigration = !!db.prepare("SELECT 1 FROM wiki_docs WHERE layer='wiki' LIMIT 1").get()
+    && (!fs.existsSync(path.join(dataRoot, 'wiki_search.sqlite')) || searchState.requiresFullRebuild
+      || (isWikiEmbeddingEnabled(config) && !wikiSearchEmbeddingMatches(searchState.activeManifest, config)));
+  if (pendingProjectionCount > 0 || needsMigration) {
     scheduleSearchProjectionDrain(dataRoot, { limit: Math.max(100, pendingProjectionCount), delayMs: 500 }, config);
   }
   wikiInitResults.set(key, out);
@@ -3841,7 +3846,7 @@ function ftsPhrase(term) {
 }
 
 async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
-  return searchWikiLanceHybrid(dataRoot, input, normalizeConfig(config));
+  return searchWikiSqliteHybrid(dataRoot, input, normalizeConfig(config));
 }
 
 function includeNeedsRefreshInRag(input: any = {}, cfg: any = {}) {
@@ -3948,7 +3953,7 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
     const queryResponse = normalizeQueryResponse(picked.response, question, contextRows, picked.provider);
     const citationAudit = auditCitations(queryResponse.answer, { citations: queryResponse.citations });
     const contextTrace = [
-      'search:lancedb-hybrid-rrf',
+      'search:sqlite-hybrid-rrf',
       'context:wiki-first',
       rawFallbackUsed ? 'context:raw-fallback' : 'context:wiki-only',
       ...contextRows.map((row) => row.path),
@@ -3990,7 +3995,7 @@ async function relatedWikiDocs(dataRoot, input: any = {}, config = {}) {
     : String(input.query || '').trim();
   if (!queryText) return [];
   const limit = Math.max(1, Math.min(100, Number(input.limit || cfg.bm25Limit || 20)));
-  const rows = await searchWikiLanceHybrid(dataRoot, {
+  const rows = await searchWikiSqliteHybrid(dataRoot, {
     ...input,
     query: queryText,
     limit: Math.min(100, limit + (source ? 1 : 0))
@@ -4146,9 +4151,9 @@ function writeWikiSearchRebuildCheckpoint(db, checkpoint: any = {}) {
 }
 
 async function wikiSearchGenerationTablesExist(dataRoot, generation, config: any = {}) {
-  const lanceDb = await openWikiSearchDb(dataRoot, { create: false });
-  if (!lanceDb) return false;
-  const tableNames = await lanceDb.tableNames();
+  const searchDb = await openWikiSearchDb(dataRoot, { create: false });
+  if (!searchDb) return false;
+  const tableNames = await searchDb.tableNames();
   const names = wikiSearchTableNames(generation, config);
   return [names.chunks, names.vectors, names.edges, names.heads]
     .every((tableName) => tableNames.includes(tableName));
@@ -4460,7 +4465,8 @@ async function retrySearchIndexQueueUnlocked(dataRoot, input: any = {}, config =
       state = wikiSearchState(db);
     }
   }
-  if (!manifest || state.requiresFullRebuild || Number(state.activeGeneration || 0) <= 0) {
+  if (!manifest || state.requiresFullRebuild || Number(state.activeGeneration || 0) <= 0
+      || (cfg.searchSyncMode !== 'manual' && isWikiEmbeddingEnabled(cfg) && !wikiSearchEmbeddingMatches(manifest, cfg))) {
     return rebuildWikiSearchIndexUnlocked(dataRoot, { ...input, reason: state.reason || 'search_index_not_ready' }, cfg);
   }
   const limit = Math.max(1, Math.floor(Number(input.limit || 100)));

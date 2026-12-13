@@ -250,7 +250,8 @@ async function main() {
   const stylesText = [fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8'), knowledgeStylesText].join('\n');
   const chatStylesText = [
     '40-chat.css',
-    '80-markdown.css'
+    '80-markdown.css',
+    '95-conversations.css'
   ].map((fileName) => fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', fileName), 'utf8')).join('\n');
   const markdownStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '80-markdown.css'), 'utf8');
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
@@ -401,9 +402,9 @@ async function main() {
   assert(!workspaceSummaryBlock.includes("'???"), 'workspace summary must not include broken question-mark labels');
   assert(!workspaceSummaryBlock.includes("'??"), 'workspace summary must not include broken question-mark labels');
   const workspaceSidebarBlock = rendererFunctionSource(rendererSources, 'renderWorkspaceSidebar');
-  assert(workspaceSidebarBlock.includes("newButton.textContent = '+ 새 대화';"), 'new chat button copy should be readable Korean');
+  assert(chatViewText.includes('id="newThreadBtn"') && chatViewText.includes('aria-label="새 대화"') && chatViewText.includes('>+ 새 대화</button>'), 'new chat button copy should be readable Korean');
   assert(workspaceSidebarBlock.includes("searchLabel.textContent = '대화 검색';"), 'workspace search label should be readable Korean');
-  assert(!workspaceSidebarBlock.includes("'+ ? ??'"), 'new chat button must not render question-mark replacement text');
+  assert(!chatViewText.includes('>+ ? ??<'), 'new chat button must not render question-mark replacement text');
   const workspaceModeBlock = rendererFunctionSource(rendererSources, 'renderWorkspaceModeUi');
   assert(workspaceModeBlock.includes("chatToggle.setAttribute('aria-expanded', String(chatControlsExpanded));"), 'workspace Context trigger should expose its expanded state');
   assert(workspaceModeBlock.includes("composerLabel.textContent = '질문';"), 'workspace composer label should be readable Korean');
@@ -417,10 +418,10 @@ async function main() {
   assert(!chatViewText.includes('workspace-session-panel'), 'workspace should not render persistent session settings');
   assert(chatViewText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
   assert(chatViewText.includes('chat-scroll-wrap workspace-message-stage'), 'workspace message list should expose a dedicated flexible stage class');
-  assert(/#view-workspace \.workspace-focused-shell\s*\{[^}]*grid-template-columns:\s*minmax\(300px,\s*320px\) minmax\(0,\s*1fr\);/.test(chatStylesText), 'Focused Canvas should reserve a bounded desktop conversation rail');
+  assert(chatStylesText.includes('--conversation-history-width: clamp(246px, 13.8vw, 265px)'), 'Focused Canvas should reserve a bounded desktop conversation rail');
   assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
-  assert(chatStylesText.includes('--chat-prose-size: 16px'), 'Chat prose should retain its readable base size');
+  assert(chatStylesText.includes('--chat-prose-size: 14px'), 'Chat prose should retain its readable base size');
   assert(chatStylesText.includes('--chat-prose-line-height: 1.72'), 'Chat prose should retain readable line spacing');
   assert(markdownLayoutText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
@@ -648,9 +649,9 @@ async function main() {
   assert(renderWikiMarkdownHostsBlock.includes("messageKey: String(doc?.path || host.dataset.wikiMarkdownDoc || 'wiki-doc')"), 'wiki detail Markdown renderer must retain stable document mount keys');
   assert(renderWikiMarkdownHostsBlock.includes("root.querySelectorAll('[data-wiki-change-set-preview]')"), 'change-set Markdown preview mount point missing');
   assert(renderWikiMarkdownHostsBlock.includes('review.renderChangeSetPreview(host);'), 'change-set Markdown preview must remain review-owned');
-  assert(chatMessagesText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
+  assert(chatMessagesText.includes('modal.showModal()') && chatMessagesText.includes('data-chat-citation-close autofocus'), 'citation dialog should open with focus on its close button');
   assert(rendererLacks(rendererSources, "modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
-  assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
+  assert(/modal\.addEventListener\('cancel',[\s\S]*?closeChatCitationModal\(\)/.test(chatMessagesText), 'Escape should close the citation dialog through the shared cleanup path');
 
   const materializeReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiMaterializeChangeSetReview');
   const legacyCoverageReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyCoverageReview');

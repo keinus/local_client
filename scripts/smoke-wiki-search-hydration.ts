@@ -85,7 +85,7 @@ async function checkHydrationEdgeCases(dataRoot, names) {
   assert(unavailable.warnings.some((warning) => warning.code === 'document_body_missing' && warning.doc_id === missing.id),
     'absent current body diagnostic missing');
 
-  const blankResult = await search.searchWikiLanceHybrid(dataRoot, { query: 'blankbodyprobe', limit: 1, debug: true }, config);
+  const blankResult = await search.searchWikiSqliteHybrid(dataRoot, { query: 'blankbodyprobe', limit: 1, debug: true }, config);
   assert(blankResult.hits[0]?.doc_id === blank.id && blankResult.hits[0].retrieval_text === blank.summary,
     'summary-only fallback compatibility changed');
   assert(blankResult.hits[0].matched_chunks.length === 0 && blankResult.debug.sourceWarnings.some((warning) =>
@@ -130,7 +130,7 @@ async function main() {
     await search.finalizeWikiSearchGeneration(dataRoot, 1, config);
     await search.writeActiveWikiSearchManifest(dataRoot, 1, config, { vectorsEnabled: false });
 
-    const result = await search.searchWikiLanceHybrid(dataRoot, { query, limit: 20, debug: true }, config);
+    const result = await search.searchWikiSqliteHybrid(dataRoot, { query, limit: 20, debug: true }, config);
     assert(result.hits.length === 20, `expected 20 ranked documents, got ${result.hits.length}`);
     assert(result.hits[0].doc_id === target.id, 'target must rank first before body assembly');
     assert(result.hits[0].retrieval_text.includes(evidence), 'top-ranked evidence lost behind the shared chunk limit');

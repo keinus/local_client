@@ -553,6 +553,7 @@ async function checkNavigationBehavior() {
   navigation.mount();
   assert(
     JSON.stringify(calls) === JSON.stringify([
+      'get:sideNav', 'get:openNavBtn', 'body:toggle:nav-open:false', 'open-nav:set:aria-expanded:false',
       'settings-footer:listen:click', 'help-footer:listen:click',
       'mount-chat', 'mount-agentic', 'mount-knowledge', 'mount-admin'
     ]),
@@ -1237,9 +1238,9 @@ function checkShellFacadeDelegation() {
     `Shell facade mount delegation changed:${JSON.stringify(calls)}`
   );
   assert(shell.conversationFindState('invalid').open === false, 'Shell find facade delegation changed');
-  assert(shell.getTheme() === 'dark', 'Shell default theme changed');
-  assert(shell.applyTheme('light', { persist: false }) === 'light', 'Shell theme delegation changed');
-  assert(shell.getTheme() === 'light', 'Shell active theme did not update');
+  assert(shell.getTheme() === 'light', 'Shell default theme changed');
+  assert(shell.applyTheme('dark', { persist: false }) === 'dark', 'Shell theme delegation changed');
+  assert(shell.getTheme() === 'dark', 'Shell active theme did not update');
   shell.bindQuickViewEvents();
   shell.renderShutdownProgress({ phase: 'starting' });
 }

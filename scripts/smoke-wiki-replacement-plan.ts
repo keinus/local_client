@@ -121,7 +121,7 @@ function main() {
   assert(projectionText.includes('doc_id'), 'search projection rows should carry doc_id');
   assert(projectionText.includes('chunk_id') && searchStoreText.includes('chunk_id'), 'LanceDB search projection should be chunk-level');
   assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
-  assert(vectorText.includes('dragonkue/multilingual-e5-small-ko-v2'), 'wiki vector store should default to Korean E5');
+  assert(vectorText.includes('exp-models/dragonkue-KoEn-E5-Tiny-ONNX'), 'wiki vector store should default to Korean E5');
   [`BAAI/${'bge'}-${'m3'}`, `Xenova/${'bge'}-${'m3'}`, `BGE_${'M3'}`, `${'bge'}-${'m3'}`].forEach((forbidden) => {
     assert(!vectorText.includes(forbidden), `wiki vector store should not keep removed embedding reference: ${forbidden}`);
     assert(!configText.includes(forbidden), `runtime config should not keep removed embedding reference: ${forbidden}`);

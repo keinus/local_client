@@ -217,6 +217,16 @@ details > summary::marker {
   backdrop-filter: blur(3px);
 }
 
+dialog.chat-citation-backdrop {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+}
+dialog.chat-citation-backdrop::backdrop { background: transparent; }
+
 .chat-citation-modal-card,
 .chat-wiki-draft-card,
 .agentic-git-modal,

@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -205,7 +205,9 @@
     "smoke:rag-ranking-fixture": "npm run build && node build/scripts/smoke-rag-ranking-fixture.js",
     "smoke:rag-quality-gates": "npm run build && node build/scripts/smoke-rag-quality-gates.js",
     "smoke:wiki-search-fusion": "npm run build && node build/scripts/smoke-wiki-search-fusion.js",
-    "smoke:wiki-lance-capabilities": "npm run build:node && node build/scripts/smoke-wiki-lance-capabilities.js",
+    "build:default-vectors": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/build-default-vectors.js",
+    "smoke:rag-sqlite-worker": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-rag-sqlite-worker.js",
+    "smoke:wiki-lance-capabilities": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-lance-capabilities.js",
     "smoke:wiki-search-projection": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-search-projection.js",
     "smoke:wiki-search-drain": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-search-drain.js",
     "smoke:wiki-search-two-stage": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-search-two-stage.js",
@@ -299,7 +301,6 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
-    "@lancedb/lancedb": "^0.26.2",
     "@lmstudio/sdk": "2.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@napi-rs/canvas": "1.0.8",
@@ -308,7 +309,6 @@
     "@vscode/ripgrep": "^1.18.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "apache-arrow": "^18.1.0",
     "better-sqlite3": "^12.11.1",
     "codemirror": "5.65.21",
     "dompurify": "^3.4.11",
@@ -360,7 +360,6 @@
       "node_modules/@napi-rs/**",
       "node_modules/sharp/**",
       "node_modules/**/onnxruntime-node/bin/**",
-      "node_modules/@lancedb/**",
       "node_modules/@vscode/ripgrep-*/bin/**"
     ],
     "extraResources": [
@@ -369,7 +368,8 @@
         "to": ".",
         "filter": [
           "**/*",
-          "!codex-oss/**"
+          "!codex-oss/**",
+          "!models/transformers/dragonkue/**"
         ]
       },
       {

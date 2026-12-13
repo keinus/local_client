@@ -1,17 +1,6 @@
-const path = require('node:path');
-const { startUtilityProcess } = require('./utilityProcessLauncher');
+const { openRagPort } = require('./ragThread');
 
-function startEmbeddingProcess(options: any = {}) {
-  const modulePath = String(
-    options.modulePath || path.join(__dirname, 'workers', 'embeddingProcess.js')
-  );
-  return startUtilityProcess({
-    ...options,
-    modulePath,
-    serviceName: 'PrivateArchive Embedding'
-  });
+function startEmbeddingProcess() {
+  return openRagPort('embedding');
 }
-
-module.exports = {
-  startEmbeddingProcess
-};
+module.exports = { startEmbeddingProcess };

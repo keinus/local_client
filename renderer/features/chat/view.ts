@@ -75,7 +75,7 @@ function createChatView({
     restoreThreadScroll
   } = createConversationListView({
     state, composerState, history, currentThreadTitle,
-    isConversationTab: () => workspaceChatTab === 'conversation',
+    isConversationTab: () => workspaceChatTab === 'conversation' || window.innerWidth >= 1300,
     hiddenConversationScrollTop: () => workspaceConversationScrollTop
   });
   const {
@@ -169,6 +169,7 @@ function createChatView({
 
   function setWorkspaceChatTab(tab) {
     const nextTab = tab === 'sources' ? 'sources' : 'conversation';
+    composerState.getThreadView().sourceTabChosen = true;
     if (nextTab === workspaceChatTab) return;
     const messages = document.getElementById('chatMessages');
     if (workspaceChatTab === 'conversation' && nextTab !== workspaceChatTab) {
@@ -178,7 +179,7 @@ function createChatView({
     workspaceChatTab = nextTab;
     composerState.getThreadView().sourceTab = nextTab;
     syncWorkspaceChromeState();
-    if (nextTab === 'conversation') {
+    if (nextTab === 'conversation' && window.innerWidth < 1300) {
       window.requestAnimationFrame(() => {
         if (messages) messages.scrollTop = workspaceConversationScrollTop;
       });
@@ -200,23 +201,37 @@ function createChatView({
     const contextSummary = document.getElementById('workspaceContextSummary');
     const composerMenu = document.getElementById('workspaceComposerMenu');
     const composerMenuButton = document.getElementById('toggleComposerMenuBtn');
+    const threadView = composerState.getThreadView();
     if (workspaceChatTabThreadId !== state.threadId) {
       workspaceChatTabThreadId = state.threadId;
-      const saved = composerState.getThreadView();
-      workspaceChatTab = saved.sourceTab;
-      workspaceConversationScrollTop = saved.conversationScrollTop;
+      workspaceConversationScrollTop = threadView.conversationScrollTop;
     }
+    if (!threadView.sourceTabChosen) {
+      const hasSources = Number(document.getElementById('workspaceSourcesCount')?.textContent) > 0;
+      threadView.sourceTab = window.innerWidth >= 1300 && hasSources ? 'sources' : 'conversation';
+    }
+    workspaceChatTab = threadView.sourceTab;
     document.querySelectorAll('[data-workspace-chat-tab]').forEach((button) => {
       const selected = button.dataset.workspaceChatTab === workspaceChatTab;
       button.setAttribute('aria-pressed', String(selected));
       button.tabIndex = selected ? 0 : -1;
     });
     const conversation = document.getElementById('workspaceConversationPanel');
+    const layout = document.querySelector('#view-workspace .workspace-chat-layout');
     const sources = document.getElementById('workspaceSourcesPanel');
     const sourceDrawer = document.querySelector('.workspace-sources-drawer');
     const sourcesOpen = workspaceChatTab === 'sources';
+    const sourcesOverlay = sourcesOpen && window.innerWidth < 1300 && !state.chatComposerExpanded;
+    const enteringOverlay = sourcesOverlay && !layout?.inert;
+    const closingFocusedDrawer = !sourcesOpen && sourceDrawer?.contains(document.activeElement);
     if (sources) sources.hidden = !sourcesOpen;
+    if (sourcesOpen && sources && !state.chatComposerExpanded) {
+      window.ChatMarkdownViewer?.setActiveCitation?.(sources.dataset.activeMessage, sources.dataset.activeCitation);
+    } else {
+      window.ChatMarkdownViewer?.setActiveCitation?.();
+    }
     if (sourceDrawer) sourceDrawer.hidden = !sourcesOpen;
+    if (layout) layout.inert = sourcesOverlay;
     if (conversation) conversation.inert = Boolean(state.chatComposerExpanded);
     if (sourceDrawer) sourceDrawer.inert = Boolean(state.chatComposerExpanded);
     const expandButton = document.getElementById('expandChatComposerBtn');
@@ -244,7 +259,10 @@ function createChatView({
     }
     const canvas = document.querySelector('.workspace-main-canvas');
     if (canvas) canvas.inert = drawerOpen;
-    if (openRailButton) openRailButton.setAttribute('aria-expanded', String(drawerMode ? drawerOpen : !railCollapsed));
+    if (openRailButton) {
+      openRailButton.hidden = !railHidden;
+      openRailButton.setAttribute('aria-expanded', String(!railHidden));
+    }
     if (toggleRailButton) toggleRailButton.setAttribute('aria-expanded', String(drawerMode ? drawerOpen : !railCollapsed));
     if (railScrim) railScrim.hidden = !drawerOpen;
     if (contextPanel) contextPanel.hidden = !workspaceChatControlsExpanded();
@@ -252,6 +270,11 @@ function createChatView({
     if (contextSummary) contextSummary.textContent = workspaceContextSummary();
     if (composerMenu) composerMenu.hidden = !state.workspaceComposerMenuOpen;
     if (composerMenuButton) composerMenuButton.setAttribute('aria-expanded', String(Boolean(state.workspaceComposerMenuOpen)));
+    if (enteringOverlay && !drawerOpen && !workspaceChatControlsExpanded()) {
+      sourceDrawer?.querySelector('[data-workspace-close-sources]')?.focus({ preventScroll: true });
+    } else if (closingFocusedDrawer) {
+      document.getElementById('workspaceSourcesTab')?.focus({ preventScroll: true });
+    }
   }
 
   function setWorkspaceConversationRailOpen(open) {
@@ -264,7 +287,7 @@ function createChatView({
     if (open) {
       setWorkspaceContextOpen(false);
       setWorkspaceComposerMenuOpen(false);
-      window.requestAnimationFrame(() => document.getElementById('threadSearch')?.focus());
+      document.getElementById('threadSearch')?.focus({ preventScroll: true });
     } else {
       document.getElementById('openConversationRailBtn')?.focus({ preventScroll: true });
     }
@@ -752,21 +775,17 @@ function createChatView({
   function renderWorkspaceSidebar() {
     syncWorkspaceSidebarMode();
     const workspaceViewActive = state.view === 'workspace';
-    const navActions = document.querySelector('.nav-actions');
     const navThreadPanel = document.querySelector('.nav-thread-panel');
     const currentRow = document.querySelector('.nav-thread-current');
-    const newButton = document.getElementById('newThreadBtn');
     const sectionLabel = document.getElementById('workspaceSidebarSectionLabel');
     const searchLabel = document.getElementById('workspaceSidebarSearchLabel');
     const currentLabel = document.getElementById('workspaceSidebarCurrentLabel');
     const searchInput = document.getElementById('threadSearch');
 
-    if (navActions) navActions.classList.toggle('hidden', !workspaceViewActive);
     if (navThreadPanel) navThreadPanel.classList.toggle('hidden', !workspaceViewActive);
     if (!workspaceViewActive) return;
     if (currentRow) currentRow.classList.toggle('hidden', false);
-    if (newButton) newButton.textContent = '+ 새 대화';
-    if (sectionLabel) sectionLabel.textContent = 'Chat';
+    if (sectionLabel) sectionLabel.textContent = '대화 기록';
     if (searchLabel) searchLabel.textContent = '대화 검색';
     if (currentLabel) currentLabel.textContent = '현재 대화';
     if (searchInput) searchInput.placeholder = '대화 검색';
@@ -836,13 +855,11 @@ function createChatView({
         <aside id="workspaceConversationRail" class="workspace-conversation-rail nav-thread-panel" aria-labelledby="workspaceSidebarSectionLabel">
           <div class="workspace-rail-header">
             <div class="workspace-rail-title-row nav-thread-head">
-              <h2 id="workspaceSidebarSectionLabel">Chat</h2>
+              <h2 id="workspaceSidebarSectionLabel">대화 기록</h2>
               <span class="pill subtle" id="threadCountPill">0개</span>
             </div>
             <button id="toggleConversationRailBtn" class="ghost-btn workspace-rail-collapse-btn" type="button" aria-label="대화 목록 닫기" title="대화 목록 닫기" aria-expanded="true" aria-controls="workspaceConversationRail"><span class="chat-ui-icon chat-icon-columns" aria-hidden="true"></span></button>
-          </div>
-          <div class="nav-actions workspace-rail-actions">
-            <button id="newThreadBtn" class="workspace-new-thread-btn" type="button">새 대화</button>
+            <button id="newThreadBtn" class="workspace-new-thread-btn" type="button" title="새 대화" aria-label="새 대화"></button>
           </div>
           <label class="field compact-field nav-thread-search workspace-rail-search">
             <span id="workspaceSidebarSearchLabel">대화 검색</span>
@@ -908,7 +925,7 @@ function createChatView({
                   </label>
                 </fieldset>
                 <section class="workspace-context-section" data-workspace-context-section="model">
-                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field"><span>답변을 실시간으로 표시</span><input id="sessionStream" type="checkbox" /></label>
+                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field"><span>답변을 실시간으로 표시</span><input id="sessionStream" type="checkbox" role="switch" /></label>
                   <div class="workspace-model-maintenance">
                     <div class="workspace-model-maintenance-actions">
                       <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 목록 새로고침</button>
@@ -928,11 +945,6 @@ function createChatView({
             <div id="workspaceConversationPanel" class="chat-scroll-wrap workspace-message-stage" role="region" aria-label="대화">
               <div id="chatMessages" class="messages chat-messages" role="log" aria-label="대화 메시지" aria-live="polite"></div>
             </div>
-            <aside class="workspace-sources-drawer" aria-labelledby="workspaceSourcesHeading" hidden>
-              <header><h3 id="workspaceSourcesHeading">출처</h3><button type="button" class="secondary slim-btn" data-workspace-close-sources>닫기</button></header>
-              <div id="workspaceSourcesPanel" class="workspace-sources-panel" tabindex="0" hidden></div>
-            </aside>
-
             <div class="chat-composer-area">
               <div id="chatModelRecovery" class="chat-model-recovery" role="status" hidden><span>모델 목록을 불러오지 못했습니다.</span><button type="button" id="openChatAdminSettingsBtn" class="secondary slim-btn">연결 설정 확인</button></div>
               <div class="composer-shell" data-workspace-mode="chat">
@@ -958,6 +970,10 @@ function createChatView({
               <div class="chat-composer-guidance"><span id="chatSourceModeHint"></span><span id="workspaceComposerMeta" class="composer-tip"></span></div>
             </div>
           </section>
+          <aside class="workspace-sources-drawer" aria-labelledby="workspaceSourcesHeading" hidden>
+            <header><h3 id="workspaceSourcesHeading">답변 근거</h3><button type="button" class="secondary slim-btn" data-workspace-close-sources>닫기</button></header>
+            <div id="workspaceSourcesPanel" class="workspace-sources-panel" tabindex="0" hidden></div>
+          </aside>
         </div>
       </div>
     `;

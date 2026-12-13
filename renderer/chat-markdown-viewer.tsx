@@ -8,7 +8,8 @@ import rehypeSlug from 'rehype-slug';
 import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 import rehypeHighlight from 'rehype-highlight';
 import { KnowledgeAssetImage, KnowledgeAssetOwner } from './knowledge-asset-image';
-import { CITATION_LINK_PREFIX, CitationLink, REMARK_PLUGINS, createRemarkPlugins, normalizeCitationMap } from './markdown/citation-links';
+import { CITATION_LINK_PREFIX, CitationLink, REMARK_PLUGINS, createRemarkPlugins, normalizeCitationMap, setActiveCitation } from './markdown/citation-links';
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './markdown/table';
 import { CopyButton } from './markdown/copy-button';
 import { UML_LANGUAGES } from './markdown/diagram-source';
 import { applyFindHighlights, clearFindHighlights, openContainingDetails, refreshFindHighlights } from './markdown/find-highlights';
@@ -30,6 +31,12 @@ const MARKDOWN_HTML_SANITIZE_SCHEMA = {
     src: [...(defaultSchema.protocols?.src || []), 'kb-asset']
   }
 };
+function headingText(node) {
+  if (node.type === 'text') return node.value;
+  if (node.tagName === 'img') return node.properties?.alt || '';
+  return (node.children || []).map(headingText).join('');
+}
+
 const REHYPE_PLUGINS = [
   rehypeRaw,
   [rehypeSanitize, MARKDOWN_HTML_SANITIZE_SCHEMA],
@@ -38,10 +45,10 @@ const REHYPE_PLUGINS = [
     rehypeAutolinkHeadings,
     {
       behavior: 'append',
-      properties: {
+      properties: (heading) => ({
         className: ['markdown-anchor'],
-        ariaLabel: 'Jump to heading'
-      },
+        ariaLabel: `${headingText(heading).trim() || heading.properties.id} 제목으로 이동`
+      }),
       content: {
         type: 'text',
         value: '#'
@@ -175,10 +182,11 @@ function parseMessageSections(content) {
   return parseThinkTaggedContent(content);
 }
 
-function formatTime(value) {
+function formatTime(value, compact = false) {
   if (!value) return '-';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '-';
+  if (compact) return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
   return date.toLocaleString('ko-KR');
 }
 
@@ -279,7 +287,7 @@ function MarkdownPre({ children, layoutTier, node, messageKey = '' }) {
           {canPreviewHtml ? <HtmlPreviewButton html={codeText} title="HTML Preview" /> : null}
           <button type="button" aria-pressed={mode.wrap} onClick={() => toggle('wrap')}>줄바꿈</button>
           <button type="button" aria-pressed={mode.wide} onClick={() => toggle('wide')}>{mode.wide ? '폭 줄이기' : '넓게 보기'}</button>
-          <CopyButton text={codeText} label="복사" />
+          <CopyButton text={codeText} />
         </div> : null}
       </div>
       <pre className="markdown-pre">{children}</pre>
@@ -360,14 +368,6 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
   );
 }
 
-function MarkdownTable({ children, ...rest }) {
-  return (
-    <div className="markdown-table-wrap">
-      <table {...rest}>{children}</table>
-    </div>
-  );
-}
-
 function MarkdownImage({ src, alt, ...rest }) {
   const imageUrl = String(src || '').trim();
   if (/^kb-asset:[a-f0-9]{64}$/.test(imageUrl)) return <KnowledgeAssetImage blobId={imageUrl.slice(9)} alt={alt} />;
@@ -408,7 +408,12 @@ function createMarkdownComponents(layoutTier, citationMap = {}, messageKey = '')
     img: MarkdownImage,
     input: MarkdownInput,
     pre: (props) => <MarkdownPre {...props} layoutTier={layoutTier} messageKey={messageKey} />,
-    table: MarkdownTable
+    table: Table,
+    thead: TableHeader,
+    tbody: TableBody,
+    tr: TableRow,
+    th: TableHead,
+    td: TableCell
   };
 }
 
@@ -447,7 +452,7 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
           <span className="message-think-note">
             {!closed && streaming ? '스트리밍 중인 thinking 내용' : '모델이 생성한 thinking 내용'}
           </span>
-          <CopyButton text={content} label="Copy thinking" className="message-think-copy" />
+          <CopyButton text={content} label="사고 과정 복사" className="message-think-copy" />
         </div>
         <div className="message-think-markdown markdown-viewer">
           {streaming || !expanded
@@ -519,6 +524,7 @@ function messageCardPropsEqual(prev, next) {
     prev?.layoutTier === next?.layoutTier &&
     String(prevMessage?.role || '') === String(nextMessage?.role || '') &&
     String(prevMessage?.id || prevMessage?.message_id || '') === String(nextMessage?.id || nextMessage?.message_id || '') &&
+    prevMessage?.model === nextMessage?.model &&
     String(prevMessage?.created_at || '') === String(nextMessage?.created_at || '') &&
     String(prevMessage?.content || '') === String(nextMessage?.content || '') &&
     prevMessage.copyContent === nextMessage.copyContent &&
@@ -564,7 +570,8 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
     <article className={joinClassNames('message', role)} key={`${message?.created_at || 'msg'}-${index}`}>
       <div className="message-meta">
         <span className="message-role">{roleName}</span>
-        <span>{formatTime(message?.created_at)}</span>
+        {role === 'assistant' && message?.model ? <span className="message-model">{message.model}</span> : null}
+        <span title={formatTime(message?.created_at)}>{formatTime(message?.created_at, true)}</span>
         {message?.streaming ? <span className="message-streaming">streaming</span> : null}
       </div>
       <div className="message-body markdown-viewer">
@@ -998,6 +1005,7 @@ function unmountArtifacts(container) {
 
 if (typeof window !== 'undefined') {
   window.ChatMarkdownViewer = {
+    setActiveCitation,
     renderConversation,
     renderMarkdown,
     renderArtifacts,

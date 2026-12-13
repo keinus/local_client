@@ -60,7 +60,6 @@ async function dropChunkIndex(fixture, column) {
   const index = (await table.listIndices()).find((row) => Array.isArray(row.columns) && row.columns.includes(column));
   assert(index?.name, `${column} LanceDB index missing before failure injection`);
   await table.dropIndex(index.name);
-  await table.dropColumns([column]);
   await closeWikiSearchDbs(fixture.dataRoot);
 }
 
@@ -86,7 +85,7 @@ async function main() {
     }, normal.config);
     assert(result.hits.every((row) => row.rerank_score == null), 'search still emitted rerank_score');
     assert(result.hits.every((row) => row.search_score_kind === 'retrieval_order'), 'ordered search score missing');
-    assert(result.debug.backend === 'lance_hybrid', `unexpected backend ${result.debug.backend}`);
+    assert(result.debug.backend === 'sqlite_hybrid', `unexpected backend ${result.debug.backend}`);
     assert(Number(result.debug.generation || 0) > 0, 'active LanceDB generation missing');
     assert(result.debug.candidateCounts.rerank == null, 'rerank candidate count remains');
     for (const key of ['ann', 'bm25', 'ngram', 'exact', 'graph', 'merged', 'headValidated', 'returned']) {

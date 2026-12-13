@@ -56,9 +56,17 @@ async function run() {
     assert(saved?.generation?.reasoningBudgetTokens === -1, 'Saved budget missing: ' + JSON.stringify(Object.keys(config)));
     assert(saved.generationAdapter == null, 'Engine choice must not be persisted');
     const body = await request();
-    assert(body.thinking_token_budget === -1 && body.max_completion_tokens === 8192 && body.reasoning_effort === 'medium', 'Saved settings not sent: ' + JSON.stringify(body));
+    // The Codex Responses transport only forwards effort and the output token limit.
+    const responses = Array.isArray(body.input);
+    assert(responses
+      ? body.thinking_token_budget == null && body.max_output_tokens === 8192 && body.reasoning?.effort === 'medium'
+      : body.thinking_token_budget === -1 && body.max_completion_tokens === 8192 && body.reasoning_effort === 'medium',
+    'Saved settings not sent: ' + JSON.stringify(body));
     const override = await request({ thinking_token_budget: 0, max_completion_tokens: 2048 });
-    assert(override.thinking_token_budget === 0 && override.max_completion_tokens === 2048 && override.reasoning_effort == null, 'Request precedence failed');
+    assert(responses
+      ? override.thinking_token_budget == null && override.max_output_tokens === 2048
+      : override.thinking_token_budget === 0 && override.max_completion_tokens === 2048 && override.reasoning_effort == null,
+    'Request precedence failed: ' + JSON.stringify(override));
     const invalid = await client.evaluate(`window.appApi.testChat(${JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'test' }], reasoning_effort: 'medium', thinking_token_budget: 0, metadata: { rag: { enabled: false } } })})`);
     assert(invalid.status === 400, 'Conflicting settings should return HTTP 400: ' + JSON.stringify(invalid));
     await input(client, '#adminReasoningBudgetTokens', '-2');
@@ -79,7 +87,7 @@ async function run() {
     await click(client, '#resetModelGenerationBtn');
     await save();
     const resetBody = await request();
-    for (const key of ['reasoning_effort', 'thinking_token_budget', 'max_tokens', 'max_completion_tokens']) assert(resetBody[key] == null, 'Server default leaked ' + key);
+    for (const key of ['reasoning_effort', 'thinking_token_budget', 'max_tokens', 'max_completion_tokens', 'max_output_tokens']) assert(resetBody[key] == null, 'Server default leaked ' + key);
     await client.evaluate('delete window.__chatSmokeRender; true');
     await client.send('Page.reload');
     await waitFor(client, 'window.__chatSmokeRender && document.querySelector("[data-view=admin]") && document.querySelector("#workspaceModelSelect option[value=\\"gpt-4o-mini\\"]")');
@@ -93,7 +101,7 @@ async function run() {
     await select('adminReasoningEffort', 'medium');
     await save();
     const qwenBody = await request({ model: 'Qwen/Qwen3.8-27B' });
-    assert(qwenBody.reasoning_effort === 'medium' && qwenBody.thinking_token_budget == null, 'Documented model effort must work without engine selection');
+    assert((responses ? qwenBody.reasoning?.effort : qwenBody.reasoning_effort) === 'medium' && qwenBody.thinking_token_budget == null, 'Documented model effort must work without engine selection');
     assert(await client.evaluate('document.getElementById("adminModelSelect").value === "gpt-4o-mini" && document.getElementById("adminEditModel").value === "Qwen/Qwen3.8-27B"'), 'Save must keep the editor target independent from the default');
     await client.evaluate('document.querySelector(".admin-model-sheet").scrollIntoView({block:"start"}); true');
     const modelOnly = await harness.capture('model-only');
@@ -110,7 +118,7 @@ async function run() {
       await input(client, '#adminMaxCompletionTokens', '8192');
       await save();
       const targetBody = await request({ model: id });
-      assert(targetBody.reasoning_effort === 'low' && targetBody.max_tokens === 8192, id + ': saved controls not sent');
+      assert((responses ? targetBody.reasoning?.effort : targetBody.reasoning_effort) === 'low' && (responses ? targetBody.max_output_tokens : targetBody.max_tokens) === 8192, id + ': saved controls not sent');
       assert(targetBody.thinking_token_budget == null, id + ': invented numeric budget');
     }
     const mandatoryModel = await harness.capture('mandatory-model');

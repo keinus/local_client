@@ -85,14 +85,14 @@ function checkSharedTheme() {
   const conversations = read('renderer/styles-v3/95-conversations.css');
   const theme = read('renderer/features/shell/theme.ts');
   const expectedTokens = {
-    '--background': '#181818',
-    '--foreground': '#f3f3f3',
-    '--card': '#242424',
-    '--primary': '#5d83d6',
-    '--primary-foreground': '#f8faff',
-    '--border': '#343434',
-    '--input': '#424242',
-    '--sidebar': '#202020',
+    '--background': '#171a20',
+    '--foreground': '#e8ebf2',
+    '--card': '#1e222b',
+    '--primary': '#91b5ff',
+    '--primary-foreground': '#112244',
+    '--border': '#303540',
+    '--input': '#414651',
+    '--sidebar': '#12151b',
     '--sidebar-foreground': 'var(--foreground)',
     '--v3-bg': 'var(--background)',
     '--v3-surface': 'var(--card)',
@@ -108,17 +108,17 @@ function checkSharedTheme() {
   assertIncludes(tokens, " :root[data-theme='light']".trim(), 'light theme override missing');
   assertIncludes(tokens, '--v3-accent-soft: rgba(var(--accent-soft-rgb), 0.16);', 'selected tint changed');
   assertIncludes(tokens, '--v3-success: var(--success);', 'success semantic token changed');
-  assertIncludes(tokens, '--v3-nav-width: 48px;', 'desktop sidebar width changed');
-  assertRuleUsesToken(shell, '.app-shell', 'grid-template-columns', ['var(--v3-nav-width) minmax(0, 1fr)'], 'shared sidebar width');
+  assertIncludes(tokens, '--v3-nav-height: 48px;', 'desktop navigation height changed');
+  assertRuleUsesToken(shell, '.app-shell', 'grid-template-rows', ['var(--v3-nav-height) minmax(0, 1fr)'], 'shared header height');
   assert(!conversations.includes('data-active-view'), 'shared shell and palette must not be scoped to conversation views');
-  assertIncludes(html, '<html lang="ko" data-theme="dark">', 'dark theme must be the initial document theme');
+  assertIncludes(html, '<html lang="ko" data-theme="light">', 'light theme must be the initial document theme');
   assertIncludes(html, '<meta name="color-scheme" content="dark light" />', 'Chromium dual color scheme missing');
   assertIncludes(html, '<p class="brand-title">개인 기록</p>', 'Korean product name missing');
   assertIncludes(html, '<p class="brand-sub">Private Archive</p>', 'English product name missing');
   assertIncludes(html, 'data-theme-choice="dark"', 'dark theme choice missing');
   assertIncludes(html, 'data-theme-choice="light"', 'light theme choice missing');
   assertIncludes(theme, "const THEME_STORAGE_KEY = 'private-archive-theme';", 'theme storage key missing');
-  assertIncludes(theme, "const DEFAULT_THEME = 'dark';", 'dark default theme missing');
+  assertIncludes(theme, "const DEFAULT_THEME = 'light';", 'light default theme missing');
   assertIncludes(theme, 'window.localStorage?.setItem(THEME_STORAGE_KEY, theme);', 'theme persistence missing');
   assertRuleUsesToken(shell, '.nav-overview', 'display', ['none'], 'sidebar summary');
   assertRuleUsesToken(shell, '.menu-item-detail', 'display', ['none'], 'primary navigation detail');

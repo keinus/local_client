@@ -238,7 +238,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
         data-agentic-task-inbox aria-label="프로젝트 대화 목록" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
         <header class="agentic-history-brand">
           <strong>대화 목록</strong>
-          <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span aria-hidden="true">×</span></button>
+          <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span class="control-icon icon-close" aria-hidden="true"></span></button>
         </header>
         ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}</div>` : ''}
         <div class="agentic-task-inbox-head">

@@ -4,18 +4,17 @@ export function clampNumber(value, min, max) {
 
 function pickResponsiveLayout(width) {
   const safeWidth = Math.max(320, Math.round(Number(width) || 0));
+  const typography = { proseSize: '14px', proseLineHeight: '1.7', blockGap: '12px' };
   const layoutName =
     safeWidth >= 1500 ? 'cinema' : safeWidth >= 1120 ? 'wide' : safeWidth >= 760 ? 'cozy' : 'compact';
 
   if (layoutName === 'cinema') {
     return {
+      ...typography,
       name: layoutName,
       assistantMaxWidth: `${clampNumber(safeWidth - 64, 1040, 1480)}px`,
       userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.62), 420, 900)}px`,
       proseMaxWidth: `${clampNumber(safeWidth - 160, 920, 1040)}px`,
-      proseSize: '16.8px',
-      proseLineHeight: '1.82',
-      blockGap: '18px',
       blockPadding: '20px',
       tableMinWidth: '520px',
       mermaidWidth: '100%'
@@ -24,13 +23,11 @@ function pickResponsiveLayout(width) {
 
   if (layoutName === 'wide') {
     return {
+      ...typography,
       name: layoutName,
       assistantMaxWidth: `${clampNumber(safeWidth - 40, 900, 1260)}px`,
       userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.64), 400, 800)}px`,
       proseMaxWidth: `${clampNumber(safeWidth - 120, 840, 960)}px`,
-      proseSize: '16px',
-      proseLineHeight: '1.76',
-      blockGap: '16px',
       blockPadding: '18px',
       tableMinWidth: '520px',
       mermaidWidth: '100%'
@@ -39,13 +36,11 @@ function pickResponsiveLayout(width) {
 
   if (layoutName === 'cozy') {
     return {
+      ...typography,
       name: layoutName,
       assistantMaxWidth: `${clampNumber(safeWidth - 20, 640, 900)}px`,
       userMaxWidth: `${clampNumber(Math.round(safeWidth * 0.68), 360, 620)}px`,
       proseMaxWidth: `${clampNumber(safeWidth - 20, 640, 900)}px`,
-      proseSize: '15px',
-      proseLineHeight: '1.72',
-      blockGap: '14px',
       blockPadding: '16px',
       tableMinWidth: '420px',
       mermaidWidth: '100%'
@@ -53,13 +48,11 @@ function pickResponsiveLayout(width) {
   }
 
   return {
+    ...typography,
     name: layoutName,
     assistantMaxWidth: `${clampNumber(safeWidth - 16, 300, 720)}px`,
     userMaxWidth: `${clampNumber(safeWidth - 20, 260, 620)}px`,
     proseMaxWidth: '100%',
-    proseSize: '14px',
-    proseLineHeight: '1.68',
-    blockGap: '12px',
     blockPadding: '14px',
     tableMinWidth: '360px',
     mermaidWidth: '100%'
@@ -75,9 +68,6 @@ export function applyResponsiveLayout(container, width) {
     layout.assistantMaxWidth = '100%';
     layout.userMaxWidth = 'min(88%, 580px)';
     layout.proseMaxWidth = '100%';
-    layout.proseSize = '15px';
-    layout.proseLineHeight = '1.75';
-    layout.blockGap = '15px';
   }
   container.style.setProperty('--assistant-message-max-width', layout.assistantMaxWidth);
   container.style.setProperty('--user-message-max-width', layout.userMaxWidth);

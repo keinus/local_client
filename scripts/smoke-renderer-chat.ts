@@ -293,7 +293,10 @@ async function checkCitationPassages() {
       innerHTML: '',
       querySelector: selector => selector === '[data-chat-citation-notice]' ? notice : {},
       querySelectorAll: () => [],
-      addEventListener: (_event, listener) => { clickModal = listener; },
+      setAttribute() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      addEventListener: (event, listener) => { if (event === 'click') clickModal = listener; },
       remove() { modal = null; }
     }),
     body: { appendChild: element => { modal = element; } }

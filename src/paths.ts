@@ -62,6 +62,7 @@ function resolveTransformersModelRoot(options: any = {}) {
     env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH,
     resourcesPath ? path.join(resourcesPath, 'models', 'transformers') : '',
     resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'models', 'transformers') : '',
+    path.join(path.dirname(execPath), 'resources', 'models', 'transformers'),
     path.join(path.dirname(execPath), 'models', 'transformers'),
     path.join(cwd, 'resources', 'models', 'transformers'),
     path.join(cwd, 'models', 'transformers')

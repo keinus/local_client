@@ -9,10 +9,19 @@ function assert(cond, message) {
 function main() {
   const archive = packagedAppArchive();
   assert(fs.existsSync(archive), `app.asar missing: ${archive}`);
-  const files = new Set(listPackagedAppFiles(archive));
-  assert(files.has('/node_modules/@lancedb/lancedb/dist/arrow.js'), 'packaged app is missing @lancedb/lancedb arrow bridge');
-  assert(files.has('/node_modules/apache-arrow/Arrow.node.js'), 'packaged app is missing apache-arrow runtime dependency');
-  assert(files.has('/node_modules/flatbuffers/js/flatbuffers.js'), 'packaged app is missing apache-arrow flatbuffers dependency');
+  const files = new Set<string>(listPackagedAppFiles(archive));
+  const path = require('node:path');
+  const resources = path.dirname(archive);
+  for (const name of ['/build/src/workers/ragThread.js', '/build/resources/default-kb/original-wiki.zip',
+    '/node_modules/better-sqlite3/lib/index.js', '/build/src/wikiSearchSqlite.js']) {
+    assert(files.has(name), 'missing search dependency ' + name);
+  }
+  assert(![...files].some(name => /^\/node_modules\/(@lancedb|apache-arrow)\//.test(name)), 'old search DB still packaged');
+  for (const name of ['models/default-kb-tiny-v1.sqlite', 'models/transformers/exp-models/dragonkue-KoEn-E5-Tiny-ONNX/onnx/model_quantized.onnx',
+    'app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node']) {
+    assert(fs.existsSync(path.join(resources, name)), 'missing search resource ' + name);
+  }
+  assert(!fs.existsSync(path.join(resources, 'models/transformers/dragonkue')), 'old E5 still packaged');
   console.log(JSON.stringify({ ok: true, archive }));
 }
 

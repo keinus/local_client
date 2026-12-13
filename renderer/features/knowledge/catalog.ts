@@ -247,7 +247,7 @@ function createKnowledgeCatalog(dependencies: any = {}) {
     const title = String(row?.title || path || '제목 없음');
     const summary = state.wikiDocSearch ? String(row?.summary || '').replace(/\s+/g, ' ').trim() : '';
     const favorite = library.isFavorite?.(path) || false;
-    const active = index === Number(state.wikiSearchActiveIndex);
+    const active = state.knowledgeSurface === 'reader' ? path === state.wikiSelectedPath : index === Number(state.wikiSearchActiveIndex);
     return `
       <tr id="wikiSearchResult-${index}" class="knowledge-catalog-row${active ? ' active' : ''}" data-wiki-catalog-open="${escAttr(path)}" data-wiki-search-result="${escAttr(path)}" tabindex="0" aria-selected="${active ? 'true' : 'false'}" aria-label="${escAttr(`${title} 열기`)}">
         <td class="knowledge-catalog-title-cell"><div class="knowledge-catalog-title-content">

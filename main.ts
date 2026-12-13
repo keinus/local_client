@@ -15,7 +15,7 @@ const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki, seedBundledDefaultWiki } = require('./src/wikiStore');
 const { closeWikiSearchDbs } = require('./src/wikiSearchStore');
-const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
+const { installEmbeddingHost, closeEmbeddingHost, prewarmEmbeddingHost } = require('./src/embeddingHost');
 const {
   installWikiSearchProjectionHost,
   closeWikiSearchProjectionHost
@@ -553,8 +553,16 @@ function installRendererDiagnostics(win, dataRoot, logger) {
     }
   };
 
+  let startupTimer: ReturnType<typeof setTimeout> | null = setTimeout(checkStartup, 15000);
   win.webContents.on('did-start-loading', () => {
     loadSeq += 1;
+    // A reload during startup must not inherit the previous document's deadline.
+    if (startupTimer) {
+      domReady = false;
+      finishedLoad = false;
+      clearTimeout(startupTimer);
+      startupTimer = setTimeout(checkStartup, 15000);
+    }
     log('did_start_loading');
   });
   win.webContents.on('dom-ready', () => {
@@ -596,19 +604,19 @@ function installRendererDiagnostics(win, dataRoot, logger) {
     log(`console level=${level} source=${sourceId || ''}:${line || 0} message=${String(message || '').slice(0, 1000)}`);
   });
 
-  setTimeout(() => {
-    void (async () => {
-      const state = await inspectRenderer('startup-timeout-15s');
-      if (diagnosticShown) return;
-      if (!domReady || !finishedLoad) {
-        showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 지연`, `domReady=${domReady} didFinishLoad=${finishedLoad}`);
-        return;
-      }
-      if (!state || !state.preloadAvailable || state.menuButtons < 4 || state.workspaceTextLength < 50) {
-        showDiagnostic(`${APP_DISPLAY_NAME} 화면 초기화 실패`, JSON.stringify(state || {}, null, 2));
-      }
-    })();
-  }, 15000);
+  async function checkStartup() {
+    const expectedLoadSeq = loadSeq;
+    const state = await inspectRenderer('startup-timeout-15s');
+    if (expectedLoadSeq !== loadSeq || diagnosticShown || win.isDestroyed()) return;
+    startupTimer = null;
+    if (!domReady || !finishedLoad) {
+      showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 지연`, `domReady=${domReady} didFinishLoad=${finishedLoad}`);
+      return;
+    }
+    if (!state || !state.preloadAvailable || state.menuButtons < 4 || state.workspaceTextLength < 50) {
+      showDiagnostic(`${APP_DISPLAY_NAME} 화면 초기화 실패`, JSON.stringify(state || {}, null, 2));
+    }
+  }
   return { showDiagnostic };
 }
 
@@ -616,8 +624,8 @@ function showBootstrapError(dataRoot, err) {
   const rawMessage = String(err && err.message ? err.message : err || 'unknown_error');
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
 
-  if (rawMessage.includes('lancedb_not_installed')) {
-    detail += '\n\nLanceDB 네이티브 모듈 로드에 실패했습니다. 현재 플랫폼용 패키지가 포함된 빌드를 사용하세요.';
+  if (rawMessage.includes('sqlite_unavailable')) {
+    detail += '\n\nSQLite 검색 모듈을 불러오지 못했습니다. 설치 파일을 확인하세요.';
   } else if (
     rawMessage.includes('secret_decrypt_failed') ||
     rawMessage.includes('invalid_secret_blob') ||
@@ -707,6 +715,9 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
     installWikiSearchProjectionHost();
+    void prewarmEmbeddingHost(config.wiki, { hostKeepAlive: false }).catch(err => {
+      logger.info('Local embedding warmup failed: ' + String(err?.message || err));
+    });
     initWiki(dataRoot, config);
     if (app.isPackaged) {
       try {
@@ -721,12 +732,15 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     mcpProcessHost = createMcpProcessHost();
     const configureMcpHost = async (agenticConfig, options: any = {}) => {
       const status = await mcpProcessHost.configure(agenticConfig, options);
+      if (options.deferStart) return status;
       void mcpProcessHost.warm().catch((err) => {
         logger.info(`mcp warmup failed: ${compactError(err)}`);
       });
       return status;
     };
-    void configureMcpHost(config.agentic || {}).catch((err) => {
+    void configureMcpHost(config.agentic || {}, {
+      deferStart: !config.rag.mcpSearchEnabled || !config.agentic?.mcp?.enabled
+    }).catch((err) => {
       logger.info(`mcp configure failed: ${compactError(err)}`);
     });
     const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);

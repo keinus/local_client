@@ -60,7 +60,7 @@ function createKnowledgeView(dependencies: any = {}) {
       <section class="panel knowledge-shell-panel">
         <div class="knowledge-shell-header">
           <div class="knowledge-shell-toolbar">
-            <div class="knowledge-shell-title"><h1>Knowledge Base</h1></div>
+            <div class="knowledge-shell-title"><h1>지식 보관함</h1></div>
             <div id="knowledgeGlobalSearch" class="knowledge-global-search"></div>
             <div id="knowledgeHeaderMeta" class="knowledge-header-meta" role="status" aria-live="polite" aria-atomic="true"></div>
             <div class="knowledge-shell-action-buttons">
@@ -68,7 +68,7 @@ function createKnowledgeView(dependencies: any = {}) {
               <button type="button" class="secondary knowledge-context-toggle" data-knowledge-open-context aria-expanded="false" aria-controls="knowledgeUtilityRail" aria-label="문맥 열기">${icon('columns-2')}<span>문맥</span></button>
               <button type="button" data-knowledge-add-data aria-label="새 Wiki">${icon('plus')}<span>새 Wiki</span></button>
               <details class="knowledge-mobile-utility-actions">
-                <summary aria-label="Knowledge 관리" title="KB 관리">${icon('ellipsis')}<span>관리</span></summary>
+                <summary aria-label="지식 관리" title="지식 관리">${icon('ellipsis')}<span>관리</span></summary>
                 <div class="knowledge-more-popover">
                   <button type="button" class="secondary" data-kb-export-zip>백업 내보내기</button><button type="button" class="secondary" data-kb-import-zip>백업 복원</button>
                   <button type="button" class="secondary" data-knowledge-asset-library>이미지 관리</button>
@@ -1270,7 +1270,10 @@ function createKnowledgeView(dependencies: any = {}) {
     } else if (state.knowledgeSurface === 'reader' && state.wikiSelectedPath) {
       const selected = specialEditingDoc || tree.docByPath(state.wikiSelectedPath) || selectedWikiDocForTab('wiki', rows);
       activeSelectedDoc = selected;
-      setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable: false }));
+      const reader = renderWikiDocDetail(selected, { editable: false });
+      const list = selected && !aged.active?.() && !ragSearch?.active() && rows.some((row) => row.path === selected.path)
+        ? catalog.catalog?.(rows) : '';
+      setKnowledgeDetailHtml(detail, list ? `<div class="knowledge-split-reader">${list}${reader}</div>` : reader);
       if (selected) utility.innerHTML = renderWikiReaderUtility(selected);
     } else {
       state.knowledgeSurface = 'catalog';
@@ -1312,7 +1315,7 @@ function createKnowledgeView(dependencies: any = {}) {
     const catalogScroll = detail.querySelector('.knowledge-catalog-scroll');
     const focusedCatalogPath = catalogScroll?.contains(document.activeElement)
       ? String(document.activeElement?.dataset?.wikiCatalogOpen || '') : '';
-    if (catalogScroll && state.knowledgeSurface === 'catalog') {
+    if (catalogScroll?.clientHeight) {
       state.knowledgeCatalogScrollTop = Math.max(0, Number(catalogScroll.scrollTop || 0));
       state.knowledgeCatalogScrollLeft = Math.max(0, Number(catalogScroll.scrollLeft || 0));
     }
@@ -1338,7 +1341,7 @@ function createKnowledgeView(dependencies: any = {}) {
     tree.restoreListScroll(listScrollSnapshot);
     syncWikiLayout();
     const nextCatalogScroll = detail.querySelector('.knowledge-catalog-scroll');
-    if (nextCatalogScroll && state.knowledgeSurface === 'catalog') {
+    if (nextCatalogScroll?.clientHeight) {
       // Restore before another render can capture the new element's temporary zero position.
       nextCatalogScroll.scrollTop = Math.max(0, Number(state.knowledgeCatalogScrollTop || 0));
       nextCatalogScroll.scrollLeft = Math.max(0, Number(state.knowledgeCatalogScrollLeft || 0));

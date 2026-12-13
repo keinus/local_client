@@ -909,7 +909,7 @@ function createAdminController({
       ? 'throughput'
       : 'balanced';
     showAdminNotice(
-      `LanceDB 검색 인덱스 재구축을 별도 프로세스에서 시작합니다 (${executionMode === 'throughput' ? '처리량' : '균형'} 모드).`,
+      `SQLite 검색 인덱스 재구축을 앱 내부 워커에서 시작합니다 (${executionMode === 'throughput' ? '처리량' : '균형'} 모드).`,
       'neutral'
     );
     try {
@@ -922,7 +922,7 @@ function createAdminController({
       state.wikiVectorRebuildJobId = String(out?.job_id || '').trim();
       await refreshJobs();
       renderAdminVectorProgress();
-      showAdminNotice('검색 인덱스 재구축을 시작했습니다. 진행률은 LanceDB 검색 카드에서 확인할 수 있습니다.', 'neutral');
+      showAdminNotice('검색 인덱스 재구축을 시작했습니다. 진행률은 SQLite 검색 카드에서 확인할 수 있습니다.', 'neutral');
     } catch (err) {
       showAdminNotice(`검색 인덱스 재구축 실패: ${err.message}`, 'danger');
     } finally {
@@ -948,7 +948,7 @@ function createAdminController({
       if (out?.reason === 'queue_empty') {
         showAdminNotice('검색 projection 대기열이 비어 있습니다.', 'neutral');
       } else {
-        showAdminNotice('검색 projection 작업을 시작했습니다. 진행률은 LanceDB 검색 카드에서 확인할 수 있습니다.', 'neutral');
+        showAdminNotice('검색 projection 작업을 시작했습니다. 진행률은 SQLite 검색 카드에서 확인할 수 있습니다.', 'neutral');
       }
     } catch (err) {
       showAdminNotice(`검색 projection 시작 실패: ${err.message}`, 'danger');

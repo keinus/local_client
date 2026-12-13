@@ -170,17 +170,31 @@ function createConversationListView({ state, composerState, history, currentThre
       return;
     }
 
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const since = (days) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - days).getTime();
+    const yesterday = since(1);
+    const week = since(6);
+    let previousGroup = '';
     list.innerHTML = rows
+      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
       .map((row) => {
         const active = row.threadId === state.threadId ? 'active' : '';
         const title = row.messages?.length ? threadDisplayTitle(row) : row.draftTitle || threadDisplayTitle(row);
         const preview = row.draftTitle ? '작성 중 · ' + row.draftTitle : latestThreadPreview(row.messages);
-        const time = formatTime(row.updatedAt);
+        const date = new Date(Number(row.updatedAt) || 0);
+        const group = date >= today ? '오늘' : date.getTime() >= yesterday ? '어제' : date.getTime() >= week ? '지난 7일' : '이전 대화';
+        const heading = previousGroup === group ? '' : `<h3 class="thread-date">${group}</h3>`;
+        previousGroup = group;
+        const pad = (n) => String(n).padStart(2, '0');
+        const time = row.draftTitle ? '작성 중' : !row.updatedAt ? '' : date.getTime() >= yesterday
+          ? `${pad(date.getHours())}:${pad(date.getMinutes())}` : `${pad(date.getMonth() + 1)}.${pad(date.getDate())}`;
         return `
+          ${heading}
           <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}" ${active ? 'aria-current="true"' : ''}>
             <span class="thread-item-title-row">
               <span class="thread-item-title">${esc(title)}</span>
-              <span class="thread-item-time">${esc(time || '-')}</span>
+              <span class="thread-item-time" title="${escAttr(formatTime(row.updatedAt))}">${esc(time)}</span>
             </span>
             <span class="thread-item-preview">${esc(preview)}</span>
           </button>

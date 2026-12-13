@@ -368,7 +368,7 @@ function createAdminConfigForm({
 
     setValue('adminPersonalSystemPrompt', cfg.chat?.personalSystemPrompt ?? '');
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
-    setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
+    setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? false);
     setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 25);
     setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
     setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
@@ -543,7 +543,7 @@ function createAdminConfigForm({
     cfg.wiki.includeNeedsRefreshInRag = Boolean(document.getElementById('adminWikiIncludeNeedsRefreshInRag')?.checked);
     cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
     cfg.wiki.embeddingProvider = 'local_transformers';
-    cfg.wiki.embeddingModel = 'dragonkue/multilingual-e5-small-ko-v2';
+    cfg.wiki.embeddingModel = 'exp-models/dragonkue-KoEn-E5-Tiny-ONNX';
     cfg.wiki.embeddingDimensions = 384;
     cfg.wiki.embeddingDevice = 'cpu';
     cfg.wiki.embeddingDtype = 'q8';

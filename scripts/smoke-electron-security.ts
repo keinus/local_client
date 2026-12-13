@@ -42,6 +42,10 @@ function main() {
   assert(!/startProviderServer|loadOrCreateProviderKey/.test(text), 'bootstrap must not expose an external API');
   assert(has(text, 'createChatService({'), 'bootstrap must use in-process chat');
   assert(has(text, 'loadRendererFile(win,'), 'initial renderer load rejection must be handled');
+  assert(has(text, 'clearTimeout(startupTimer)') && has(text, 'startupTimer = setTimeout(checkStartup, 15000)'),
+    'a reload during startup must restart the renderer diagnostic timer');
+  assert(has(text, 'expectedLoadSeq !== loadSeq') && has(text, 'startupTimer = null'),
+    'startup diagnostics must ignore stale inspections and stop checking after startup');
   assert(has(ipcText, 'createTrustedIpcMain'), 'IPC handlers should share a trusted sender boundary');
   assert(has(ipcText, "ipcMain.handle('app:open-help'"), 'Help bridge must stay inside the trusted IPC boundary');
   assert(has(ipcText, "'https://github.com/keinus/local_client#readme'"), 'Help fallback must use the fixed project URL');

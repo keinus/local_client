@@ -49,9 +49,16 @@ async function main() {
     assert(await c.evaluate("window.appApi.listAgenticComposerSkills({workspaceId:'unknown-workspace'}).then(()=>false,error=>String(error).includes('workspace_unknown'))"), 'Unknown workspace must be rejected');
     checks.push('Real IPC: project scope, disabled builtin filtering, invalid workspace rejection');
 
+    await input(c, prompt, '기존 요청');
+    await click(c, '#attachAgenticFileBtn');
+    const commandTokens = await c.evaluate("Array.from(document.querySelectorAll('#agenticCommandMenu [data-agentic-command] small'), el => el.textContent)");
+    await click(c, '[data-agentic-command="implement"]');
+    await waitFor(c, "document.querySelector('#agenticTaskPrompt').value==='/구현 기존 요청' && !document.getElementById('agenticCommandMenu')");
     await input(c, prompt, '/');
     await waitFor(c, "document.querySelector('.agentic-slash-options [aria-label=\"스킬\"]') && !document.querySelector('.agentic-slash-status')");
-    assert(await c.evaluate("document.querySelectorAll('.agentic-slash-options [aria-label=\"명령\"] [role=option]').length===8"), 'All eight commands should be visible');
+    assert(await c.evaluate("document.querySelectorAll('.agentic-slash-options [aria-label=\"명령\"] [role=option]').length===9"), 'All nine commands should be visible');
+    const slashTokens = await c.evaluate("Array.from(document.querySelectorAll('.agentic-slash-options [aria-label=명령] code'), el => el.textContent)");
+    assert(JSON.stringify(commandTokens) === JSON.stringify(slashTokens), 'Attachment menu and slash command order diverged');
     for (const [theme, width, height] of [['dark', 1440, 900], ['light', 900, 720], ['dark', 480, 720]]) {
       await key(c, 'Escape');
       await viewport(c, 1440, 900);
@@ -74,7 +81,7 @@ async function main() {
     await key(c, 'Escape');
     await input(c, prompt, '/');
     await waitFor(c, "!document.querySelector('.agentic-slash-status')");
-    await press('ArrowDown');
+    for (let i = 0; i < 3; i++) await press('ArrowDown');
     await press('Enter');
     assert(await value() === '/구현 ' && !(await visible()), 'Arrow + Enter should complete without sending');
     assert(h.requests.length === 0, 'Selecting a command sent a request');
@@ -130,6 +137,8 @@ async function main() {
     await seed(0, { workspaceId: 'unknown-workspace' });
     await input(c, prompt, '/');
     await waitFor(c, "document.querySelector('.agentic-slash-status')?.textContent.includes('불러오지 못했습니다')");
+    await press('ArrowDown');
+    await press('ArrowDown');
     await press('Enter');
     assert(await value() === '/plan ', 'Lookup failure must leave commands usable');
     checks.push('Korean IME, workspace switches, failed skill loading with usable commands');
@@ -143,9 +152,10 @@ async function main() {
     while (!h.requests.length && Date.now() < deadline) await sleep(100);
     assert(h.requests.length > 0, 'Typed skill did not reach the local provider');
     assert(JSON.stringify(h.requests[0]).includes('SLASH_PICKER_PROJECT_0_INSTRUCTION'), 'Selected skill body did not reach the provider');
-    await waitFor(c, "!document.getElementById('startAgenticRunBtn').disabled");
+    await waitFor(c, "document.querySelector('#startAgenticRunBtn[data-agentic-run-action=start][data-accepts-draft=prompt]')");
     const sent = h.requests.length;
     await input(c, prompt, '그냥 텍스트로 답해줘');
+    await waitFor(c, "!document.getElementById('startAgenticRunBtn').disabled");
     await key(c, 'Enter');
     const textDeadline = Date.now() + 20000;
     while (h.requests.length === sent && Date.now() < textDeadline) await sleep(100);

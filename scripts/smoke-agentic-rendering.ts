@@ -3806,7 +3806,7 @@ async function main() {
       }
       result.eventScrollSnapshot = eventScrollSnapshot;
       await client.send('Emulation.setDeviceMetricsOverride', {
-        width: 860,
+        width: 760,
         height: 760,
         deviceScaleFactor: 1,
         mobile: false
@@ -3814,9 +3814,9 @@ async function main() {
       const mobileNavResult: any = await client.evaluate(buildMobileNavExpression());
       await client.send('Emulation.clearDeviceMetricsOverride');
       assert(result?.ok === true, 'expected render result');
-      assert(Number(mobileNavResult?.viewportWidth || 0) === 860, `mobile nav smoke should run at half-width viewport, got ${mobileNavResult?.viewportWidth}`);
+      assert(Number(mobileNavResult?.viewportWidth || 0) === 760, `mobile nav smoke should run at the drawer breakpoint, got ${mobileNavResult?.viewportWidth}`);
       assert(mobileNavResult?.navOpen === true, 'mobile nav menu should open from the menu button');
-      assert(String(mobileNavResult?.openButtonDisplay || '') !== 'none', `menu button should be visible at half width, got ${mobileNavResult?.openButtonDisplay}`);
+      assert(String(mobileNavResult?.openButtonDisplay || '') !== 'none', `menu button should be visible at the drawer breakpoint, got ${mobileNavResult?.openButtonDisplay}`);
       assert(String(mobileNavResult?.scrimBackground || '') === 'rgba(0, 0, 0, 0)', `mobile nav scrim should stay transparent instead of turning green, got ${mobileNavResult?.scrimBackground}`);
       assert(Number(mobileNavResult?.scrimOpacity || 0) >= 0.99, `mobile nav scrim should become clickable while open, got opacity ${mobileNavResult?.scrimOpacity}`);
       assert(String(mobileNavResult?.scrimPointerEvents || '') === 'auto', `mobile nav scrim should accept dismissal clicks, got ${mobileNavResult?.scrimPointerEvents}`);
@@ -3828,6 +3828,7 @@ async function main() {
       assert(String(result.commandUiSnapshot?.historyRunText || '').includes('완료'), `history should render the run status, got ${result.commandUiSnapshot?.historyRunText}`);
       assert(!String(result.commandUiSnapshot?.historyRunText || '').includes('/plan'), `history should not leak the slash command token, got ${result.commandUiSnapshot?.historyRunText}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
+      assert(String(result.commandUiSnapshot?.menuLabels || '').includes('구현/구현'), 'command menu must include the implementation draft');
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('MISRA'), `command menu should include MISRA, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(Number(result.commandUiSnapshot?.menuWidth || 0) > 0 && Number(result.commandUiSnapshot?.menuWidth || 0) <= 240, `command menu should stay compact instead of covering the viewport, got width ${result.commandUiSnapshot?.menuWidth}`);

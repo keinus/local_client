@@ -187,7 +187,7 @@ function main() {
   assert(!rendererContains(rendererSources, '<option value="webgpu">webgpu</option>'), 'Admin should not render WebGPU as a saved setting');
   assert(!rendererContains(rendererSources, 'adminWikiEmbeddingDtype'), 'Admin should not expose embedding dtype selection');
   assert(rendererContains(rendererSources, 'adminWikiSemanticScoreThreshold'), 'Admin should expose semantic score cutoff field');
-  assert(renderAdminVectorStatusSource.includes('support.ok ?? (support.embeddingEnabled && lanceOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
+  assert(renderAdminVectorStatusSource.includes('support.ok ?? (support.embeddingEnabled && sqliteOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
   assert(rendererContains(rendererSources, 'adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
   assert(rendererContains(rendererSources, 'adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
   assert(renderAdminVectorStatusSource.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');

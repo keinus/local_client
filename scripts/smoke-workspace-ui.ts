@@ -48,6 +48,7 @@ function buildPersistentNavigationExpression() {
         await wait(50);
         snapshots.push({
           view,
+          height: document.getElementById('sideNav').getBoundingClientRect().height,
           width: Math.round(document.getElementById('sideNav')?.getBoundingClientRect?.().width || 0),
           brandCopyVisible: window.getComputedStyle(document.querySelector('.brand > div:not(.brand-mark)')).display !== 'none',
           menuDetailVisible: window.getComputedStyle(document.querySelector('.menu-item-detail')).display !== 'none',
@@ -159,6 +160,10 @@ function buildDesktopExpression() {
 
       const prompt = document.getElementById('chatPrompt');
       const promptStyle = window.getComputedStyle(prompt);
+      prompt.focus({ preventScroll: true });
+      await wait(60);
+      const promptFocusOutlineWidth = getComputedStyle(prompt.closest('.composer-shell')).outlineWidth;
+      const scrollHeight = () => prompt.editor.getScrollInfo().height;
       const promptTextColor = promptStyle.color || '';
       const promptBackgroundColor = promptStyle.backgroundColor || '';
       const visibleHeight = (el) => Math.round(el?.getBoundingClientRect?.().height || 0);
@@ -166,18 +171,18 @@ function buildDesktopExpression() {
       await wait(80);
       const beforeHeight = visibleHeight(prompt);
       const shortComposerHeight = visibleHeight(document.querySelector('.composer-shell'));
-      const beforeScrollHeight = Number(prompt.scrollHeight || 0);
+      const beforeScrollHeight = scrollHeight();
       const longInput = Array.from({ length: 24 }, (_, index) => 'long input line ' + (index + 1)).join('\\n');
       setValue('#chatPrompt', longInput);
       await wait(120);
       const afterHeight = visibleHeight(prompt);
-      const afterScrollHeight = Number(prompt.scrollHeight || 0);
+      const afterScrollHeight = scrollHeight();
       const promptMaxHeight = parseFloat(window.getComputedStyle(prompt).maxHeight || '0');
       const veryLongInput = Array.from({ length: 60 }, (_, index) => 'capped input line ' + (index + 1)).join('\\n');
       setValue('#chatPrompt', veryLongInput);
       await wait(120);
       const cappedHeight = visibleHeight(prompt);
-      const cappedScrollHeight = Number(prompt.scrollHeight || 0);
+      const cappedScrollHeight = scrollHeight();
       const cappedOverflowY = window.getComputedStyle(prompt).overflowY;
 
       const modelSelect = document.getElementById('workspaceModelSelect');
@@ -191,6 +196,7 @@ function buildDesktopExpression() {
         toggle?.click();
         await waitFor(() => controlsPanel && !controlsPanel.hidden);
       }
+      const desktopExpandedAfterClick = !controlsPanel.hidden && toggle.getAttribute('aria-expanded') === 'true';
       setRange('#sessionDocTopKRange', 17);
       await wait(80);
       const modelCard = document.querySelector('.workspace-runtime-model-card');
@@ -344,7 +350,7 @@ function buildDesktopExpression() {
       const transcriptRect = rect('.workspace-message-stage');
       const composerRect = rect('.composer-shell');
       const proseRect = rect('#chatMessages .message.assistant .markdown-viewer > p');
-      const userRect = rect('#chatMessages .message.user');
+      const userRect = rect('#chatMessages .message.user .message-body');
       const assistantRect = rect('#chatMessages .message.assistant');
       const globalWorkspaceMenuButton = document.querySelector('[data-view="workspace"]');
 
@@ -391,7 +397,6 @@ function buildDesktopExpression() {
       const messageStageStyle = window.getComputedStyle(document.querySelector('.workspace-message-stage'));
       const composerStyle = window.getComputedStyle(document.querySelector('.composer-shell'));
       prompt.focus({ preventScroll: true });
-      const promptFocusStyle = window.getComputedStyle(prompt);
 
       return {
         ok: true,
@@ -407,7 +412,7 @@ function buildDesktopExpression() {
         chatHeaderBorder: chatHeaderStyle.borderBottomColor,
         messageStageBackground: messageStageStyle.backgroundColor,
         composerBackground: composerStyle.backgroundColor,
-        promptFocusOutlineWidth: promptFocusStyle.outlineWidth,
+        promptFocusOutlineWidth,
         conversationRailWidth: Math.round(conversationRailRect?.width || 0),
         transcriptHeight: Math.round(transcriptRect?.height || 0),
         composerHeight: Math.round(composerRect?.height || shortComposerHeight || 0),
@@ -440,9 +445,9 @@ function buildDesktopExpression() {
         desktopInitiallyHidden,
         desktopInitialExpanded,
         desktopToggleVisible,
-        desktopExpandedAfterClick: !controlsPanel?.hidden,
+        desktopExpandedAfterClick,
         primaryBarPresent: Boolean(document.querySelector('.workspace-runtime-primary-bar')),
-        primaryPresetCount: document.querySelectorAll('.workspace-primary-presets .session-preset').length,
+        primaryPresetCount: document.querySelectorAll('#workspacePresetSelect option:not([disabled])').length,
         chatControlCards: document.querySelectorAll('#workspaceChatControlsPanel .workspace-runtime-card').length,
         runtimeSummaryExists: Boolean(document.getElementById('workspaceChatControlsNotice')),
         modelCardHeight,
@@ -571,6 +576,7 @@ function buildFocusedLayoutExpression() {
       const openRailButton = document.getElementById('openConversationRailBtn');
       const rail = document.getElementById('workspaceConversationRail');
       const workspaceScrim = document.getElementById('workspaceRailScrim');
+      const openRailTarget = rect('#openConversationRailBtn');
       openRailButton?.click();
       smokeStage = 'compact-rail-open';
       await waitFor(() => shell?.dataset.railOpen === 'true');
@@ -580,7 +586,6 @@ function buildFocusedLayoutExpression() {
         y: Math.max(80, innerHeight / 2)
       };
       const workspaceScrimHit = document.elementFromPoint(workspaceScrimPoint.x, workspaceScrimPoint.y)?.id || '';
-      const openRailTarget = rect('#openConversationRailBtn');
       const closeRailTarget = rect('#toggleConversationRailBtn');
       const newThreadTarget = rect('#newThreadBtn');
       const threadTarget = rect('#threadList [data-thread-id][aria-current="true"]');
@@ -629,9 +634,9 @@ function buildFocusedLayoutExpression() {
       document.getElementById('toggleWorkspaceChatControlsBtn')?.click();
       smokeStage = 'compact-context-open';
       await waitFor(() => document.getElementById('workspaceChatControlsPanel')?.hidden === false);
-      document.getElementById('toggleComposerMenuBtn')?.click();
-      smokeStage = 'compact-overflow-open';
-      await waitFor(() => document.getElementById('workspaceComposerMenu')?.hidden === false);
+      document.querySelector('.chat-advanced-settings > summary').click();
+      smokeStage = 'compact-advanced-open';
+      await waitFor(() => document.getElementById('workspacePresetSelect')?.getClientRects().length);
 
       const inlineCitationTarget = rect('.markdown-citation-btn[data-rag-citation-id="D1"]');
       window.__chatSmokeRender.showCitationModal({
@@ -666,20 +671,21 @@ function buildFocusedLayoutExpression() {
       const addTarget = rect('#attachChatImageBtn');
       const sendTarget = rect('#sendChatBtn');
       const contextTarget = rect('#toggleWorkspaceChatControlsBtn');
-      const sourceContextTarget = rect('[data-workspace-context-target="sources"]');
-      const modeContextTarget = rect('[data-workspace-context-target="mode"]');
-      const overflowTarget = rect('#toggleComposerMenuBtn');
+      const sourceContextTarget = rect('.chat-knowledge-toggle');
+      const modeContextTarget = rect('#workspacePresetSelect');
+      const expandTarget = rect('#expandChatComposerBtn');
       const sourceToggleTarget = rect('[data-chat-source-toggle]');
       const sourceRowTarget = rect('[data-chat-citation-id="D1"]');
       const contextControlTargets = measuredTargets([
-        '#workspaceChatControlsPanel .session-preset',
+        '#workspacePresetSelect',
+        '#workspaceChatControlsPanel summary',
         '#workspaceModelSelect',
         '#workspaceChatControlsPanel .workspace-runtime-toggle-field',
         '#sessionDocTopK',
         '#sessionDocTopKRange',
         '#workspaceChatControlsPanel button:not([hidden])'
       ]);
-      const overflowControlTargets = measuredTargets(['#workspaceComposerMenu button:not([hidden])']);
+      const expandControlTargets = measuredTargets(['#expandChatComposerBtn']);
       const citationModalActionTargets = measuredTargets([
         '#chatCitationModal [data-chat-citation-close]',
         '#chatCitationModal [data-chat-citation-open-doc]'
@@ -713,12 +719,12 @@ function buildFocusedLayoutExpression() {
         contextTarget: { width: Math.round(contextTarget?.width || 0), height: Math.round(contextTarget?.height || 0) },
         sourceContextTarget: { width: Math.round(sourceContextTarget?.width || 0), height: Math.round(sourceContextTarget?.height || 0) },
         modeContextTarget: { width: Math.round(modeContextTarget?.width || 0), height: Math.round(modeContextTarget?.height || 0) },
-        overflowTarget: { width: Math.round(overflowTarget?.width || 0), height: Math.round(overflowTarget?.height || 0) },
+        expandTarget: { width: Math.round(expandTarget?.width || 0), height: Math.round(expandTarget?.height || 0) },
         sourceToggleTarget: { width: Math.round(sourceToggleTarget?.width || 0), height: Math.round(sourceToggleTarget?.height || 0) },
         sourceRowTarget: { width: Math.round(sourceRowTarget?.width || 0), height: Math.round(sourceRowTarget?.height || 0) },
         inlineCitationTarget: { width: Math.round(inlineCitationTarget?.width || 0), height: Math.round(inlineCitationTarget?.height || 0) },
         contextControlTargets,
-        overflowControlTargets,
+        expandControlTargets,
         citationModalActionTargets,
         scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
         scrimTabIndex: Number(scrim?.tabIndex),
@@ -755,7 +761,7 @@ async function main() {
     const navigation = await client.evaluate(buildPersistentNavigationExpression());
     assert(navigation && navigation.ok === true, 'expected persistent navigation result');
     for (const snapshot of navigation.snapshots || []) {
-      assert(snapshot.width === 224, `global navigation width changed in ${snapshot.view}: ${snapshot.width}`);
+      assert(snapshot.width === 1440 && snapshot.height === 48, `global navigation width changed in ${snapshot.view}: ${snapshot.width}`);
       assert(snapshot.brandCopyVisible === true, `global brand copy hidden in ${snapshot.view}`);
       assert(snapshot.menuDetailVisible === false, `global menu detail should stay hidden in ${snapshot.view}`);
       assert(snapshot.overviewVisible === false, `global overview should stay hidden in ${snapshot.view}`);
@@ -772,28 +778,28 @@ async function main() {
     assert(desktop && desktop.ok === true, 'expected desktop result');
     assert(desktop.viewport.width === 1440 && desktop.viewport.height === 900, 'desktop viewport changed');
     assert(desktop.activeView === 'workspace', 'Chat should publish the active Shell view');
-    assert(desktop.globalRailWidth === 224, `global navigation width changed: ${desktop.globalRailWidth}`);
+    assert(desktop.globalRailWidth === desktop.viewport.width, `global navigation width changed: ${desktop.globalRailWidth}`);
     assert(desktop.globalBrandCopyVisible === true, 'Chat hid global brand copy');
     assert(desktop.globalMenuDetailVisible === false, 'Chat should keep global menu detail hidden');
     assert(desktop.globalOverviewVisible === false, 'Chat should keep global overview hidden');
     assert(desktop.globalMenuButtonPreserved === true, 'top-level navigation rebuilt the global menu DOM');
-    assert(desktop.chatCanvasBackground === 'rgb(17, 20, 22)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
-    assert(desktop.chatRailBackground === 'rgb(23, 27, 30)', `Chat rail color changed: ${desktop.chatRailBackground}`);
-    assert(desktop.chatHeaderBorder === 'rgb(43, 50, 56)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
+    assert(desktop.chatCanvasBackground === 'rgb(23, 26, 32)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
+    assert(desktop.chatRailBackground === 'rgb(18, 21, 27)', `Chat rail color changed: ${desktop.chatRailBackground}`);
+    assert(desktop.chatHeaderBorder === 'rgb(48, 53, 64)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
     assert(desktop.composerBackground !== 'rgb(255, 255, 255)', 'Chat composer returned to a light surface');
     assert(desktop.promptFocusOutlineWidth === '2px', `Chat prompt focus outline changed: ${desktop.promptFocusOutlineWidth}`);
-    assert(desktop.conversationRailWidth >= 300 && desktop.conversationRailWidth <= 320,
+    assert(desktop.conversationRailWidth === 246,
       `Chat conversation navigation width changed: ${desktop.conversationRailWidth}`);
     assert(desktop.transcriptHeight >= 580, `Desktop transcript too short: ${desktop.transcriptHeight}`);
     assert(desktop.composerHeight <= 120, `Short composer too tall: ${desktop.composerHeight}`);
-    assert(desktop.proseWidth > 0 && desktop.proseWidth <= 960, `Assistant prose too wide: ${desktop.proseWidth}`);
+    assert(desktop.proseWidth > 0 && desktop.proseWidth <= 880, `Assistant prose too wide: ${desktop.proseWidth}`);
     assert(
-      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.8 + 2,
+      desktop.userWidth > 0 && desktop.userWidth <= desktop.assistantWidth * 0.88 + 2,
       `User bubble escaped the responsive answer measure: ${desktop.userWidth}/${desktop.assistantWidth}`
     );
     assert(desktop.duplicateStatusCards === 0, 'Duplicate Chat status cards remain');
     assert(desktop.persistentSessionPanel === false, 'Persistent Chat session panel remains');
-    assert(/Balanced|Deep Wiki|Fast|사용자 설정/.test(desktop.contextSummary), `Context summary is missing mode: ${desktop.contextSummary}`);
+    assert(/내 지식 사용|일반 대화|첨부 자료/.test(desktop.contextSummary), `Context summary is missing mode: ${desktop.contextSummary}`);
     assert(desktop.afterHeight > desktop.beforeHeight, `textarea should grow (${desktop.beforeHeight} -> ${desktop.afterHeight})`);
     assert(Number(desktop.promptMaxHeight || 0) >= 160 && Number(desktop.promptMaxHeight || 0) <= 240, `textarea max height should stay within 160-240px, got ${desktop.promptMaxHeight}`);
     assert(Number(desktop.cappedHeight || 0) <= Number(desktop.promptMaxHeight || 0) + 2, `textarea should cap at its max height (${desktop.cappedHeight} > ${desktop.promptMaxHeight})`);
@@ -818,8 +824,8 @@ async function main() {
     assert(desktop.markdownOnErrorRan === false, 'workspace markdown should not execute inline HTML event handlers');
     assert(desktop.markdownTableWrapMarginBottom > 0, 'workspace markdown tables should have surrounding margin');
     assert(desktop.markdownTableCellBorderBottom === 'solid', `workspace markdown table rows should be separated, got ${desktop.markdownTableCellBorderBottom}`);
-    assert(desktop.markdownTableCellBorderRightWidth > 0, `workspace markdown table columns should be separated, got ${desktop.markdownTableCellBorderRightWidth}`);
-    assert(desktop.markdownTableHeaderBorderRightWidth > 0, `workspace markdown table headers should be column-separated, got ${desktop.markdownTableHeaderBorderRightWidth}`);
+    assert(desktop.markdownTableCellBorderRightWidth === 0, `workspace markdown table columns should have no vertical lines, got ${desktop.markdownTableCellBorderRightWidth}`);
+    assert(desktop.markdownTableHeaderBorderRightWidth === 0, `workspace markdown table headers should have no vertical lines, got ${desktop.markdownTableHeaderBorderRightWidth}`);
     assert(desktop.userMarkdownTableCellContrast >= 4.5, `user markdown table cells should be readable on their background, got contrast ${desktop.userMarkdownTableCellContrast} (${desktop.userMarkdownTableTextColor} on ${desktop.userMarkdownTableBackground})`);
     assert(desktop.userMarkdownTableHeaderContrast >= 4.5, `user markdown table headers should be readable on their background, got contrast ${desktop.userMarkdownTableHeaderContrast} (${desktop.userMarkdownTableHeaderTextColor} on ${desktop.userMarkdownTableBackground})`);
     assert(desktop.userMarkdownTableLinkContrast >= 4.5, `user markdown table links should be readable on their background, got contrast ${desktop.userMarkdownTableLinkContrast} (${desktop.userMarkdownTableLinkColor} on ${desktop.userMarkdownTableBackground})`);
@@ -830,20 +836,20 @@ async function main() {
     assert(desktop.citationMessageKey === 'answer-two', `workspace citation lost answer ownership: ${desktop.citationMessageKey}`);
     assert(desktop.citationScopedToSecondAnswer === true, 'duplicate D1 citation selected the wrong answer source strip');
     assert(String(desktop.citationSuccessText || '').includes('Second answer source'), 'MCP citation success path did not open the selected answer source');
-    assert(desktop.citationModalCardBackground === 'rgb(23, 27, 30)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
-    assert(desktop.citationModalBodyBackground === 'rgb(28, 33, 37)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
+    assert(desktop.citationModalCardBackground === 'rgb(30, 34, 43)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
+    assert(desktop.citationModalBodyBackground === 'rgb(28, 32, 41)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
     assert((desktop.citationMetaBackgrounds || []).length > 0, 'citation metadata should render at least one themed row');
-    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(28, 33, 37)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
+    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(28, 32, 41)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
     assert(/D2.*(찾을 수 없|열기 실패)/.test(String(desktop.missingFeedback || '')), `missing Wiki citation feedback changed: ${desktop.missingFeedback}`);
     assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
     assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');
     assert(desktop.desktopRailFocusAfterCollapse === 'openConversationRailBtn', 'desktop rail collapse should move focus to its restore control');
-    assert(desktop.desktopRailFocusAfterReopen === 'toggleConversationRailBtn', 'desktop rail reopen should move focus into the restored rail');
+    assert(desktop.desktopRailFocusAfterReopen === 'threadSearch', 'desktop rail reopen should move focus to the history search');
     assert(desktop.desktopRailExpandedAria === 'true', 'reopened desktop rail trigger should report expanded state');
     assert(desktop.desktopRailQueryWhileCollapsed === 'pasted', 'desktop rail collapse lost the conversation query');
     assert(desktop.contextWarningVisible === true, 'Context trigger should surface model-loading failures');
     assert(desktop.contextWarningDescribed === true, 'Context warning should reference its recovery notice');
-    assert(String(desktop.contextOwnership || '').includes('현재 대화에만'), 'Context ownership guidance is missing');
+    assert(String(desktop.contextOwnership || '').includes('다음 질문부터 적용'), 'Context ownership guidance is missing');
     assert(desktop.adminRecoveryVisible === true, 'Context model failure should reveal Admin recovery');
     assert(desktop.adminRecoveryOpenedConnection === true, 'Context recovery should open Admin connection settings');
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
@@ -851,7 +857,7 @@ async function main() {
     assert(desktop.chatControlsToggleVisible === true, 'chat controls toggle should remain available on wide layout');
 
     const compact = [];
-    for (const width of [900, 760]) {
+    for (const width of [760, 600]) {
       await client.send('Emulation.setDeviceMetricsOverride', {
         width,
         height: 900,
@@ -868,7 +874,7 @@ async function main() {
       assert(result.viewport.width === width && result.viewport.height === 900, `focused viewport changed at ${width}px`);
       assert(result.overflowX === 0, `Horizontal overflow at ${width}px: ${result.overflowX}`);
       assert(result.transcriptHeight >= 460, `Transcript too short at ${width}px: ${result.transcriptHeight}`);
-      assert(result.railPosition === 'fixed', `Conversation rail should be an overlay at ${width}px`);
+      assert(result.railPosition === 'absolute', `Conversation rail should be an overlay at ${width}px`);
       assert(result.railTriggerVisible === true, `Conversation rail trigger should be visible at ${width}px`);
       assert(result.railTriggerWidth <= 96, `Conversation rail trigger is too wide at ${width}px: ${result.railTriggerWidth}`);
       assert(result.railTriggerColor !== 'rgb(255, 255, 255)', `Conversation rail trigger should not use primary-button styling at ${width}px`);
@@ -889,7 +895,7 @@ async function main() {
         attach: result.addTarget,
         sources: result.sourceContextTarget,
         mode: result.modeContextTarget,
-        overflow: result.overflowTarget,
+        expand: result.expandTarget,
         send: result.sendTarget,
         context: result.contextTarget,
         sourceToggle: result.sourceToggleTarget,
@@ -898,11 +904,11 @@ async function main() {
       })) {
         assert(target.width >= 44 && target.height >= 44, `${name} target is too small at ${width}px: ${JSON.stringify(target)}`);
       }
-      for (const target of [...result.contextControlTargets, ...result.overflowControlTargets, ...result.citationModalActionTargets]) {
+      for (const target of [...result.contextControlTargets, ...result.expandControlTargets, ...result.citationModalActionTargets]) {
         assert(target.width >= 44 && target.height >= 44, `opened ${target.name} target is too small at ${width}px: ${JSON.stringify(target)}`);
       }
       assert(result.contextControlTargets.length >= 9, `Context target coverage is incomplete at ${width}px`);
-      assert(result.overflowControlTargets.length >= 1, `Composer overflow target coverage is incomplete at ${width}px`);
+      assert(result.expandControlTargets.length >= 1, `Composer expand target coverage is incomplete at ${width}px`);
       assert(result.citationModalActionTargets.length === 2, `Citation modal action coverage is incomplete at ${width}px`);
       assert(result.addTarget.width >= 44 && result.addTarget.height >= 44, `Attachment target is too small at ${width}px: ${JSON.stringify(result.addTarget)}`);
       assert(result.sendTarget.width >= 44 && result.sendTarget.height >= 44, `Send target is too small at ${width}px: ${JSON.stringify(result.sendTarget)}`);

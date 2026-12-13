@@ -36,6 +36,7 @@ function createMcpProcessHost(dependencies: any = {}) {
   let requestSeq = 0;
   let scopeSeq = 0;
   let configurationRevision = 0;
+  let startupDeferred = false;
   let latestAgenticConfig: any = {};
   let configurationQueue = Promise.resolve();
   let lastServerStatus: any = null;
@@ -243,6 +244,8 @@ function createMcpProcessHost(dependencies: any = {}) {
     if (state !== 'running') return Promise.reject(new Error('mcp_process_host_stopping'));
     latestAgenticConfig = agenticConfig && typeof agenticConfig === 'object' ? agenticConfig : {};
     configurationRevision += 1;
+    startupDeferred = options.deferStart === true && !processState;
+    if (startupDeferred) return Promise.resolve(lastServerStatus);
     return queueConfiguration(latestAgenticConfig, configurationRevision, options);
   }
 
@@ -306,7 +309,19 @@ function createMcpProcessHost(dependencies: any = {}) {
       discoverAll: (callOptions: any = {}) => request(scope, 'discoverAll', {
         options: payloadOptions(callOptions)
       }, operationOptions(callOptions)),
-      status: (callOptions: any = {}) => request(scope, 'status', {}, operationOptions(callOptions)),
+      // The renderer reads status during startup. Polling must not launch an
+      // optional tool process before the first actual request.
+      status: (callOptions: any = {}) => {
+        if (startupDeferred && scope.purpose === 'admin_status' && !processState && !processStarts && !scope.closed) {
+          const mcp = latestAgenticConfig.mcp;
+          const servers = (mcp?.servers || []).map(({ id, title, type, enabled }) => ({
+            id, title, type, enabled, available: false,
+            state: mcp.enabled && enabled ? 'idle' : 'disabled'
+          }));
+          return Promise.resolve({ ok: true, enabled: mcp?.enabled === true, generation: 0, servers });
+        }
+        return request(scope, 'status', {}, operationOptions(callOptions));
+      },
       callTool: (serverId, toolName, args: any = {}, callOptions: any = {}) => request(scope, 'callTool', {
         serverId,
         toolName,

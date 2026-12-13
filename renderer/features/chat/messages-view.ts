@@ -27,7 +27,7 @@ function createChatMessagesView({
   knowledgePorts,
   showNotice: showChatNotice
 }) {
-  const sourcesView = createChatSourcesView();
+  const sourcesView = createChatSourcesView(knowledgePorts.openKnowledgeDoc);
   const messageModels = new WeakMap();
   let latestCitationRequest = 0;
   const { pendingMessagesForThread } = history;
@@ -407,7 +407,7 @@ function createChatMessagesView({
     const id = chatMessageKey(msg, index);
     // History rows are reused during streaming. Do not repeatedly scan their
     // markdown, thinking and RAG traces for each token of the current answer.
-    const inputs = [id, msg.role, msg.content, msg.created_at, msg.streaming,
+    const inputs = [id, msg.role, msg.content, msg.model, msg.created_at, msg.streaming,
       msg.metadata_json, msg.metadata, msg.rag_trace, msg.attachments, msg.pendingAttachmentTexts,
       msg.thinking, msg.reasoning, msg.reasoning_content, msg.thinking_content,
       msg.agentic_events, msg.agentic_trace, msg.citation_audit];
@@ -418,6 +418,7 @@ function createChatMessagesView({
     const model = {
       id,
       ...presentation,
+      model: String(msg.model || msg.metadata_json?.model || msg.metadata?.model || ''),
       created_at: msg.created_at,
       streaming: Boolean(msg.streaming),
       citations: presentation.role === 'assistant' ? buildRagCitationMap(ragTrace, msg.content) : {}
@@ -497,6 +498,7 @@ function createChatMessagesView({
   function closeChatCitationModal() {
     const modal = document.getElementById('chatCitationModal');
     if (!modal) return;
+    modal.close();
     modal.querySelectorAll('[data-chat-citation-markdown]').forEach((host) => {
       if (window.ChatMarkdownViewer?.unmountMarkdown) {
         window.ChatMarkdownViewer.unmountMarkdown(host);
@@ -534,20 +536,21 @@ function createChatMessagesView({
     }
     const sourceLabel = hasExcerpt ? '답변 당시 근거' : pathValue ? '현재 Wiki 본문' : 'MCP 출처 정보';
     const revision = hasExcerpt && pathValue && citation.wiki_revision > 0 ? ` · Wiki v${citation.wiki_revision}` : '';
-    const modal = document.createElement('div');
+    const modal = document.createElement('dialog');
     modal.id = 'chatCitationModal';
     modal.className = 'knowledge-modal-backdrop chat-citation-backdrop';
+    modal.setAttribute('aria-labelledby', 'chatCitationTitle');
     modal.innerHTML = `
-      <section class="knowledge-modal-card chat-citation-modal-card" role="dialog" aria-modal="true" aria-label="${escAttr(`${citationId} 근거 문서`)}" tabindex="-1">
+      <section class="knowledge-modal-card chat-citation-modal-card">
         <div class="chat-citation-modal-head">
           <div>
             <p class="eyebrow">${esc(citationId)} · ${esc(sourceLabel)}${esc(revision)}</p>
-            <h2>${esc(title)}</h2>
+            <h2 id="chatCitationTitle">${esc(title)}</h2>
             <p class="chat-source-feedback warning" data-chat-citation-notice role="status" hidden></p>
           </div>
           <div class="toolbar wrap">
             ${pathValue ? `<button type="button" class="secondary" data-chat-citation-open-doc="${escAttr(pathValue)}">현재 Wiki 열기</button>` : ''}
-            <button type="button" class="secondary" data-chat-citation-close>닫기</button>
+            <button type="button" class="secondary" data-chat-citation-close autofocus>닫기</button>
           </div>
         </div>
         <div class="knowledge-modal-body chat-citation-modal-body">
@@ -599,14 +602,20 @@ function createChatMessagesView({
         openDocButton.disabled = false;
       }
     });
-    const modalCard = modal.querySelector('.chat-citation-modal-card');
-    if (modalCard && typeof modalCard.focus === 'function') {
-      try {
-        modalCard.focus({ preventScroll: true });
-      } catch {
-        modalCard.focus();
+    modal.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeChatCitationModal();
+    });
+    modal.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const first = modal.querySelector('.chat-citation-modal-head button:enabled');
+      const last = modal.querySelector('.chat-citation-details summary');
+      if (event.target === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
       }
-    }
+    });
+    modal.showModal();
   }
 
   async function handleChatCitationClick(event) {
@@ -615,6 +624,8 @@ function createChatMessagesView({
     const citationId = normalizeRagCitationId(detail.citationId || detail.citation?.citation_id);
     const citation = detail.citation && typeof detail.citation === 'object' ? detail.citation : null;
     const messageKey = String(detail.messageKey || '').trim();
+    if (citation?.packed_excerpt && !detail.showDetail && window.innerWidth >= 1300 &&
+      !document.getElementById('workspaceSourcesPanel')?.hidden && sourcesView.reveal(messageKey, citationId)) return;
     revealChatCitationSource(citationId, messageKey);
     if (!citationId || !citation) {
       setChatCitationFeedback(citationId, '근거 정보를 찾을 수 없습니다.', 'warning', messageKey);

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electronPath = require('electron');
+const { replyCodexText, replyIfWorkspaceMemorySummary } = require('./fixtures/codex-responses');
 const {
   assert,
   sleep,
@@ -63,7 +64,9 @@ function createFakeUpstreamServer() {
         body = null;
       }
 
-      if (req.method === 'POST' && String(req.url || '').includes('/v1/chat/completions')) {
+      const responses = String(req.url || '').endsWith('/responses');
+      if (req.method === 'POST' && (responses || String(req.url || '').includes('/v1/chat/completions'))) {
+        if (responses && replyIfWorkspaceMemorySummary(body, res)) return;
         const request = { url: req.url, headers: req.headers, body, raw };
         requests.push(request);
         for (let index = waiters.length - 1; index >= 0; index -= 1) {
@@ -72,6 +75,20 @@ function createFakeUpstreamServer() {
           if (requests.length < expectedCount) continue;
           waiters.splice(index, 1);
           waiter.resolve(requests[expectedCount - 1] || request);
+        }
+        if (responses) {
+          const probe = JSON.stringify(body.input).includes('Workspace focus probe');
+          if (!probe) return replyCodexText(res, 'image smoke ok');
+          // Keep the final event pending while checking the next draft and input focus.
+          replyCodexText({
+            writeHead: (...args) => res.writeHead(...args),
+            write: (chunk) => {
+              if (chunk.startsWith('event: response.completed')) heldStreams.push({ response: res, finalEvent: chunk });
+              else res.write(chunk);
+            },
+            end() {}
+          }, 'workspace focus smoke ok');
+          return;
         }
         if (body?.stream === true) {
           const requestText = JSON.stringify(body?.messages || []);
@@ -150,6 +167,7 @@ function releaseHeldStreams(fakeUpstream) {
   const streams = Array.isArray(fakeUpstream?.heldStreams) ? fakeUpstream.heldStreams.splice(0) : [];
   streams.forEach((held) => {
     const response = held?.response || held;
+    if (!response.writableEnded && held?.finalEvent) response.write(held.finalEvent);
     if (!response.writableEnded && held?.id) {
       response.write(`data: ${JSON.stringify({
         id: held.id,
@@ -209,28 +227,30 @@ function closeFakeUpstreamServer(fakeUpstream) {
 
 function summarizeUpstreamRequest(request) {
   const payload = request?.body || {};
-  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const messages = Array.isArray(payload.input) ? payload.input : payload.messages || [];
+  const isImage = (part) => part?.type === 'image_url' || part?.type === 'input_image';
+  const isText = (part) => part?.type === 'text' || part?.type === 'input_text';
   const userMessages = messages.filter((message) => message && message.role === 'user');
   const user = [...userMessages].reverse().find((message) => {
     const content = message?.content;
-    return Array.isArray(content) && content.some((part) => part && part.type === 'image_url');
+    return Array.isArray(content) && content.some(isImage);
   }) || userMessages[userMessages.length - 1] || {};
   const content = user.content;
   const parts = Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }];
   const text = parts
-    .filter((part) => part && part.type === 'text')
+    .filter(isText)
     .map((part) => String(part.text || ''))
     .join('\n');
   const imageUrls = parts
-    .filter((part) => part && part.type === 'image_url')
-    .map((part) => String(part.image_url?.url || ''));
+    .filter(isImage)
+    .map((part) => String(part.image_url?.url || part.image_url || ''));
   return {
     url: String(request?.url || ''),
     model: String(payload.model || ''),
     stream: Boolean(payload.stream),
     toolCount: Array.isArray(payload.tools) ? payload.tools.length : 0,
     userContentIsArray: Array.isArray(content),
-    textPartCount: parts.filter((part) => part && part.type === 'text').length,
+    textPartCount: parts.filter(isText).length,
     imagePartCount: imageUrls.length,
     hasPrompt: text.includes('Please inspect attachments'),
     hasFocusPrompt: text.includes('Workspace focus probe'),
@@ -426,11 +446,11 @@ function buildWorkspaceFocusAfterExpression() {
       await wait(100);
       const prompt = document.getElementById('chatPrompt');
       const focusProbe = document.createElement('div');
-      focusProbe.style.boxShadow = 'var(--v3-focus-ring)';
+      focusProbe.style.outline = '2px solid var(--v3-accent-strong)';
       focusProbe.style.position = 'fixed';
       focusProbe.style.visibility = 'hidden';
       document.body.appendChild(focusProbe);
-      const expectedFocusRing = window.getComputedStyle(focusProbe).boxShadow;
+      const expectedFocusRing = window.getComputedStyle(focusProbe).outline;
       focusProbe.remove();
       return {
         ok: document.getElementById('sendChatBtn')?.textContent?.trim() === '보내기',
@@ -440,10 +460,10 @@ function buildWorkspaceFocusAfterExpression() {
         readOnly: Boolean(prompt?.readOnly),
         value: prompt?.value || '',
         boxShadow: prompt ? window.getComputedStyle(prompt).boxShadow : '',
-        focusVisible: Boolean(prompt?.matches?.(':focus-visible')),
+        focusVisible: Boolean((prompt?.shadowRoot?.activeElement || prompt)?.matches(':focus-visible')),
         composerFocusWithin: Boolean(prompt?.closest?.('.composer-shell')?.matches?.(':focus-within')),
-        composerBoxShadow: prompt?.closest?.('.composer-shell')
-          ? window.getComputedStyle(prompt.closest('.composer-shell')).boxShadow
+        composerOutline: prompt?.closest?.('.composer-shell')
+          ? window.getComputedStyle(prompt.closest('.composer-shell')).outline
           : '',
         expectedFocusRing
       };
@@ -713,7 +733,7 @@ async function main() {
       assert(String(result.chipText || '').includes('paste-smoke.txt'), `pasted text filename should be visible: ${result.chipText}`);
       const upstreamRequest = await waitForUpstreamRequest(fakeUpstream, 30000);
       const upstreamSummary = summarizeUpstreamRequest(upstreamRequest);
-      assert(upstreamSummary.url.includes('/v1/chat/completions'), `expected upstream chat completion request: ${JSON.stringify(upstreamSummary)}`);
+      assert(['/responses', '/v1/chat/completions'].some((suffix) => upstreamSummary.url.endsWith(suffix)), `expected upstream generation request: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.model === 'gpt-4o-mini', `expected smoke model in upstream payload: ${JSON.stringify(upstreamSummary)}`);
       // The provider collects upstream SSE even when the renderer requests a non-stream reply.
       assert(upstreamSummary.stream === true, `expected streaming upstream transport: ${JSON.stringify(upstreamSummary)}`);
@@ -745,9 +765,9 @@ async function main() {
       assert(focusAfter.disabled === false && focusAfter.readOnly === false, `workspace prompt should be editable after request release: ${JSON.stringify(focusResult)}`);
       assert(focusAfter.value === 'draft while response finishes', `workspace draft should survive history refresh: ${JSON.stringify(focusResult)}`);
       assert(focusAfter.focusVisible === true && focusAfter.composerFocusWithin === true, `focused workspace prompt should own the composer focus state: ${JSON.stringify(focusResult)}`);
-      assert(focusAfter.composerBoxShadow === focusAfter.expectedFocusRing, `focused workspace composer should expose the design-token focus ring: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.composerOutline === focusAfter.expectedFocusRing, `focused workspace composer should expose the design-token focus ring: ${JSON.stringify(focusResult)}`);
       await client.send('Emulation.setDeviceMetricsOverride', {
-        width: 900,
+        width: 760,
         height: 800,
         deviceScaleFactor: 1,
         mobile: false
@@ -776,7 +796,7 @@ async function main() {
       assert(agenticResult.imageChips === 1, `expected 1 agentic pasted image chip, got ${agenticResult.imageChips}: ${agenticResult.chipText}`);
       const agenticRequest = await waitForUpstreamRequestCount(fakeUpstream, 3, 45000);
       const agenticSummary = summarizeUpstreamRequest(agenticRequest);
-      assert(agenticSummary.url.includes('/v1/chat/completions'), `expected agentic upstream chat completion request: ${JSON.stringify(agenticSummary)}`);
+      assert(['/responses', '/v1/chat/completions'].some((suffix) => agenticSummary.url.endsWith(suffix)), `expected agentic upstream generation request: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.model === 'gpt-4o-mini', `expected agentic smoke model in upstream payload: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.stream === true, `expected agentic stream upstream payload: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.userContentIsArray === true, `agentic image attachment should send multi-part user content: ${JSON.stringify(agenticSummary)}`);

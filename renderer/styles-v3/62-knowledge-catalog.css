@@ -1,8 +1,8 @@
 /* Living Catalog — the Knowledge surface is a library first, editor second. */
 #view-knowledge .knowledge-shell-header {
   height: auto;
-  min-height: 52px;
-  padding: 7px 16px;
+  min-height: 46px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--knowledge-line);
 }
 
@@ -15,7 +15,7 @@
 #view-knowledge .knowledge-shell-title h1 {
   margin: 0;
   color: var(--knowledge-text);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 650;
   line-height: 1.2;
   letter-spacing: -0.025em;
@@ -330,7 +330,7 @@
 #view-knowledge .knowledge-collection-nav-item.active {
   color: var(--knowledge-text);
   background: var(--knowledge-accent-soft);
-  box-shadow: inset 2px 0 var(--knowledge-accent);
+  font-weight: 650;
 }
 
 #view-knowledge .knowledge-library-nav-item.active .wiki-ui-icon,
@@ -537,6 +537,29 @@
 
 #view-knowledge .knowledge-detail {
   background: var(--knowledge-reader);
+}
+
+#view-knowledge .knowledge-detail-host { container: knowledge-detail / inline-size; }
+#view-knowledge .knowledge-split-reader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+#view-knowledge .knowledge-split-reader > .knowledge-catalog { display: none; }
+
+@container knowledge-detail (min-width: 1020px) {
+  #view-knowledge .knowledge-stage-body[data-context-layout='drawer'] .knowledge-split-reader {
+    grid-template-columns: minmax(0, 1fr) 45%;
+  }
+  #view-knowledge .knowledge-stage-body[data-context-layout='drawer'] .knowledge-split-reader > .knowledge-catalog { display: grid; }
+  #view-knowledge .knowledge-split-reader .wiki-document-canvas {
+    min-width: 0;
+    border-inline-start: 1px solid var(--knowledge-line);
+    background: var(--v3-surface-soft);
+  }
+  #view-knowledge .knowledge-split-reader .knowledge-catalog-row.active { background: var(--sidebar-accent); color: var(--accent-foreground); }
+  #view-knowledge .knowledge-split-reader .wiki-page-header { flex-wrap: wrap; gap: 10px; }
 }
 
 #view-knowledge .knowledge-catalog {
@@ -755,7 +778,7 @@
   color: var(--knowledge-text-soft);
   cursor: pointer;
   outline: none;
-  height: 40px;
+  height: 34px;
 }
 
 #view-knowledge .knowledge-catalog-row:hover,
@@ -1191,7 +1214,7 @@
 
 #view-knowledge .wiki-page-title-block h2 {
   font-family: var(--v3-font-ui);
-  font-size: 22px;
+  font-size: 17px;
   font-weight: 650;
   line-height: 1.35;
   overflow-wrap: anywhere;

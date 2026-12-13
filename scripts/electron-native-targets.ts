@@ -12,14 +12,6 @@ export function normalizeArch(raw: unknown): string {
   return 'unknown';
 }
 
-export function pickLanceNativePackage(platform: string, arch: string): string | null {
-  if (platform === 'win32' && arch === 'x64') return '@lancedb/lancedb-win32-x64-msvc';
-  if (platform === 'win32' && arch === 'arm64') return '@lancedb/lancedb-win32-arm64-msvc';
-  if (platform === 'linux' && arch === 'x64') return '@lancedb/lancedb-linux-x64-gnu';
-  if (platform === 'linux' && arch === 'arm64') return '@lancedb/lancedb-linux-arm64-gnu';
-  return null;
-}
-
 const RIPGREP_TARGETS = new Set([
   '@vscode/ripgrep-darwin-arm64',
   '@vscode/ripgrep-darwin-x64',

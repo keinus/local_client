@@ -82,7 +82,7 @@ async function main() {
     await writeActiveWikiSearchManifest(dataRoot, 1, config, { projectionHash: 'fixture' });
     await finalizeWikiSearchGeneration(dataRoot, 1, config, { optimize: true });
 
-    const filter = "status = 'active' AND layer = 'wiki' AND array_has_any(tags, ['search'])";
+    const filter = "status = 'active' AND layer = 'wiki' AND EXISTS (SELECT 1 FROM json_each(tags) WHERE value='search')";
     const bm25 = await searchWikiBm25Chunks(dataRoot, 'alpha bravo', {
       tableName: created.names.chunks,
       filter,

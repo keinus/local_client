@@ -159,7 +159,7 @@ function main() {
   assert(/function\s+resolveAgenticModelSelection/.test(agenticWorkspaceSource), 'Agentic model selection resolver missing');
   assert(!/capable\[0\]\?\.id\s*\|\|\s*configured/.test(modelsSource), 'Agentic default must not fall back to an explicitly unsupported configured model');
   assert(/agenticCommandMenuOpen:\s*false/.test(stateSource), 'Agentic command menu state missing');
-  assert(/AGENTIC_COMMAND_MENU_ITEMS/.test(agenticViewSource), 'Agentic command menu definition missing');
+  assert(/function\s+agenticCommandOptions\(/.test(transcriptSource), 'Shared Agentic command menu definition missing');
   assert(/function\s+agenticCommandFromPrompt/.test(transcriptSource), 'Agentic renderer command parser missing');
   assert(/function\s+renderAgenticCommandBadge/.test(transcriptSource), 'Agentic command badge renderer missing');
   assert(/function\s+renderAgenticCommandMenu/.test(agenticViewSource), 'Agentic plus command menu renderer missing');
@@ -313,8 +313,8 @@ function main() {
   assert(/renderAgenticCommandMenu\(!context\.hasWorkspace[^\n]*context\.inputBlocked\s*&&\s*!context\.canFollowUp/.test(viewSource), 'Agentic command menu should stay available when the active composer accepts follow-ups');
   assert(/data-agentic-command-menu-action="attach"/.test(agenticViewSource), 'Agentic command menu should include file attachment action');
   assert(/data-agentic-command-menu-action="command"/.test(agenticViewSource), 'Agentic command menu should include command actions');
-  assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(agenticViewSource), 'Agentic command menu items should carry command ids');
-  assert(/플랜/.test(agenticViewSource) && /디자인/.test(agenticViewSource) && /MISRA/.test(agenticViewSource) && /리뷰/.test(agenticViewSource) && /디버그/.test(agenticViewSource) && /분담/.test(agenticViewSource), 'Agentic command menu labels missing');
+  assert(/data-agentic-command="\$\{escAttr\(command\)\}"/.test(agenticViewSource), 'Agentic command menu items should carry command ids');
+  assert(agenticViewSource.includes('agenticCommandOptions().map(') && ['Goal', '문서정리', '플랜', '구현', '디버그', '리뷰', '분담', '디자인', 'MISRA'].every(label => transcriptSource.includes(label)), 'Agentic command menu must use all shared slash commands');
   assert(/misra:\s*'\/misra'/.test(transcriptSource), 'Agentic MISRA command token missing');
   assert(/actions\.applyCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
   assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');

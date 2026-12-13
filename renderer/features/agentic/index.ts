@@ -24,7 +24,6 @@ function createAgenticFeature(dependencies: any = {}) {
     getMarkdownViewer,
     showNotice,
     setView,
-    renderViews,
     updateView,
     resizePromptElement,
     conversationFindState,
@@ -339,7 +338,6 @@ function createAgenticFeature(dependencies: any = {}) {
       readStoragePreference
     },
     events: { mergeAgenticFinalEventList },
-    renderViews,
     updateView,
     scrollMaxTop,
     scrollDistanceFromBottom

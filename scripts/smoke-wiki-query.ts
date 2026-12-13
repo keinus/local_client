@@ -108,7 +108,7 @@ async function main() {
       tags: ['layer-filter']
     }, config);
     const rebuild = await rebuildWikiSearchIndex(dataRoot, {}, config);
-    assert(rebuild.ok, 'search index rebuild should prepare LanceDB hybrid retrieval');
+    assert(rebuild.ok, 'search index rebuild should prepare SQLite hybrid retrieval');
     const vectorDrain = await retrySearchIndexQueue(dataRoot, { limit: 100 }, config);
     assert(vectorDrain.ok && vectorDrain.remaining === 0,
       `search vector drain should complete the lexical-first rebuild: ${JSON.stringify(vectorDrain)}`);
@@ -161,7 +161,7 @@ async function main() {
       debug: true
     }, config);
     assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
-    assert(stixDebug.debug?.backend === 'lance_hybrid', 'debug search should identify the LanceDB backend');
+    assert(stixDebug.debug?.backend === 'sqlite_hybrid', 'debug search should identify the LanceDB backend');
     assert(Number(stixDebug.debug?.timings?.bm25_ms || 0) >= 0, 'debug search should expose BM25 timing');
     const lexicalDebug = await searchWikiDocs(dataRoot, {
       query: 'alpha bridge beacon',

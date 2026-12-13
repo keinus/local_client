@@ -17,11 +17,40 @@ const snapshotExpression = `(() => {
 async function main() {
   const h = await createHarness('chat-usability');
   const { client } = h;
+  async function ensureHistoryOpen() {
+    if (await client.evaluate("document.getElementById('workspaceConversationRail').inert")) {
+      await click(client, '#openConversationRailBtn');
+    }
+  }
   const measurements = [];
   const checks = [];
   try {
     assert(longDraft.length === 327 && longDraft.split('\n').length === 16, 'baseline draft fixture changed');
     await h.seed(fixture);
+    await viewport(client, 390, 844);
+    await waitFor(client, "document.querySelector('#sideNav').inert");
+    await click(client, '#openNavBtn');
+    await key(client, 'Tab');
+    assert(await client.evaluate("document.querySelector('.main-panel').inert && document.activeElement.closest('#sideNav')!==null"), 'Tab escaped the open primary navigation');
+    await key(client, 'Escape');
+    await waitFor(client, "document.activeElement.id==='openNavBtn' && !document.querySelector('.main-panel').inert");
+    await key(client, 'Tab', 8);
+    assert(await client.evaluate("!document.activeElement.closest('#sideNav')"), 'Shift+Tab reached hidden navigation');
+    await viewport(client, 1440, 900);
+    await waitFor(client, "!document.querySelector('#sideNav').inert");
+    await click(client, '#toggleWorkspaceChatControlsBtn');
+    await click(client, '.chat-advanced-settings summary');
+    assert(await client.evaluate(`(() => {
+      const switches=['sessionStream','sessionRagEnabled'].map(id=>document.getElementById(id));
+      return switches.every(el=>el.getAttribute('role')==='switch')
+        && switches[0].offsetWidth===switches[1].offsetWidth;
+    })()`), 'Chat switches must share size and semantics');
+    const streaming = await client.evaluate("document.querySelector('#sessionStream').checked");
+    await click(client, '#sessionStream');
+    assert(await client.evaluate("document.querySelector('#sessionStream').checked") !== streaming, 'Stream switch did not toggle');
+    await click(client, '#sessionStream');
+    await key(client, 'Escape');
+    checks.push('Primary navigation isolates focus at 390px and releases it on resize; chat switches share semantics and sizing');
     for (const theme of ['dark', 'light']) {
       await click(client, '[data-theme-choice="' + theme + '"]');
       for (const [width, height] of [
@@ -32,13 +61,13 @@ async function main() {
         await waitFor(client,"document.getElementById('chatMessages').scrollTop<=1 && document.querySelector('.message.user').getBoundingClientRect().height<=80",5000);
         const result = await client.evaluate(snapshotExpression);
         measurements.push({ theme, width, height, ...result });
-        const expectedWidth = result.answer.width - 2 * result.inset;
-        assert(Math.abs(result.prose.x-result.composer.x) <= 1 && Math.abs(result.composer.x-result.answer.x-result.inset) <= 1, 'Reading/composer axis mismatch: ' + JSON.stringify(result));
+        const expectedWidth = Math.min(880, result.answer.width - 2 * result.inset);
+        assert(Math.abs(result.prose.x-result.composer.x) <= 1 && Math.abs(result.composer.x-result.answer.x-(result.answer.width-expectedWidth)/2) <= 1, 'Reading/composer axis mismatch: ' + JSON.stringify(result));
         assert(Math.abs(result.composer.width - expectedWidth) <= 1
           && result.prose.width >= expectedWidth - 40 && result.prose.width <= expectedWidth && !result.bodyOverflow,
         `Reading/composer width at ${width}px: ${result.prose.width}/${result.composer.width}, expected ${expectedWidth}px without overflow`);
         const typography = await client.evaluate(`({size:getComputedStyle(document.querySelector('.message.assistant .message-body > p')).fontSize,userHeight:document.querySelector('.message.user').getBoundingClientRect().height})`);
-        assert(typography.size === '15px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
+        assert(typography.size === '14px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
         await h.capture('reading-' + theme + '-' + width);
       }
       const palette = await client.evaluate(`(() => {
@@ -50,7 +79,7 @@ async function main() {
       assert(new Set(palette.map((row) => row.color)).size >= 3 && palette.every((row) => row.contrast >= 4.5), 'Code palette: ' + JSON.stringify(palette));
       measurements.push({ theme, palette });
     }
-    checks.push('Both themes: 15px body and prose/composer aligned to the central grid, compact question, syntax contrast');
+    checks.push('Both themes: 14px body and prose/composer aligned to the central grid, compact question, syntax contrast');
     await click(client, '[data-theme-choice="dark"]');
     await viewport(client,1440,900);
     await client.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCode=text;}}});true;");
@@ -118,11 +147,11 @@ async function main() {
     await client.evaluate("(() => {const p=document.getElementById('chatPrompt');p.setSelectionRange(7,19,'backward');p.scrollTop=50;p.dispatchEvent(new Event('select'));document.getElementById('chatMessages').scrollTop=120;return true;})()");
     await sleep(100);
     const saved=await client.evaluate(snapshotExpression);
-    await click(client,'#openConversationRailBtn');
+    await ensureHistoryOpen();
     await click(client,'[data-thread-id="thread-usability-b"]');
     assert(await client.evaluate("document.getElementById('chatPrompt').value==='' && window.__chatSmokeRender.snapshot().draft.attachments.length===0 && document.getElementById('chatSystemMessage').hidden"),'Draft/notice leaked across threads');
     await input(client,'#chatPrompt','대화 B의 질문');
-    await click(client,'#openConversationRailBtn');
+    await ensureHistoryOpen();
     await click(client,'[data-thread-id="thread-usability-a"]');
     const restored=await client.evaluate(snapshotExpression);
     assert(restored.text===saved.text && restored.thread.draft.attachments.length===4 && JSON.stringify(restored.selection)===JSON.stringify(saved.selection),'Thread draft restoration: '+JSON.stringify(restored));
@@ -144,11 +173,11 @@ async function main() {
     await click(client,'[data-knowledge-handoff="chat"]');
     await waitFor(client,"document.body.dataset.activeView==='workspace'");
     assert(await client.evaluate("document.getElementById('chatPrompt').value.includes('이 자료의 핵심을 설명해줘.') && window.__chatSmokeRender.snapshot().threadId!=='thread-usability-a'"),'Knowledge handoff overwrote the existing draft');
-    await click(client,'#openConversationRailBtn');
+    await ensureHistoryOpen();
     await click(client,'[data-thread-id="thread-usability-a"]');
     assert(await client.evaluate("document.getElementById('chatPrompt').value")===longDraft,'Knowledge handoff lost previous draft: '+JSON.stringify(await client.evaluate('window.__chatSmokeRender.snapshot()')));
     await click(client,'#newConversationBtn');
-    await click(client,'#openConversationRailBtn');
+    await ensureHistoryOpen();
     assert(await client.evaluate("document.querySelector('[data-thread-id=\"thread-usability-a\"]').textContent.includes('작성 중')"),'Draft-only navigation missing');
     await key(client,'Escape');
     await input(client,'#chatPrompt','전송할 질문');
@@ -195,7 +224,7 @@ async function main() {
     await client.send('HeapProfiler.collectGarbage');
     measurements.push({largeInput:{frameTimes:await client.evaluate('window.__inputFrameTimes'),heapBefore,heapPeak,heapAfter:await client.send('Runtime.getHeapUsage')}});
     checks.push('Actual 8KiB/128KiB input with per-thread attachments retained: no text loss or layout overflow; frame timing and heap recorded');
-    await click(client,'#openConversationRailBtn');
+    await ensureHistoryOpen();
     await click(client,'[data-thread-id="thread-usability-a"]');
     await waitFor(client,"document.body.dataset.activeView==='workspace' && window.__chatSmokeRender.snapshot().threadId==='thread-usability-a' && window.__chatSmokeRender.snapshot().draft.attachments.length===4");
     await click(client,'#chatAttachmentPreview [data-chat-attachments-toggle]');

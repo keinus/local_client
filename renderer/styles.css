@@ -2914,8 +2914,14 @@ select:focus {
   transition: opacity 150ms ease;
 }
 
-.markdown-viewer :is(h1, h2, h3, h4, h5, h6):hover .markdown-anchor {
+.markdown-viewer :is(h1, h2, h3, h4, h5, h6):hover .markdown-anchor,
+.markdown-anchor:focus-visible {
   opacity: 1;
+}
+
+.markdown-anchor:focus-visible {
+  color: var(--v3-accent-strong);
+  transition: none;
 }
 
 .message.user .markdown-anchor {
