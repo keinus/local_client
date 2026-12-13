@@ -1,4 +1,4 @@
-const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked, agenticDiffPlacement } = require('./layout');
 const { rememberAgenticUserInput, handleAgenticQuestionStep } = require('./user-input');
 
 const toggleBoundHosts = new WeakSet();
@@ -179,16 +179,14 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       const filePath = reviewFile.dataset.agenticReviewFile;
       const file = state.agenticGitStatus?.files?.find(row => row.path === filePath);
       if (!workspaceId || !filePath || !file) return;
-      const mode = agenticLayoutMode();
-      const center = mode === 'desktop' || mode.startsWith('portrait') || (mode === 'compact' && !agenticHistoryDocked());
-      const inline = !center && mode !== 'ultrawide';
-      const nextPath = inline && state.agenticGitDiffPath === filePath ? '' : filePath;
+      const placement = agenticDiffPlacement(agenticLayoutMode());
+      const nextPath = placement === 'inline' && state.agenticGitDiffPath === filePath ? '' : filePath;
       state.agenticReviewDiffPath = nextPath;
       state.agenticGitDiffPath = nextPath;
       if (nextPath) {
         state.agenticGitScope = file.staged && (!file.unstaged || state.agenticGitScope === 'staged') ? 'staged' : 'unstaged';
       }
-      if (center) {
+      if (placement === 'center') {
         state.agenticWorkInspectorOpen = false;
         actions.openGitDiff(filePath, state.agenticGitScope);
         void actions.refreshAgenticGit({ background: true, diffOnly: true });
@@ -296,7 +294,9 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       event.stopPropagation();
       if (gitDetailsButton.disabled) return;
       state.agenticWorkInspectorOpen = false;
-      actions.selectCenterView('changes', true);
+      const path = gitDetailsButton.dataset.agenticGitDetails;
+      if (path) actions.openGitDiff(path, state.agenticGitScope);
+      else actions.selectCenterView('changes', true);
       return;
     }
     const gitRefreshButton = target?.closest?.('[data-agentic-git-refresh]');
@@ -522,6 +522,19 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
         return;
       }
       if (event.key === 'Tab') trapAgenticDrawerFocus(event, sshSheet.querySelector('.agentic-ssh-prompt') || sshSheet);
+      return;
+    }
+    if (state.agenticWorkspaceId && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+        !event.defaultPrevented && !state.agenticWorkInspectorOpen && ['KeyI', 'KeyK'].includes(event.code)) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (event.code === 'KeyI') {
+        host.querySelector('#newAgenticConversationBtn')?.click();
+      } else {
+        const toggle = document.getElementById('agenticTaskInboxToggle');
+        if (toggle?.getAttribute('aria-expanded') !== 'true') toggle?.click();
+        queueMicrotask(() => host.querySelector('[data-agentic-task-search]')?.focus());
+      }
       return;
     }
     if (actions.handleSlashKeydown?.(event)) return;

@@ -237,6 +237,7 @@ function createAgenticFeature(dependencies: any = {}) {
 
   view = createAgenticView({
     executionLogView,
+    getAppApi,
     state,
     composerState,
     transcript,

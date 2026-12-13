@@ -319,6 +319,7 @@
 }
 
 /* Agentic history and review are independent columns on a wide window. */
+#view-agentic { --conversation-input: var(--card); }
 #view-agentic .agentic-focused-workspace,
 #view-agentic .agentic-focused-workspace.inspector-collapsed {
   --history-track: 0px;

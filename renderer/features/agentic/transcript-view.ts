@@ -321,8 +321,10 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     });
     const calls = group.calls;
     const failed = calls.filter((entry) => entry.status === 'failed').length;
+    const tool = items.find(item => item.segment.tool)?.segment.tool;
     const tone = status === 'completed' ? 'good' : 'warning';
     const summary = `<span class="agentic-segment-summary-row">
+      ${tool ? `<span class="agentic-activity-tool">${esc(tool)}</span>` : ''}
       <span class="agentic-segment-title">${calls.length ? `활동 ${esc(calls.length)}개` : '응답 분석'}</span>
       <span class="pill ${escAttr(tone)}">${esc(agenticActivityStatusLabels[status])}</span>
       ${calls.length ? `<span class="pill ${failed ? 'danger' : 'subtle'}">실패 ${esc(failed)}건</span>` : ''}
@@ -496,7 +498,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
         <article class="agentic-transcript-segment agentic-segment-reasoning" ${attrs}>
           <details class="message-think-details">
             <summary class="message-think-summary">
-              <span class="message-think-title">${esc(title)}</span>
+              <span class="message-think-title" title="${escAttr(title)}">추론 과정</span>
               <span class="message-think-summary-spacer"></span>
               ${streaming ? '<span class="message-think-state">streaming</span>' : ''}
             </summary>
@@ -802,7 +804,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       ` : ''}
       ${renderAssistant ? `<article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
         <span class="message-meta">
-          <span class="message-role" title="${escAttr(formatTime(run?.updatedAt || run?.completedAt || time))}">Agent</span>
+          <span class="message-role" title="${escAttr(formatTime(run?.updatedAt || run?.completedAt || time))}">Agentic</span>
           ${run.model ? `<span data-agentic-response-model title="${escAttr(run.model)}">${esc(run.model)}</span>` : ''}
           ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
         </span>
@@ -1268,7 +1270,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       box.innerHTML = messages.length
         ? messages.map((message) => {
             const role = message.role === 'user' ? 'user' : 'assistant';
-            const roleName = role === 'user' ? '사용자' : 'Agent';
+            const roleName = role === 'user' ? '사용자' : 'Agentic';
             const streaming = message.streaming ? '<span class="message-streaming">스트리밍</span>' : '';
             return `
               <article class="message ${role}">

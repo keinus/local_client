@@ -61,9 +61,9 @@ async function main() {
         await waitFor(c, `(() => {const rows=document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');const result=rows[rows.length-1];return Math.abs(result.getBoundingClientRect().top-document.getElementById('agenticMessages').getBoundingClientRect().top)<=2;})()`);
         const m = await metrics();
         const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,width:e.getBoundingClientRect().width};})()`);
-        const expectedInset = Math.max(16, Math.min(m.stage.width * 0.03, 32), (m.stage.width - 960) / 2);
+        const expectedInset = Math.max(16, Math.min(w * .03, m.stage.width * .06, 44), (m.stage.width - 810) / 2);
         const expectedWidth = m.stage.width - 2 * expectedInset;
-        assert(reading.size === '14px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
+        assert(reading.size === '16px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
           `Reading width at ${w}px: ` + JSON.stringify({m,reading}));
         assert(Math.abs(m.composer.width - expectedWidth) <= 1 && Math.abs(reading.width - expectedWidth) <= 2
           && Math.abs(m.composer.left - m.stage.left - expectedInset) <= 1,
@@ -72,7 +72,7 @@ async function main() {
         await h.capture(`reading-${theme}-${w}`);
       }
     }
-    checks.push('Both themes: 14px body and aligned prose/composer with a 960px width limit and no page overflow');
+    checks.push('Both themes: 16px body and aligned prose/composer with an 810px width limit and no page overflow');
     await viewport(c,1280,720);
     await input(c,'#agenticTaskPrompt',longDraft);
     const files = ['review.txt','sample.ts','notes.md','extra.txt'].map((name,i) => {
@@ -211,6 +211,9 @@ async function main() {
     })()`);
     assert(detailContrast.every(value=>value>=4.5),'Light diff contrast: '+JSON.stringify(detailContrast));
     await h.capture('git-review');
+    assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector should be open by default');
+    await click(c,'#agenticInspectorToggle');
+    assert(await c.evaluate("document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector did not collapse with its header toggle');
     await click(c,'#agenticInspectorToggle');
     assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert"), 'Desktop inspector did not open');
     await click(c,'#agenticWorkInspector [data-agentic-inspector-toggle]');

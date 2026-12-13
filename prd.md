@@ -6,8 +6,8 @@
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.5`
-- 문서 기준일: `2026-11-29`
+- 현재 버전: `0.8.7`
+- 문서 기준일: `2026-12-13`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
@@ -199,7 +199,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-012 | Chat UI는 attachment가 있는 요청에서 통합 RAG를 비활성화해 첨부 해석과 archive 검색을 암묵적으로 혼합하지 않아야 한다. | P1 |
 | PRD-RAG-013 | Chat과 Agentic은 현재 렌더링된 대화 안에서 일치 결과를 이동하는 conversation find를 제공해야 한다. | P1 |
 | PRD-RAG-014 | 문서 projection은 lexical/graph/head를 vector보다 먼저 확정해 embedding 지연 중에도 검색 가능해야 하며, vector 작업은 durable queue에서 재개할 수 있어야 한다. | P0 |
-| PRD-RAG-015 | Chat·Agentic·Knowledge RAG 검색은 공통 `prepareRag()`에서 Wiki/MCP 병렬 검색, 1,900ms 대기 예산, 출처별 몫과 부분 결과 진단을 공유해야 한다. | P0 |
+| PRD-RAG-015 | Chat·Agentic·Knowledge RAG 검색은 공통 `prepareRag()`에서 Wiki/MCP 병렬 검색, 900ms 대기 예산, 출처별 몫과 부분 결과 진단을 공유해야 한다. | P0 |
 
 ### 7.4 데스크톱 채팅 서비스
 

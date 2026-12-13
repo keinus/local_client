@@ -237,19 +237,20 @@ function createAgenticHistoryView(dependencies: any = {}) {
       <aside id="agenticTaskInbox" class="panel agentic-task-inbox${context.docked ? ' is-docked' : ''}${open ? ' is-open' : ''}"
         data-agentic-task-inbox aria-label="프로젝트 대화 목록" aria-hidden="${open ? 'false' : 'true'}"${open ? '' : ' inert'}>
         <header class="agentic-history-brand">
-          <strong>대화 목록</strong>
+          <strong>Agentic</strong>
           <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span class="control-icon icon-close" aria-hidden="true"></span></button>
         </header>
         ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}</div>` : ''}
         <div class="agentic-task-inbox-head">
           <div class="agentic-task-inbox-actions">
-            <button type="button" class="primary slim-btn" id="newAgenticConversationBtn"${context.hasWorkspace ? '' : ' disabled'}>새 대화</button>
+            <button type="button" class="primary slim-btn" id="newAgenticConversationBtn" aria-keyshortcuts="Control+I"${context.hasWorkspace ? '' : ' disabled'}>새 대화</button>
           </div>
         </div>
         <label class="agentic-history-search">
           <span class="sr-only">현재 프로젝트의 대화 제목 또는 상태 검색</span>
-          <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="대화 검색" data-agentic-task-search />
+          <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="대화 검색" data-agentic-task-search aria-keyshortcuts="Control+K" />
         </label>
+        ${context.docked ? `<div class="agentic-rail-project" title="${escAttr(identity.path)}"><span>${esc(identity.name)}</span></div>` : ''}
         <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="대화">${renderAgenticHistoryList()}</nav>
       </aside>
     `;

@@ -3,7 +3,7 @@
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
 - 패키지: `personal-archive-desktop`
-- 버전: `0.8.5`
+- 버전: `0.8.7`
 - 앱 ID: `com.personalarchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
@@ -39,16 +39,16 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `rag.docTopKDefault` | `25` |
 | `rag.finalContextChunkCount` | `25` |
 | `rag.graphContextMaxTokens` | `1200` |
-| `rag.mcpSearchEnabled` | `true` |
+| `rag.mcpSearchEnabled` | `false` |
 | `rag.mcpSearchMaxServers` | `4` |
 | `rag.mcpSearchMaxHits` | `8` |
 | `rag.mcpSearchMaxLibrariesPerServer` | `3` |
-| `rag.mcpSearchTimeoutMs` | `1900` |
+| `rag.mcpSearchTimeoutMs` | `900` |
 | `rag.mcpSearchMaxCharsPerHit` | `6000` |
 | `rag.reversePacking` | `true` |
-| `rag.contextCompactionEnabled` | `true` |
+| `rag.contextCompactionEnabled` | `false` |
 | `rag.contextCompactionTimeoutMs` | `20000` |
-| `rag.longContextSynthesisEnabled` | `true` |
+| `rag.longContextSynthesisEnabled` | `false` |
 | `rag.longContextSynthesisMinDocs` | `24` |
 | `rag.longContextSynthesisGroupSize` | `10` |
 | `rag.longContextSynthesisGroupMaxTokens` | `4096` |
@@ -161,13 +161,13 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `wiki.includeNeedsRefreshInRag` | `false` |
 | `wiki.semanticScoreThreshold` | `0.7` |
 | `wiki.embeddingProvider` | `"local_transformers"` |
-| `wiki.embeddingModel` | `"dragonkue/multilingual-e5-small-ko-v2"` |
+| `wiki.embeddingModel` | `"exp-models/dragonkue-KoEn-E5-Tiny-ONNX"` |
 | `wiki.embeddingDimensions` | `384` |
 | `wiki.embeddingDevice` | `"cpu"` |
 | `wiki.embeddingDtype` | `"q8"` |
-| `wiki.embeddingBatchMode` | `"auto"` |
-| `wiki.embeddingBatchSize` | `16` |
-| `wiki.embeddingMaxBatchSize` | `32` |
+| `wiki.embeddingBatchMode` | `"fixed"` |
+| `wiki.embeddingBatchSize` | `1` |
+| `wiki.embeddingMaxBatchSize` | `1` |
 | `wiki.embeddingMaxBatchTokens` | `16384` |
 | `wiki.embeddingCacheEnabled` | `true` |
 | `wiki.embeddingCacheMaxEntries` | `250000` |

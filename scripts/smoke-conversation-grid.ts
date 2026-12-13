@@ -17,7 +17,7 @@ async function main() {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
       const style=getComputedStyle(owner), w=owner.clientWidth;
-      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(w * .03, 32), (w - 960) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 880) / 2);
+      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(innerWidth * .03, w * .06, 44), (w - 810) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 880) / 2);
       const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
       return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
         rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),

@@ -195,8 +195,7 @@ async function main() {
     await waitForStatus(runB, 'running');
     assert((await rowFor(firstPrompt).getAttribute('title')).includes(modelA));
     assert((await rowFor(secondPrompt).getAttribute('title')).includes(modelB));
-    assert.equal(await page.locator('#agenticInspectorToggle').getAttribute('aria-expanded'), 'false');
-    await page.locator('#agenticInspectorToggle').click();
+    assert.equal(await page.locator('#agenticInspectorToggle').getAttribute('aria-expanded'), 'true');
     assert.equal(await reviewStatus.innerText(), '진행 중');
     const planCallId = 'context-window-plan';
     replyCodexCall(firstRequestB.res, 'update_plan', { plan: [{ step: 'Check active context', status: 'in_progress' }] }, planCallId);

@@ -1,8 +1,9 @@
 const { completionPresentation } = require('../../../src/agentic/completionStatus');
 const { isAgenticConnectionFailure, failedAgenticInput } = require('./failure-recovery');
-const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked } = require('./layout');
+const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked, agenticDiffPlacement } = require('./layout');
 const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope } = require('./follow-ups');
 const { pendingAgenticUserInput, renderAgenticUserInput } = require('./user-input');
+const { mountAgenticWikiReview } = require('./wiki-review');
 
 const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
@@ -14,6 +15,7 @@ function createAgenticView(dependencies: any = {}) {
     transcriptView,
     git,
     syncGitWorkbench,
+    getAppApi,
     workspace,
     runWorkspaceView,
     executionLogView,
@@ -127,6 +129,10 @@ function createAgenticView(dependencies: any = {}) {
     }
     if (previous.hasAttribute('data-agentic-full-log')) {
       if (previous.dataset.scope !== next.dataset.scope) previous.replaceWith(next);
+      return;
+    }
+    if (previous.hasAttribute('data-agentic-wiki-review')) {
+      if (previous.dataset.agenticWikiReview !== next.dataset.agenticWikiReview) previous.replaceWith(next);
       return;
     }
     if (previous.hasAttribute('data-agentic-legacy-body') || previous.id === 'agenticJumpToLatestBtn') return;
@@ -589,6 +595,8 @@ function createAgenticView(dependencies: any = {}) {
     syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
     const review = host.querySelector('[data-agentic-review-git]');
     if (review) syncContents(review, renderAgenticReviewGit(hasWorkspace, { inlinePreview: review.dataset.agenticReviewGit === 'inline' }));
+    const branch = host.querySelector('[data-agentic-git-branch]');
+    if (branch) branch.textContent = state.agenticGitStatus?.branch || '';
     const dock = host.querySelector('[data-agentic-diff-dock]:not([hidden])');
     if (dock) syncContents(dock, renderAgenticDiffPreview(hasWorkspace));
     const count = changedFileCount();
@@ -606,25 +614,31 @@ function createAgenticView(dependencies: any = {}) {
 
   function renderAgenticReview(run, hasWorkspace, open, mode, verification) {
     const changed = changedFileCount();
-    const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['activity', '작업'], ['verification', verification.tabLabel]]
+    const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['verification', verification.tabLabel],
+      ['logs', '실행 기록'], ['activity', '요청·계획']]
       .filter(([tab]) => tab !== state.agenticCenterView);
+    const api = getAppApi?.();
+    if (api?.wikiListDocs && api?.wikiGetDoc) tabs.push(['wiki', 'Wiki 원문']);
     const selected = tabs.some(([tab]) => tab === (state.agenticReviewTab || 'changes'))
       ? state.agenticReviewTab || 'changes' : 'activity';
-    const inlinePreview = mode === 'wide' || (mode === 'compact' && agenticHistoryDocked());
+    const inlinePreview = agenticDiffPlacement(mode) === 'inline';
     return `
       <aside id="agenticWorkInspector" class="panel agentic-work-inspector${state.agenticWorkInspectorOpen ? ' is-open' : ''}"
         data-agentic-work-inspector aria-labelledby="agenticReviewTitle" ${open ? '' : 'inert'}>
         <header class="agentic-review-header">
-          <h2 id="agenticReviewTitle">작업 검토</h2>
+          <h2 id="agenticReviewTitle">${selected === 'wiki' ? '원문 대조' : '작업 검토'}</h2>
           <button type="button" class="secondary slim-btn" data-agentic-inspector-toggle aria-label="작업 검토 닫기">닫기</button>
         </header>
+        <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
+          ${tabs.map(([tab, label]) => `<button type="button" class="secondary slim-btn" data-agentic-review-tab="${tab}" aria-pressed="${selected === tab}"${tab === 'verification' ? ` title="${escAttr(verification.label)}"` : ''}>${esc(label)}</button>`).join('')}
+        </div>
         <div class="agentic-review-scroll">
           ${runWorkspaceView.renderAgenticReviewSummary(run, agenticApprovalRowsForRun(run, state.agenticApprovals))}
-          <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
-            ${tabs.map(([tab, label]) => `<button type="button" class="secondary slim-btn" data-agentic-review-tab="${tab}" aria-pressed="${selected === tab}"${tab === 'verification' ? ` title="${escAttr(verification.label)}"` : ''}>${esc(label)}</button>`).join('')}
-          </div>
           ${selected === 'changes' && open ? `<div data-agentic-review-git="${inlinePreview ? 'inline' : 'separate'}">${renderAgenticReviewGit(hasWorkspace, { inlinePreview })}</div>` : ''}
+          ${selected === 'logs' && open ? runWorkspaceView.renderAgenticActivityView(run) : ''}
+          ${selected === 'wiki' && open ? `<section data-agentic-wiki-review="${escAttr(JSON.stringify([state.agenticWorkspaceId, agenticRunIdValue(run)]))}"></section>` : ''}
           <div ${selected === 'activity' ? '' : 'hidden'}>
+            ${run ? `<p class="agentic-review-request">${esc(run.prompt || run.task || '')}</p>` : ''}
             <div id="agenticTodoInspectorMount">${runWorkspaceView.renderAgenticActivityTree(run)}</div>
             ${renderAgenticWorkspaceScopeSummary()}
           </div>
@@ -695,6 +709,8 @@ function createAgenticView(dependencies: any = {}) {
     }
     const commandLog = document.querySelector('[data-agentic-command-log]');
     if (commandLog) syncPanelMarkup(commandLog, runWorkspaceView.renderAgenticCommandLog(run));
+    const reviewLog = document.querySelector('[data-agentic-activity-view]');
+    if (reviewLog) syncPanelMarkup(reviewLog, runWorkspaceView.renderAgenticActivityView(run));
     executionLogView?.sync(run, null, runWorkspaceView.agenticCommandLogRows(run), verification.completion);
     const status = document.querySelector<HTMLElement>('[data-agentic-run-status-label]');
     if (status) {
@@ -907,18 +923,20 @@ function createAgenticView(dependencies: any = {}) {
           <div class="composer-input-shell">
             <pa-prompt-editor id="agenticTaskPrompt" data-prompt-density="compact" ${context.hasWorkspace ? '' : 'disabled'} data-input-role="combobox" aria-label="${promptLabel}" aria-description="${keyboardHelp}" title="${keyboardHelp}" aria-expanded="false" placeholder="${placeholder}">${esc(state.agenticTaskDraft || '')}</pa-prompt-editor>
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.attachmentBusy || context.followUpPending || (context.inputBlocked && !context.canFollowUp))}
+            ${renderAgenticModelControl(context)}
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" title="${approvalHint}">
               <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${approvalLabel}</span>
             </span>
-            ${renderAgenticModelControl(context)}
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
             ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput || !context.run ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
             ${renderAgenticRunAction(context)}
           </div>
         </div>
         <div class="agentic-composer-hint">
+          <span data-agentic-git-branch aria-label="Git 브랜치">${esc(state.agenticGitStatus?.branch || '')}</span>
           <span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>
           <span data-agentic-context-window${contextWindow ? ` title="${escAttr(contextWindow.title)}"` : ' hidden'}>${esc(contextWindow?.label || '')}</span>
+          <span class="agentic-command-hint">/ 명령과 스킬</span>
         </div>
         ${state.agenticComposerNotice ? `<p class="agentic-composer-notice" role="status">${esc(state.agenticComposerNotice)}</p>` : ''}
       </div>
@@ -1070,7 +1088,7 @@ function createAgenticView(dependencies: any = {}) {
             changedFiles: changedFileCount(),
             activityCount: agenticRunEventList(run).length,
             verification,
-            toolsHtml: `${renderAgenticCommandBadge(run)}${run && !['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result>결과로 이동</button>' : ''}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
+            toolsHtml: `${renderAgenticCommandBadge(run)}${run && !['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result title="결과로 이동">결과로 이동</button>' : ''}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" title="최신으로 이동" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
           })}
           <div class="agentic-center-stage">
             <section id="agenticDocumentPanel" role="tabpanel" aria-labelledby="agenticCenterTab-document" data-agentic-center-panel="document" ${centerView === 'document' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticWorkDocument(run)}</section>
@@ -1088,6 +1106,8 @@ function createAgenticView(dependencies: any = {}) {
     else if (host.querySelector('[data-agentic-ssh-sheet]')) host.querySelector('[data-agentic-workspace-shell]').outerHTML = html;
     else host.innerHTML = html;
     syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
+    const wikiReview = host.querySelector('[data-agentic-wiki-review]');
+    if (wikiReview) mountAgenticWikiReview(wikiReview, getAppApi(), esc, escAttr);
     executionLogView?.sync(run, preservedLog, runWorkspaceView.agenticCommandLogRows(run), verification.completion);
     const placeholderPrompt = document.getElementById('agenticTaskPrompt');
     const retainedPrompt = promptNodes.get(draftKey);

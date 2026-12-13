@@ -97,6 +97,29 @@ const THEMES = Object.freeze({
   }
 });
 
+const AGENTIC_THEMES = Object.freeze({
+  dark: {
+    rootBackground: 'rgb(25, 26, 32)',
+    rootColor: 'rgb(241, 242, 247)',
+    navBackground: 'rgb(18, 19, 24)',
+    accent: '#a6b6ff',
+    accentStrong: '#c4cfff',
+    surfaces: ['rgb(25, 26, 32)', 'rgb(34, 36, 45)', 'rgb(22, 23, 29)', 'rgb(18, 19, 24)'],
+    border: 'rgb(48, 50, 61)',
+    focus: 'rgb(196, 207, 255)'
+  },
+  light: {
+    rootBackground: 'rgb(255, 255, 255)',
+    rootColor: 'rgb(29, 33, 48)',
+    navBackground: 'rgb(244, 245, 249)',
+    accent: '#4054c2',
+    accentStrong: '#2d419d',
+    surfaces: ['rgb(255, 255, 255)', 'rgb(250, 251, 253)', 'rgb(244, 245, 249)'],
+    border: 'rgb(226, 229, 237)',
+    focus: 'rgb(45, 65, 157)'
+  }
+});
+
 const repoRoot = path.resolve(__dirname, '..', '..');
 const allowedCaptureRoot = path.join(repoRoot, 'output');
 const portablePrefix = 'local-rag-cross-surface-ui-';
@@ -576,7 +599,7 @@ function snapshotExpression(viewCase) {
 }
 
 function assertSnapshot(snapshot, viewport, viewCase, themeName) {
-  const theme = THEMES[themeName];
+  const theme = viewCase.key === 'agentic' ? AGENTIC_THEMES[themeName] : THEMES[themeName];
   assert(theme, `unknown theme: ${themeName}`);
   assert(snapshot?.view === viewCase.key, `cross-surface result changed for ${viewCase.key}`);
   assert(

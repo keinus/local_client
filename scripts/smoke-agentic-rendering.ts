@@ -118,7 +118,7 @@ function readAgenticActivityPalette() {
     swatch.style.color = style.getPropertyValue(token);
     return swatch.style.color;
   };
-  return { surface: color('--v3-surface'), softSurface: color('--v3-surface-soft'), divider: color('--v3-line') };
+  return { surface: color('--v3-bg'), softSurface: color('--v3-surface-soft'), divider: color('--v3-line') };
 }
 
 function buildRenderExpression() {
@@ -2419,8 +2419,8 @@ function buildFocusedWorkspaceExpression(width) {
           diffDock: rect(document.querySelector('[data-agentic-diff-dock]')),
           answer: rect(document.querySelector('.agentic-answer-viewer')),
           runCanvas: rect(runCanvas),
-          railLeft: runCanvas.getBoundingClientRect().left + Math.max(16, Math.min(runCanvas.clientWidth * .03, 32), (runCanvas.clientWidth - 960) / 2),
-          railRight: runCanvas.getBoundingClientRect().right - Math.max(16, Math.min(runCanvas.clientWidth * .03, 32), (runCanvas.clientWidth - 960) / 2),
+          railLeft: runCanvas.getBoundingClientRect().left + Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 810) / 2),
+          railRight: runCanvas.getBoundingClientRect().right - Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 810) / 2),
           messages: rect(messages),
           messagesPaddingInline: Math.round(
             Number.parseFloat(messagesStyle?.paddingLeft || '0') +
@@ -2603,7 +2603,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.initial?.taskInboxVisible === historyDocked, `history default differs from docking at ${width}px`);
   assert(snapshot?.openHistory?.taskInboxVisible === true, `history did not open at ${width}px`);
   const opened = snapshot.openHistory;
-  const expectedWidth = historyDocked ? Math.min(236, Math.max(180, width * .16)) : Math.min(280, geometry.shell.width * .88);
+  const expectedWidth = !historyDocked ? Math.min(280, geometry.shell.width * .88) : width < 1160 ? 220 : Math.min(302, Math.max(248, width * .183));
   assert(Math.abs(opened.history.width - expectedWidth) <= 1,
     `history width mismatch at ${width}px: ${opened.history.width}, expected ${expectedWidth}`);
   assert(Math.abs(opened.history.left - geometry.shell.left) <= 1
@@ -2625,7 +2625,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
   if (width >= 1300 && landscape) {
-    const idealReview = Math.min(304, Math.max(248, width * .15));
+    const idealReview = Math.min(540, Math.max(364, width * .29));
     const rightEdge = geometry.diffDock?.width ? geometry.diffDock.left : geometry.shell.right;
     assert(snapshot.initial.workInspectorVisible && Math.abs(geometry.inspector.width - idealReview) <= 1
       && Math.abs(geometry.inspector.left - geometry.runCanvas.right) <= 1 && Math.abs(geometry.inspector.right - rightEdge) <= 1,
@@ -3857,10 +3857,10 @@ async function main() {
         'all three reasoning steps must remain in order without duplication');
       const phoneTurns = result.messageViewportWidth < 720;
       const turnGap = phoneTurns ? 1.1 * result.messageFontSize : 18;
-      const turnInset = phoneTurns ? result.messageFontSize : 18;
+      const turnInset = phoneTurns ? result.messageFontSize : 30;
       assert(Math.abs(Number.parseFloat(result.messageGap) - turnGap) <= .1, `Agentic conversation turn gap should be ${turnGap}px, got ${result.messageGap}`);
       assert(Math.abs(Number.parseFloat(result.messagePaddingTop) - turnInset) <= .1, `Agentic conversation top padding should be ${turnInset}px, got ${result.messagePaddingTop}`);
-      assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
+      assert(String(result.messageMetaMarginBottom || '') === '0px', `User timestamp should sit below the message without extra margin, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
       assert(String(result.modelText || '').includes('tool call'), 'model status summary should include tool call count');

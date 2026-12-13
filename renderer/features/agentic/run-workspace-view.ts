@@ -170,7 +170,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
           </div>
           <div class="agentic-run-toolbar">
             <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}" title="대화 목록"${context.projectHeader ? '' : ' hidden'}>대화 목록</button>
-            <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" ${run ? '' : 'hidden'}>작업 검토</button>
+            <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" title="작업 검토" ${run ? '' : 'hidden'}>작업 검토</button>
           </div>
         </div>
       </header>
@@ -204,11 +204,11 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   }
 
   function renderAgenticActivityView(run) {
-    const rows = agenticRunTranscriptSegments(run)
-      .filter((segment) => agenticIsStepActivitySegment(segment));
+    const rows = agenticCommandLogRows(run);
     return `
       <div class="agentic-activity-view" data-agentic-activity-view>
-        ${rows.length ? rows.map((segment) => `
+        <button class="secondary slim-btn" type="button" data-agentic-center-view="logs">전체 실행 기록 보기</button>
+        ${rows.length ? rows.slice(-20).reverse().map((segment) => `
           <article class="agentic-activity-row" data-agentic-activity-kind="${escAttr(segment.kind || '')}">
             <span class="agentic-activity-marker" aria-hidden="true"></span>
             <div><strong>${esc(agenticSegmentTitle(segment))}</strong><p>${esc(agenticSegmentSummary(segment))}</p></div>

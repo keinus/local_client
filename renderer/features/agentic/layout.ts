@@ -20,4 +20,9 @@ function agenticReviewDocked() {
   return window.innerWidth >= 1300 && window.innerWidth > window.innerHeight;
 }
 
-module.exports = { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked };
+function agenticDiffPlacement(mode) {
+  if (mode === 'ultrawide') return 'dock';
+  return agenticHistoryDocked() ? 'inline' : 'center';
+}
+
+module.exports = { AGENTIC_HISTORY_DOCK_QUERY, AGENTIC_REVIEW_DOCK_QUERY, agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked, agenticDiffPlacement };

@@ -38,7 +38,7 @@ async function main() {
       await click(c, `[data-theme-choice="${theme}"]`);
       for (const [width, height] of [[1440, 900], [1280, 720], [900, 900], [390, 844]]) {
         await viewport(c, width, height);
-        assert(await c.evaluate("document.getElementById('agenticProjectMenu').hidden && document.getElementById('agenticWorkInspector').inert"), 'Project tools and review should start collapsed at ' + width);
+        assert(await c.evaluate("document.getElementById('agenticProjectMenu').hidden && document.getElementById('agenticWorkInspector').inert === (innerWidth < 1300)"), 'Project tools should be closed and review docked only on desktop at ' + width);
         await click(c, '#agenticProjectMenuToggle');
         const result = await c.evaluate(`(() => {
           const header = document.querySelector('[data-agentic-workspace-breadcrumb]');
@@ -57,9 +57,11 @@ async function main() {
         assert(result.tabs === 5, 'A feature tab was removed');
         await key(c, 'Escape');
         assert(await c.evaluate("document.activeElement.id === 'agenticProjectMenuToggle'"), 'Project menu must restore keyboard focus');
-        await click(c, '#agenticInspectorToggle');
+        if (width < 1300) await click(c, '#agenticInspectorToggle');
         assert(await c.evaluate("!document.getElementById('agenticWorkInspector').inert && document.getElementById('agenticWorkInspector').getBoundingClientRect().width > 0"), 'Review must open on demand');
         await click(c, '#agenticWorkInspector [data-agentic-inspector-toggle]');
+        assert(await c.evaluate("document.getElementById('agenticWorkInspector').inert"), 'Review must collapse on demand');
+        if (width >= 1300) await click(c, '#agenticInspectorToggle');
         await c.evaluate(`(() => {const box=document.getElementById('agenticMessages');box.dispatchEvent(new WheelEvent('wheel',{deltaY:-800,bubbles:true}));box.scrollTop=0;return true;})()`);
         await sleep(100);
         await h.capture(`${theme}-${width}`);
@@ -69,6 +71,23 @@ async function main() {
 
     await viewport(c, 1440, 900);
     await input(c, '#agenticTaskPrompt', '입력 중인 후속 작업');
+    await key(c, 'k', 2);
+    await waitFor(c, "document.activeElement?.matches('[data-agentic-task-search]')");
+    await c.evaluate(`window.appApi.wikiCreateDoc({
+      layer: 'wiki', path: 'wiki/concepts/agentic-review.md', type: 'concept', title: '검색 사용 가이드',
+      bodyMarkdown: '검색 결과는 키보드로 이동합니다.', status: 'active', managementMode: 'human_curated'
+    })`);
+    await click(c, '[data-agentic-review-tab="wiki"]');
+    await input(c, '[data-agentic-wiki-review] input', '키보드');
+    await click(c, '[data-agentic-wiki-review] button[type="submit"]');
+    await waitFor(c, "document.querySelector('[data-agentic-wiki-review] [data-wiki-path]') && !document.querySelector('.agentic-wiki-status').textContent");
+    await click(c, '[data-agentic-wiki-review] [data-wiki-path]');
+    await waitFor(c, "document.querySelector('.agentic-wiki-body mark')?.textContent === '키보드'");
+    assert(await c.evaluate(`document.querySelector('.agentic-wiki-body').textContent.includes('검색 결과는 키보드로 이동합니다.')
+      && document.getElementById('agenticTaskPrompt').value === '입력 중인 후속 작업'`), 'Wiki source or composer draft was lost');
+    await h.capture('wiki-review');
+    await click(c, '[data-agentic-review-tab="changes"]');
+    checks.push('Ctrl+K and Wiki search, full-text match and reading a stored document beside a preserved draft');
     await c.evaluate(`(() => {
       window.__retainedMessages=document.getElementById('agenticMessages');
       window.__retainedPrompt=document.getElementById('agenticTaskPrompt');

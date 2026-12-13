@@ -8,7 +8,7 @@ const { fixture } = require('./fixtures/agentic-usability');
 const screens = [
   { name: 'wqhd', width: 3440, height: 1440, mode: 'ultrawide', diff: 'dock' },
   { name: 'qhd', width: 2560, height: 1440, mode: 'wide', diff: 'inspector' },
-  { name: 'fhd', width: 1920, height: 1080, mode: 'desktop', diff: 'center' },
+  { name: 'fhd', width: 1920, height: 1080, mode: 'desktop', diff: 'inspector' },
   { name: 'qhd-portrait', width: 1440, height: 2560, mode: 'portrait-wide', diff: 'center' },
   { name: 'fhd-portrait', width: 1080, height: 1920, mode: 'portrait', diff: 'center' },
   { name: 'restored-portrait', width: 960, height: 974, mode: 'portrait', diff: 'center' },
@@ -211,13 +211,15 @@ async function verifyLayout(c, screen, running = false) {
   assert(composerGap >= -1 && composerGap <= 20,
     'The conversation must reach the composer with only its regular margin: ' + details);
   assert(m.project && m.identity.startsWith(m.project) && m.historyActions === '새 대화',
-    'The project must lead the header and the history must omit the Agentic label: ' + details);
+    'The project must lead the header and the history must offer a new conversation: ' + details);
   if (['desktop', 'wide', 'ultrawide'].includes(screen.mode)) {
     assert(m.history && m.inspector && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
-    assert(m.history.width >= 180 && m.history.width <= 280 && Math.abs(m.inspector.width - Math.max(272, Math.min(m.width * .2, 384))) <= 1
-      && m.reviewSummary && m.reviewSummary.top - m.inspector.top < 90
-      && m.reviewTabs && m.reviewTabs.top >= m.reviewSummary.bottom, 'The selected run summary should precede the inspector tabs: ' + details);
+    assert(Math.abs(m.history.width - Math.max(248, Math.min(m.width * .183, 302))) <= 1
+      && Math.abs(m.inspector.width - Math.max(364, Math.min(m.width * .29, 540))) <= 1
+      && m.reviewTabs && m.reviewTabs.top - m.inspector.top < 65
+      && m.reviewSummary && m.reviewSummary.top >= m.reviewTabs.bottom,
+    'The inspector must have a fixed tab row above the selected run summary: ' + details);
     assert(screen.diff === 'dock' ? m.dock && m.inspector.right <= m.dock.left + 1 : !m.dock, 'Unexpected diff column: ' + details);
   } else {
     assert(!m.history && !m.inspector && !m.dock, 'Collapsed panes cover the single conversation column: ' + details);
@@ -356,7 +358,12 @@ async function checkFile(c, screen, file) {
     screen.name + ' file-scoped real diff: ' + JSON.stringify(diff));
   await click(c, pre);
   assert(await read(c, `return q(args.pre) === document.activeElement;`, { pre }), screen.name + ' code cannot receive keyboard focus');
-  if (screen.diff === 'center') await click(c, '#agenticCenterTab-conversation');
+  if (screen.diff === 'inspector') {
+    await click(c, target + ' [data-agentic-diff-preview] [data-agentic-git-details]');
+    await until(c, `return g('.diff-actions [title]')?.title === args.path && g('.code-cell.add code')?.textContent === args.after;`, file);
+    assert(await read(c, `return git.activeElement === g('.code-scroll');`), 'Expanded preview should focus the full comparison');
+    await click(c, '#agenticCenterTab-conversation');
+  }
 }
 
 async function checkGitKeyboard(c) {
@@ -440,7 +447,9 @@ async function main() {
       && !rect(q('[data-agentic-phase-card]')) && rect(q('#agenticCenterTab-changes')) && !q('#agenticCenterTab-verification');`), 'The empty selected workspace must be ready for a first instruction');
     const base = { ...fixture, ...workspace, gitDiff: null };
     await seed(c, base);
-    assert(await read(c, `return !rect(q('#agenticWorkInspector')) && !rect(q('[data-agentic-diff-dock]'));`), 'Conversation should start without review panes');
+    assert(await read(c, `return rect(q('#agenticWorkInspector')) && rect(q('[data-agentic-diff-dock]'));`), 'A selected run should show review and the ultrawide diff dock');
+    await click(c, '#agenticInspectorToggle');
+    assert(await read(c, `return !rect(q('#agenticWorkInspector')) && !rect(q('[data-agentic-diff-dock]'));`), 'Collapsing review should hide both panes');
     await click(c, '#agenticInspectorToggle');
     await verifyEditing(c);
     await verifyLiveProgress(c, base);

@@ -170,7 +170,7 @@ function createRendererState(options: any = {}) {
     agenticDraftsByContext: {},
     agenticAttachmentPanelOpen: false,
     agenticComposerNotice: '',
-    agenticInspectorCollapsed: true,
+    agenticInspectorCollapsed: false,
     agenticCommandMenuOpen: false,
     agenticAttachments: [],
     agenticRuns: [],

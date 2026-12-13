@@ -181,3 +181,85 @@
   --v3-danger-strong: #ad3041;
   --shadow-rgb: 15, 23, 42;
 }
+
+/* Keep the shell, menus and the workbench on one palette while Agentic is active.
+   Resolve these at the root so the shared shadcn and v3 aliases follow the theme. */
+:root:has(#view-agentic:not(.hidden)) {
+  --background: #191a20;
+  --foreground: #f1f2f7;
+  --card: #22242d;
+  --popover: #242631;
+  --primary: #a6b6ff;
+  --primary-foreground: #151e40;
+  --muted: #262831;
+  --muted-foreground: #a6adbf;
+  --secondary: #303652;
+  --secondary-foreground: #c5d0ff;
+  --accent: #282d40;
+  --accent-foreground: #c4cfff;
+  --accent-soft-rgb: 166, 182, 255;
+  --border: #30323d;
+  --input: #484b5c;
+  --ring: #8fa3ff;
+  --sidebar: #121318;
+  --sidebar-foreground: #c4c8d5;
+  --sidebar-accent: #303858;
+  --surface-soft: #23252f;
+  --success: #8dccff;
+  --success-soft-rgb: 141, 204, 255;
+  --warning: #f4bf73;
+  --warning-soft-rgb: 244, 191, 115;
+  --destructive: #ff9aa8;
+  --danger-soft-rgb: 255, 154, 168;
+  --ag-panel: #16171d;
+  --ag-body: #d9dce6;
+  --ag-primary-hover: #bdc9ff;
+  --ag-code: #d9e1f4;
+  --ag-added: #1c334a;
+  --ag-removed: #412532;
+  --ag-minus: #ffa0b4;
+  --ag-marker: #544323;
+
+  &[data-theme='light'] {
+    --background: #ffffff;
+    --foreground: #1d2130;
+    --card: #ffffff;
+    --popover: #ffffff;
+    --primary: #4054c2;
+    --primary-foreground: #ffffff;
+    --muted: #f1f3f8;
+    --muted-foreground: #5e6679;
+    --secondary: #e8edfc;
+    --secondary-foreground: #354991;
+    --accent: #eef1fc;
+    --accent-foreground: #2d419d;
+    --accent-soft-rgb: 64, 84, 194;
+    --border: #e2e5ed;
+    --input: #c5cad8;
+    --ring: #5266d8;
+    --sidebar: #f4f5f9;
+    --sidebar-foreground: #454b5e;
+    --sidebar-accent: #dfe5ff;
+    --surface-soft: #eaecf3;
+    --success: #175d9c;
+    --success-soft-rgb: 23, 93, 156;
+    --warning: #8c500b;
+    --warning-soft-rgb: 140, 80, 11;
+    --destructive: #b33650;
+    --danger-soft-rgb: 179, 54, 80;
+    --ag-panel: #fafbfd;
+    --ag-body: #303544;
+    --ag-primary-hover: #3244aa;
+    --ag-code: #29354a;
+    --ag-added: #e5f2ff;
+    --ag-removed: #fdebf0;
+    --ag-minus: #b13754;
+    --ag-marker: #ffedb9;
+  }
+
+  --text-faint: var(--muted-foreground);
+  --v3-accent-soft: var(--accent);
+  --v3-success-strong: var(--success);
+  --v3-warning-strong: var(--warning);
+  --v3-danger-strong: var(--destructive);
+}

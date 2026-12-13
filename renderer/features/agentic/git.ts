@@ -263,6 +263,7 @@ function createAgenticGit(dependencies: any = {}) {
       <div class="agentic-diff-preview-head">
         <strong>${esc(path ? splitGitPath(path).name : '현재 작업 공간')}</strong>
         ${patch && (patch.added || patch.removed) ? `<span class="agentic-diff-count" aria-label="표시된 줄 중 추가 ${patch.added}, 삭제 ${patch.removed}"><b>+${patch.added}</b> <em>−${patch.removed}</em></span>` : ''}
+        ${path ? `<button type="button" class="secondary slim-btn agentic-expand-diff" data-agentic-git-details="${escAttr(path)}" aria-label="${escAttr(path)} 전체 비교" title="전체 비교 열기"></button>` : ''}
       </div>
       <div class="agentic-diff-preview-meta"><span class="agentic-diff-scope">${esc(scope)}</span>${path ? ` <span class="agentic-diff-path">${esc(path)}</span>` : ''}</div>
       ${patch ? `<pre class="agentic-git-diff" tabindex="0" aria-label="코드 변경 미리보기">${patch.html}</pre>` : `<p class="empty-note" role="status">${esc(diffNotice(hasWorkspace, diff))}</p>`}
@@ -277,6 +278,8 @@ function createAgenticGit(dependencies: any = {}) {
   function renderAgenticReviewGit(hasWorkspace, { inlinePreview = true } = {}) {
     const status = hasWorkspace ? selectedGitStatus() : null;
     const files = Array.isArray(status?.files) ? status.files : [];
+    const preview = inlinePreview && files.some(file => file.path && file.path === state.agenticGitDiffPath)
+      ? renderDiffPreviewContent(hasWorkspace) : '';
     return `
       <div class="agentic-review-git-head">
         <strong>프로젝트 전체 Git 변경 ${status?.isRepo && status.ok !== false ? `<span class="agentic-file-count">${esc(formatNumber(files.length))}</span>` : ''}</strong>
@@ -288,14 +291,17 @@ function createAgenticGit(dependencies: any = {}) {
         const selected = filePath !== '' && state.agenticGitDiffPath === filePath;
         const { name, directory } = splitGitPath(filePath);
         const xy = String(file.xy || '').trim();
+        const extension = /\.([a-z0-9]{1,3})$/i.exec(name)?.[1]?.toUpperCase();
         return `<div class="agentic-review-file">
           <button type="button" data-agentic-review-file="${escAttr(filePath)}" aria-label="${escAttr(xy ? `${xy} ${filePath}` : filePath)}"
             aria-pressed="${selected}" ${inlinePreview ? `aria-expanded="${selected}"` : ''} title="${escAttr(filePath)}">
+            ${extension ? `<span class="agentic-file-type" aria-hidden="true">${esc(extension)}</span>` : ''}
             <span class="agentic-review-file-name">${esc(name)}${directory ? `<small class="agentic-review-file-path">${esc(directory)}</small>` : ''}</span><code data-agentic-file-status="${escAttr(xy)}">${esc(xy)}</code>
           </button>
-          ${selected && inlinePreview ? renderDiffPreviewContent(hasWorkspace) : ''}
+          ${selected && files.length > 5 ? preview : ''}
         </div>`;
       }).join('')}
+      ${files.length <= 5 ? preview : ''}
       ${status?.truncated ? '<p class="empty-note">변경 파일 목록의 일부만 표시됩니다.</p>' : ''}`;
   }
 

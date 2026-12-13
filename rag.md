@@ -149,17 +149,17 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`
 | `upstreamMaxBytes` | `100000` | 비-RAG·공용 작업의 JSON body 상한; 일반 Chat RAG에는 미적용 |
 | `docTopKDefault` | `25` | 기본 검색 Top-K이자 Chat RAG의 최대 근거 수 |
 | `finalContextChunkCount` | `25` | 공용 context 조립의 최대 hit 수; Chat RAG에서는 요청 Top-K로 대체 |
-| `mcpSearchEnabled` | `true` | 일반 Chat의 읽기 전용 MCP 근거 검색 활성화 |
+| `mcpSearchEnabled` | `false` | 일반 Chat의 읽기 전용 MCP 근거 검색 활성화 |
 | `mcpSearchMaxServers` | `4` | 요청당 검색할 MCP 서버 상한 |
 | `mcpSearchMaxHits` | `8` | MCP에서 수집할 결과 상한 |
 | `mcpSearchMaxLibrariesPerServer` | `3` | Airgap Docs 서버당 질의할 library 상한 |
-| `mcpSearchTimeoutMs` | `1900` | MCP discovery·검색 대기 상한. Wiki와 공통 deadline 사용 |
+| `mcpSearchTimeoutMs` | `900` | MCP discovery·검색 대기 상한. Wiki와 공통 deadline 사용 |
 | `graphContextMaxTokens` | `1200` | citation metadata를 포함한 graph 근거 전체 추정 토큰 상한 |
 | `mcpSearchMaxCharsPerHit` | `6000` | MCP 결과 하나에서 사용할 최대 문자 수 |
 | `reversePacking` | `true` | 렌더링 시 context hit 순서 반전 |
-| `contextCompactionEnabled` | `true` | context capacity fallback compaction 활성화 |
+| `contextCompactionEnabled` | `false` | context capacity fallback compaction 활성화 |
 | `contextCompactionTimeoutMs` | `20000` | LLM compaction timeout |
-| `longContextSynthesisEnabled` | `true` | 긴 RAG 결과의 group synthesis 활성화 |
+| `longContextSynthesisEnabled` | `false` | 긴 RAG 결과의 group synthesis 활성화 |
 | `longContextSynthesisMinDocs` | `24` | long-context synthesis 최소 문서 수 |
 | `longContextSynthesisGroupSize` | `10` | group당 문서 수 |
 | `longContextSynthesisGroupMaxTokens` | `4096` | group partial answer max token |
@@ -181,10 +181,12 @@ Chat·Knowledge RAG 검색·Agentic 턴 검색은 `src/ragPreparationService.ts`
 - `includeNeedsRefreshInRag`: `false` (명시적 고급 opt-in이 없으면 `current`가 아닌 Wiki를 제외)
 - `semanticScoreThreshold`: `0.7`
 - `embeddingProvider`: `local_transformers`
-- `embeddingModel`: `dragonkue/multilingual-e5-small-ko-v2`
+- `embeddingModel`: `exp-models/dragonkue-KoEn-E5-Tiny-ONNX`
 - `embeddingDimensions`: `384`
 - `embeddingDevice`: `cpu`
 - `embeddingDtype`: `q8`
+- `embeddingBatchMode`: `fixed`
+- `embeddingBatchSize`, `embeddingMaxBatchSize`: `1`
 - `ngramLimit`: `40`
 - `searchRankingMode`: `vector_first`
 - `denseTopK`: `20`
@@ -232,7 +234,7 @@ RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `
 
 ### 4.3 Chunk와 ANN 인덱스
 
-semantic vector table 이름은 generation과 embedding schema/provider/model/dimensions fingerprint를 포함한다. 현재 내장 모델은 `dragonkue/multilingual-e5-small-ko-v2` 384차원이며, fingerprint가 다른 vector가 같은 table에 섞이지 않는다.
+semantic vector table 이름은 generation과 embedding schema/provider/model/dimensions fingerprint를 포함한다. 현재 내장 모델은 `exp-models/dragonkue-KoEn-E5-Tiny-ONNX` 384차원이며, fingerprint가 다른 vector가 같은 table에 섞이지 않는다.
 
 vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입력 규칙에 맞춰 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. 문서 chunk text 구성은 다음과 같다.
 
@@ -298,7 +300,7 @@ Provider의 `preRagEnabled`는 다음 조건이 모두 만족될 때 true이다.
 
 Provider의 함수 이름은 `runRagWorker()`지만 현재 구현은 `prepareRag()`를 `mode: inline_memory`로 직접 호출한다. IPC 사전 준비도 같은 경로이며, `RAG_WORKER_KEEP_ALIVE`와 worker runner 코드가 존재한다고 현재 요청이 worker thread에 dispatch되는 것은 아니다.
 
-`prepareRag()`는 MCP 검색 Promise를 먼저 만들고 `buildRagResult()`에 전달한다. 함수 안에서 Wiki 검색을 시작하여 둘을 `Promise.all`로 기다린다. 검색은 최초 공통 deadline 1,900ms를 공유하며 후보 검색은 head 검증·본문 조회를 위해 500ms를 예약한다. 취소와 시간 초과는 부분 결과·진단으로 드러나며, 이 예산이 동기 JS·취소 불가능한 native I/O·context 조립·HTTP/UI 전체 시간을 보장하지는 않는다.
+`prepareRag()`는 MCP 검색 Promise를 먼저 만들고 `buildRagResult()`에 전달한다. 함수 안에서 Wiki 검색을 시작하여 둘을 `Promise.all`로 기다린다. 검색은 최초 공통 deadline 900ms를 공유하며 Wiki ANN 검색은 최신 문서 확인과 본문 조회를 위해 100ms를 남긴다. 취소와 시간 초과는 부분 결과·진단으로 드러나며, 이 예산이 동기 JS·취소 불가능한 native I/O·context 조립·HTTP/UI 전체 시간을 보장하지는 않는다.
 
 client disconnect와 request abort는 검색과 upstream에 전파된다. 결과는 `docHits`, `retrievedDocHits`, `messages`, `ragTrace`, 선택적 `error`를 포함한다.
 

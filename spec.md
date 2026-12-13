@@ -1,12 +1,12 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.8.5` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.8.7` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 문서 기준일: `2026-11-29` (Asia/Seoul)
+- 문서 기준일: `2026-12-13` (Asia/Seoul)
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -211,7 +211,7 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 
 ### 7.3 Wiki 검색 설정
 
-Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `dragonkue/multilingual-e5-small-ko-v2`, 384 dims를 사용한다. embedding batch는 `auto`, 시작 16, 최대 32, 최대 16,384 token이며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 기본 순위는 `vector_first`: 벡터 20개, 중복 없는 BM25 최대 2개, 직접 링크 그래프 최대 3개이다. `weighted_rrf`는 비교용이며 별도 reranker는 없다.
+Wiki는 file database mode를 강제한다. semantic ANN은 local Transformers 기반 `exp-models/dragonkue-KoEn-E5-Tiny-ONNX` 모델로 384차원 벡터를 생성한다. 임베딩은 기본적으로 배치 크기를 1로 고정하고(`fixed`) 최대 16,384토큰을 허용하며 lexical-first와 embedding cache, projection pipeline depth 2를 기본으로 한다. 기본 순위는 `vector_first`: 벡터 20개, 중복 없는 BM25 최대 2개, 직접 링크 그래프 최대 3개이다. `weighted_rrf`는 비교용이며 별도 reranker는 없다.
 
 ### 7.4 RAG budget 설정
 
@@ -502,7 +502,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 | Utility process | `src/workers/embeddingProcess.ts` | shared local embedding RPC와 device fallback |
 | Utility process | `src/workers/mcpProcess.ts` | persistent stdio MCP server registry와 request RPC |
 
-현재 Chat/IPC RAG는 `prepareRag()`의 `inline_memory` 경로이며 독립 worker dispatch를 하지 않는다. 파일명에 worker가 있다는 이유로 런타임 격리를 가정하면 안 된다. 공통 검색 대기 예산은 1,900ms이고 동기 JS·취소 불가능한 native I/O·UI 전체 응답 시간까지 보장하지 않는다. Import와 search projection job은 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며 Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 채팅 서비스, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
+현재 Chat/IPC RAG는 `prepareRag()`의 `inline_memory` 경로이며 독립 worker dispatch를 하지 않는다. 파일명에 worker가 있다는 이유로 런타임 격리를 가정하면 안 된다. 공통 검색 대기 예산은 900ms이고 동기 JS·취소 불가능한 native I/O·UI 전체 응답 시간까지 보장하지 않는다. Import와 search projection job은 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며 Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 채팅 서비스, IPC jobs, MCP, search projection, embedding, LanceDB, SQLite 순으로 닫는다.
 
 ## 18. 오류와 복구
 
@@ -697,7 +697,7 @@ npm run smoke:conversation-find
 | --- | --- | --- |
 | Upstream 미설정 | 모델 목록은 fallback catalog를 반환하고 Provider completion은 upstream 미설정 안내의 로컬 mock 응답을 반환하며 history에 `source: mock`으로 남김. 연결 실패를 성공한 추론으로 대체하는 기능과 구분 | `src/modelCatalog.ts`, `src/chatService.ts` |
 | 검색 갱신 | 저장과 projection은 비동기. manual 모드나 embedding 실패·queue 지연 시 저장 직후 최신 semantic 결과가 보장되지 않음 | `src/wikiSearchProjection.ts`, `src/wikiSearchProjectionHost.ts` |
-| 검색 deadline | 1,900ms는 공통 검색 대기 예산. 동기 JS·중단 불가 native I/O·앱 전체 응답 시간의 hard SLA가 아님 | `src/searchBudget.ts`, `src/ragPreparationService.ts` |
+| 검색 deadline | 900ms는 공통 검색 대기 예산. 동기 JS·중단 불가 native I/O·앱 전체 응답 시간의 hard SLA가 아님 | `src/searchBudget.ts`, `src/ragPreparationService.ts` |
 | 검색 결과 | Top-K는 최대 수이며 관련 문서·현재 revision·장치 상태·모델 입력 예산에 따라 실제 포함 수가 작아질 수 있음 | `src/wikiSearchFusion.ts`, `src/ragContextBudget.ts` |
 | Wiki 원본·초안 | raw source·입력 스냅샷·작성 중 초안은 기본 RAG에서 제외. 일부 구버전 API/field는 기존 데이터 호환용 | `src/wikiStore.ts`, `src/knowledge/importService.ts` |
 | 구성 버전 | 기본 `composeWikis`는 v5 Codex 작성. v2~v4 초안과 기존 검수 데이터를 지원 | `src/knowledge/wikiComposer.ts`, `src/knowledge/importService.ts` |

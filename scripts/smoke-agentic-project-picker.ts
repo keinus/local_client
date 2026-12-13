@@ -122,6 +122,26 @@ async function contrast(page, selector) {
   });
 }
 
+async function checkWikiReview(page) {
+  const panel = page.locator('[data-agentic-wiki-review]');
+  await page.locator('[data-agentic-review-tab="wiki"]').click();
+  const search = panel.getByRole('searchbox');
+  await search.fill('키보드');
+  await search.press('Enter');
+  const file = panel.locator('[data-wiki-path="wiki/keys.md"]');
+  await file.click();
+  assert.equal(await panel.locator('mark').innerText(), '키보드');
+  assert.equal(await panel.locator('img').count(), 0, 'Wiki source must remain text');
+  await page.evaluate(() => (window as any).__agenticSmokeRender.refreshView({ preserveMessages: true }));
+  assert.equal(await search.inputValue(), '키보드');
+  assert.equal(await panel.locator('mark').innerText(), '키보드');
+  await search.fill('no-match');
+  await search.press('Enter');
+  await panel.getByText('일치하는 문서가 없습니다.').waitFor();
+  assert.equal(await panel.locator('article').isVisible(), false, 'Previous source must not remain visible after a new search');
+  assert.equal(await page.locator('#agenticConversationPanel').isVisible(), true);
+}
+
 async function main() {
   const renderer = path.resolve('renderer');
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -137,6 +157,8 @@ async function main() {
       (window as any).pickerBridge = bridge;
       (window as any).appApi = {
         listAgenticWorkspaces: async () => ({ workspaces: [] }),
+        wikiListDocs: async ({ query }) => query === '키보드' ? [{ path: 'wiki/keys.md', title: '키보드 탐색' }] : [],
+        wikiGetDoc: async ({ path }) => ({ path, title: '키보드 탐색', body_markdown: '검색 결과는 키보드로 이동합니다. <img src="missing">' }),
         selectAgenticWorkspace: async () => ({ workspace: { id: 'selected', kind: 'local', displayName: 'Test project', rootLabel: '/test' } }),
         readAgenticDrafts: async () => ({ activeThreadId: '', drafts: [] }),
         saveAgenticDraft: async () => ({}),
@@ -159,10 +181,11 @@ async function main() {
     const historyRatio = await contrast(page, '.agentic-history-empty');
     assert.ok(historyRatio >= 4.5, `Dark history text contrast: ${historyRatio.toFixed(2)}`);
     await page.evaluate(() => (window as any).__agenticSmokeRender.renderRun({ runId: 'empty-plan', status: 'completed', events: [] }));
-    await page.locator('#agenticInspectorToggle').click();
+    assert.equal(await page.locator('#agenticInspectorToggle').getAttribute('aria-expanded'), 'true');
     await page.locator('[data-agentic-review-tab="activity"]').click();
     const planRatio = await contrast(page, '#agenticTodoInspectorMount .empty-note');
     assert.ok(planRatio >= 4.5, `Dark plan text contrast: ${planRatio.toFixed(2)}`);
+    await checkWikiReview(page);
     console.log(JSON.stringify({ ok: true, historyRatio, planRatio }));
   } finally { await browser.close(); }
 }

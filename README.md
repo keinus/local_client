@@ -14,8 +14,8 @@ Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있�
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.5`
-- 문서 기준일: `2026-12-10`
+- 현재 버전: `0.8.7`
+- 문서 기준일: `2026-12-13`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 - 문서 탐색: [현행 문서와 과거 기록 구분](./docs/README.md), [코드에서 생성한 설정·API 기준표](./docs/runtime-reference.md)
@@ -146,12 +146,12 @@ Knowledge에서는 Wiki만 관리합니다.
 
 ### Agentic
 
-Agentic은 지정한 로컬 또는 SSH 작업공간에서 Codex 작업을 실행하는 화면입니다.
+Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. **프로젝트 폴더 선택**에서 로컬 폴더나 SSH 작업공간을 지정하면 Codex가 그 안에서 작업합니다.
 
 - `대화 목록`에서 프로젝트의 대화를 전환하고 `작업 검토`에서 선택한 실행을 확인
 - 중앙 `대화`·`요청·계획`·`변경`·`검증`·`실행 기록` 탭과 대화 내 `찾기`
 - 프로젝트별 대화 목록에서 같은 서버의 여러 모델에 동시에 질의하고, 대화별로 진행 상태 확인·후속 질문·중지
-- `작업 검토`의 파일별 Git diff 미리보기, 작업 진행, 검증 결과
+- `작업 검토`에서 파일별 Git diff 미리보기·전체 비교, 작업 진행과 검증 결과 확인, Wiki 원문 검색 및 대조
 - 실행 상태의 `완료`로 Codex 턴 종료 확인, `검증` 탭에서 명령 출력과 종료 코드 확인
 - 대화에서 질문을 보낸 시각과 최종 답변 시각, 실행 소요 시간 확인
 - 로컬 폴더 또는 SSH로 연결한 Linux 원격 폴더를 workspace로 선택

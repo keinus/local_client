@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",

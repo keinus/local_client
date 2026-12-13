@@ -53,11 +53,12 @@ async function main() {
       const left = selector => document.querySelector(selector).getBoundingClientRect().left;
       const approval = document.createRange();
       approval.selectNodeContents(document.querySelector('[data-execution-approval]'));
-      return approval.getBoundingClientRect().right <= left('.agentic-model-control') + 1
+      return right('.agentic-model-control select') <= left('.agentic-composer-permission') + 1
+        && approval.getBoundingClientRect().right <= right('.agentic-composer-permission') + 1
         && right('.agentic-follow-up-actions') <= left('#startAgenticRunBtn') + 1;
     })()`;
-    assert(await client.evaluate(controlsFit), 'narrow mode must keep the model, permission and run actions separate');
     const narrow = await harness.capture('agentic-follow-ups-narrow');
+    assert(await client.evaluate(controlsFit), 'narrow mode must keep the model, permission and run actions separate');
     await click(client, `${queue} li:last-child [data-agentic-follow-up-action="remove"]`);
     await waitFor(client, queueSize(1));
     assert(harness.requests.length === 1, 'the queue must not start another provider request yet');
