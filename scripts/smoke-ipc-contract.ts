@@ -67,8 +67,9 @@ function checkPreloadBridge(handlers) {
   for (const method of Object.keys(bridge)) {
     if (!Object.hasOwn(events, method)) bridge[method]({});
   }
-  strictAssert.equal(invoked.length, 180);
+  strictAssert.equal(invoked.length, 182);
   strictAssert.deepEqual(invoked.sort(), [...handlers.keys()].sort());
+  return Object.keys(events).length;
 }
 
 async function checkConfigSaveUrlValidation(): Promise<void> {
@@ -273,6 +274,9 @@ async function main() {
   const invokes = collect(/ipcRenderer\.invoke\('([^']+)'/g, preloadText);
 
   const handleSet = new Set(handles);
+  for (const channel of ['agentic:git-history', 'agentic:git-commit', 'job:start-wiki-kb-import']) {
+    assert(handleSet.has(channel) && invokes.includes(channel), `required IPC must be exposed through preload: ${channel}`);
+  }
   for (const channel of ['wiki:suggest-split','wiki:add-raw-source','wiki:replace-raw-source','wiki:materialize-raw-source','wiki:cancel-materialize','knowledge:create-from-source','knowledge:save-source']) {
     assert(!handleSet.has(channel) && !invokes.includes(channel), 'retired Source IPC is still exposed: ' + channel);
   }
@@ -391,7 +395,7 @@ async function main() {
       return { ok: true };
     }
   });
-  checkPreloadBridge(applyHandlers);
+  const eventSubscriptionCount = checkPreloadBridge(applyHandlers);
   for (const [channel, handler] of applyHandlers) {
     await strictAssert.rejects(
       async () => handler({ senderFrame: { url: 'https://example.test/' } }, {}),
@@ -605,7 +609,7 @@ async function main() {
       ok: true,
       handle_count: handles.length,
       invoke_count: invokes.length,
-      event_subscription_count: 9,
+      event_subscription_count: eventSubscriptionCount,
       registered_count: applyHandlers.size,
       trusted_sender_boundary: true,
       config_save_url_validation: true,

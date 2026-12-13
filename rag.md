@@ -298,7 +298,7 @@ Provider의 `preRagEnabled`는 다음 조건이 모두 만족될 때 true이다.
 
 ### 5.4 공통 검색과 취소 전파
 
-Provider의 함수 이름은 `runRagWorker()`지만 현재 구현은 `prepareRag()`를 `mode: inline_memory`로 직접 호출한다. IPC 사전 준비도 같은 경로이며, `RAG_WORKER_KEEP_ALIVE`와 worker runner 코드가 존재한다고 현재 요청이 worker thread에 dispatch되는 것은 아니다.
+Chat은 서비스 시작 시 RAG 모듈을 미리 불러오고 별도의 검색 대기 워커를 생성하지 않는다. 요청마다 `prepareRag()`를 직접 호출하며 Chat은 `inline_memory`, IPC 사전 준비는 `inline_rerank`를 trace에 기록한다. 임베딩과 검색 색인 갱신은 기존 공유 워커를 사용한다.
 
 `prepareRag()`는 MCP 검색 Promise를 먼저 만들고 `buildRagResult()`에 전달한다. 함수 안에서 Wiki 검색을 시작하여 둘을 `Promise.all`로 기다린다. 검색은 최초 공통 deadline 900ms를 공유하며 Wiki ANN 검색은 최신 문서 확인과 본문 조회를 위해 100ms를 남긴다. 취소와 시간 초과는 부분 결과·진단으로 드러나며, 이 예산이 동기 JS·취소 불가능한 native I/O·context 조립·HTTP/UI 전체 시간을 보장하지는 않는다.
 

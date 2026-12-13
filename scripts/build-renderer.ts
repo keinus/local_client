@@ -47,13 +47,14 @@ async function copyDir(src, dest, options: any = {}) {
   }
 }
 
-async function buildRendererApp(rootDir) {
+async function buildRendererApp(rootDir, onInputs) {
   const outfile = path.join(rootDir, 'build', 'renderer', 'app.js');
   const shouldWrite = false;
   const result = await esbuild.build({
     entryPoints: [path.join(rootDir, 'renderer', 'app.ts')],
     outfile,
     write: shouldWrite,
+    metafile: true,
     bundle: true,
     format: 'iife',
     platform: 'browser',
@@ -62,6 +63,7 @@ async function buildRendererApp(rootDir) {
     legalComments: 'none',
     logLevel: shouldWrite ? 'info' : 'silent'
   });
+  onInputs(Object.keys(result.metafile.inputs));
   const output = result.outputFiles?.[0];
   return String(output?.text || Buffer.from(output?.contents || '').toString('utf8')).replace(/[ \t]+$/gm, '');
 }
@@ -157,8 +159,18 @@ async function build() {
   await copySkillResources(rootDir);
   await copyDefaultKbResources(rootDir);
   const styles = await readRendererStyles(rootDir);
-  const app = await buildRendererApp(rootDir);
-  const chatMarkdownViewer = await buildChatMarkdown({ rootDir, write: false });
+  // Track bundled dependencies for license notices even when their npm trees stay out of the ASAR.
+  const packages = new Set<string>();
+  function onInputs(inputs: string[]) {
+    for (const input of inputs) {
+      const relative = path.relative(rootDir, path.resolve(input)).split(path.sep).join('/');
+      const match = relative.match(/^(node_modules\/(?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+)\//);
+      if (match) packages.add(match[1]);
+    }
+  }
+  const app = await buildRendererApp(rootDir, onInputs);
+  const chatMarkdownViewer = await buildChatMarkdown({ rootDir, write: false, onInputs });
+  await fs.writeFile(path.join(rootDir, 'build', 'scripts', 'renderer-packages.json'), JSON.stringify([...packages].sort()));
   await writeRendererPayload(rootDir, { styles, app, chatMarkdownViewer });
 }
 

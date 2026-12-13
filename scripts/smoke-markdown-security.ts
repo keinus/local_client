@@ -10,8 +10,8 @@ function main() {
   const rootDir = path.resolve(__dirname, '..', '..');
   const diagram = fs.readFileSync(path.join(rootDir, 'renderer', 'markdown', 'mermaid-block.tsx'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const mermaidVersion = String(pkg.dependencies?.mermaid || '');
-  const domPurifyVersion = String(pkg.dependencies?.dompurify || '');
+  const mermaidVersion = String(pkg.devDependencies?.mermaid || '');
+  const domPurifyVersion = String(pkg.devDependencies?.dompurify || '');
 
   assert(/^\^?11\.(1[6-9]|[2-9]\d)\./.test(mermaidVersion), `Mermaid must stay on the fixed 11.16+ line, got ${mermaidVersion}`);
   assert(/^\^?3\.(?:[5-9]|[1-9]\d)\./.test(domPurifyVersion) || /^\^?3\.4\.(?:1[1-9]|[2-9]\d)/.test(domPurifyVersion), `DOMPurify must stay on 3.4.11+, got ${domPurifyVersion}`);

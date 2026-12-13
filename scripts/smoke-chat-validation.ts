@@ -171,8 +171,7 @@ function runSelectionSuite() {
   assert(top2.safeDocTopK === 5, 'doc topk default mismatch');
 }
 
-function runRagKeepAliveSuite() {
-  assert(__test.isRagWorkerKeepAliveEnabled() === true, 'RAG worker keep-alive should be enabled');
+function runRagPreloadSuite() {
   const preload = __test.preloadRagModules();
   for (const moduleId of ['./contextAssembler', './contextCompactor', './wikiStore', './wikiVectorStore', './ragOptions']) {
     assert(preload.loaded.includes(moduleId), `RAG module should preload into memory: ${moduleId}`);
@@ -184,7 +183,7 @@ async function main() {
   runValidationSuite();
   runForwardSuite();
   runSelectionSuite();
-  runRagKeepAliveSuite();
+  runRagPreloadSuite();
   console.log(JSON.stringify({ ok: true }));
 }
 

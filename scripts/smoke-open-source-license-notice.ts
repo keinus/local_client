@@ -34,6 +34,12 @@ function main() {
   assert(generatorText.includes('node_modules/'), 'license generator should enumerate installed package entries');
   assert(generatorText.includes('license'), 'license generator should include package license metadata');
   assert(generatorText.includes('dev === true'), 'license generator should exclude dev-only packages');
+  const notice = readRepoFile('build', 'open-source-licenses.txt');
+  const texts = readRepoFile('build', 'renderer-licenses.txt');
+  for (const name of ['react', 'mermaid', 'dompurify', 'codemirror']) {
+    assert(notice.includes(`\n${name}@`) && texts.includes(`${name}@`), `missing bundled license for ${name}`);
+  }
+  assert(!notice.includes('\nelectron-builder@'), 'build tooling must not appear in the runtime notice');
 
   console.log(JSON.stringify({ ok: true }));
 }

@@ -40,9 +40,9 @@ function main() {
   const html = read('renderer/index.html');
   const app = read('renderer/app.ts');
 
-  assert(/workspace:\s*\{\s*title:\s*'Chat'/.test(renderer), 'workspace view title should be Chat');
-  assert(/\{\s*key:\s*'workspace',\s*label:\s*'Chat'/.test(renderer), 'workspace menu label should be Chat');
-  assert(/\{\s*key:\s*'agentic',\s*label:\s*'Agentic'/.test(renderer), 'menu should include Agentic view');
+  assert(/workspace:\s*\{\s*title:\s*'대화'/.test(renderer), 'workspace view title should be 대화');
+  assert(/\{\s*key:\s*'workspace',\s*label:\s*'대화'/.test(renderer), 'workspace menu label should be 대화');
+  assert(/\{\s*key:\s*'agentic',\s*label:\s*'에이전트'/.test(renderer), 'menu should include 에이전트 view');
   assert(/view:\s*'workspace'/.test(renderer), 'default internal view key should remain workspace for compatibility');
   assert(/agenticWorkspaceId:\s*''/.test(renderer), 'renderer state should include agenticWorkspaceId');
   assert(/agenticWorkspaceRootLabel:\s*''/.test(renderer), 'renderer state should include agenticWorkspaceRootLabel');

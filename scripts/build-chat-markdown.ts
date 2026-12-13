@@ -27,6 +27,7 @@ async function buildChatMarkdown(options: any = {}) {
     entryPoints: [path.join(rootDir, 'renderer', 'chat-markdown-viewer.tsx')],
     outfile,
     write: shouldWrite,
+    metafile: Boolean(options.onInputs),
     bundle: true,
     format: 'iife',
     platform: 'browser',
@@ -43,6 +44,7 @@ async function buildChatMarkdown(options: any = {}) {
     logLevel: shouldWrite ? 'info' : 'silent'
   });
 
+  if (options.onInputs) options.onInputs(Object.keys(result.metafile.inputs));
   if (!shouldWrite) {
     const output = result.outputFiles?.[0];
     return String(output?.text || Buffer.from(output?.contents || '').toString('utf8')).replace(/[ \t]+$/gm, '');

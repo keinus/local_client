@@ -13,7 +13,6 @@ const { llmTransportErrorMessage } = require('./llmTransportErrors');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig } = require('./runtimeState');
-const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { prepareRag } = require('./ragPreparationService');
 const { resolveRagDocTopK } = require('./ragOptions');
 const { registerKnowledgeRagIpc } = require('./ipc/registerKnowledgeRagIpc');
@@ -97,7 +96,6 @@ const {
 const {
   createWikiDoc,
   applyWikiChangeSet,
-  importKbZip,
   wikiStats,
   scheduleSearchProjectionDrain,
   pauseBackgroundSearchProjectionDrains,
@@ -164,27 +162,13 @@ function createSearchProjectionWorkerCoordinator({ getAppliedConfig, pause, resu
   return { begin, run };
 }
 
-function fileModeConfig(config) {
+function fileModeManualSearchConfig(config) {
   const cfg = asObject(config);
   return {
     ...cfg,
     wiki: {
       ...asObject(cfg.wiki),
-      databaseMode: 'file'
-    }
-  };
-}
-
-function isMemoryWikiConfig(wikiConfig: any = {}) {
-  return false;
-}
-
-function fileModeManualSearchConfig(config) {
-  const cfg = fileModeConfig(config);
-  return {
-    ...cfg,
-    wiki: {
-      ...asObject(cfg.wiki),
+      databaseMode: 'file',
       searchSyncMode: 'manual'
     }
   };
@@ -2136,36 +2120,6 @@ function registerIpc({
         imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
       }
     });
-
-    if (isMemoryWikiConfig(getAppliedConfig()?.wiki)) {
-      const payload = { zipPath, conflictPolicy };
-      const jobId = jobs.startJob('wiki_kb_import', payload);
-      jobs.setStatus(jobId, 'running', '', initialExtras);
-      setImmediate(async () => {
-        try {
-          await require('./knowledge/archivePreview').verifyArchive(zipPath,expectedArchiveHash);
-          const result = await importKbZip(dataRoot, {
-            zipPath,
-            conflictPolicy,
-            maxExpandedBytes,
-            onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
-            shouldCancel: () => jobs.isCancelRequested(jobId)
-          }, getAppliedConfig());
-          jobs.setResult(jobId, result);
-          jobs.setStatus(jobId, 'completed', '', completedExtras(result));
-        } catch (err) {
-          if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
-            jobs.setStatus(jobId, 'canceled', '', { phase: 'canceled' });
-            return;
-          }
-          const e = normalizeError(err, 'wiki_kb_import_worker_failed');
-          jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, { phase: 'failed' });
-        } finally {
-          onFinalize?.(jobId);
-        }
-      });
-      return { job_id: jobId };
-    }
 
     return startManagedWorkerJob({
       kind: 'wiki_kb_import',

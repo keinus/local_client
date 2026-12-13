@@ -1,8 +1,6 @@
 const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const { createChatResponse } = require('./chatResponse');
 const crypto = require('node:crypto');
-const path = require('node:path');
-const { Worker } = require('node:worker_threads');
 const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
 const { fitChatBodyToByteBudget, normalizeUpstreamMaxBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { fitRagBodyToContextWindow, forwardChatBody } = require('./ragContextBudget');
@@ -30,9 +28,7 @@ const {
   completionPayloadWithText, reasoningTextFromDelta, visibleDeltaText
 } = require('./chat/responseOutput');
 const { formatPrompt } = require('./promptResources');
-const { buildRagResult } = require('./workers/ragWorker');
-const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
-const { addRagPreparationTimings, prepareRag } = require('./ragPreparationService');
+const { prepareRag } = require('./ragPreparationService');
 const { parseJsonSafe, extractJsonObjectFromText } = require('./jsonParsing');
 
 const MAX_CHAT_CONTINUATIONS = 3;
@@ -40,7 +36,6 @@ const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
 const MAX_CHAT_IMAGE_PARTS = 4;
 const MAX_CHAT_IMAGE_DATA_URL_CHARS = 3 * 1024 * 1024;
-const RAG_WORKER_KEEP_ALIVE = true;
 const RAG_PRELOAD_MODULES = Object.freeze([
   './contextAssembler',
   './contextCompactor',
@@ -49,8 +44,6 @@ const RAG_PRELOAD_MODULES = Object.freeze([
   './ragOptions'
 ]);
 
-let reusableRagWorkerState: any = null;
-let reusableRagRequestSeq = 0;
 let ragPreloadState: any = null;
 
 function preloadRagModules() {
@@ -1557,182 +1550,6 @@ async function completeLongContextRagSynthesis({
   };
 }
 
-function addProviderWorkerTimings(result, startedAt, mode = 'worker') {
-  return addRagPreparationTimings(result, startedAt, mode);
-}
-
-function runRagWorkerOnce(workerData, signal) {
-  return runRagWorkerOnceBase({
-    workerData,
-    signal,
-    abortReason: 'rag_worker_aborted',
-    applyTimings: addProviderWorkerTimings
-  });
-}
-
-function clearReusableRagWorkerIdleTimer(state) {
-  if (state?.idleTimer) {
-    clearTimeout(state.idleTimer);
-    state.idleTimer = null;
-  }
-}
-
-function rejectReusableRagWorkerPending(state, err) {
-  const pending = state?.pending;
-  if (!pending) return;
-  state.pending = null;
-  state.busy = false;
-  pending.cleanup?.();
-  pending.reject(err);
-}
-
-function terminateReusableRagWorker() {
-  const state = reusableRagWorkerState;
-  if (!state) return;
-  reusableRagWorkerState = null;
-  clearReusableRagWorkerIdleTimer(state);
-  rejectReusableRagWorkerPending(state, createAbortError('rag_worker_terminated'));
-  void state.worker?.terminate?.();
-}
-
-function isMemoryWikiConfig(wikiConfig: any = {}) {
-  return false;
-}
-
-async function runRagInProviderProcess(workerData, signal, options: any = {}) {
-  if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
-  const startedAt = Date.now();
-  const result = await buildRagResult(workerData, options);
-  if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
-  return addProviderWorkerTimings(result, startedAt, 'inline_memory');
-}
-
-function scheduleReusableRagWorkerIdle(state) {
-  clearReusableRagWorkerIdleTimer(state);
-  if (RAG_WORKER_KEEP_ALIVE) return;
-  state.idleTimer = setTimeout(() => {
-    if (reusableRagWorkerState !== state || state.busy) return;
-    reusableRagWorkerState = null;
-    void state.worker?.terminate?.();
-  }, 5 * 60 * 1000);
-  state.idleTimer.unref?.();
-}
-
-function handleReusableRagWorkerMessage(state, msg) {
-  if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'ready') return;
-  const pending = state.pending;
-  if (!pending || String(msg.requestId || '') !== pending.requestId) return;
-  pending.cleanup?.();
-  state.pending = null;
-  state.busy = false;
-  scheduleReusableRagWorkerIdle(state);
-  if (pending.aborted) return;
-  if (msg.type === 'result') {
-    pending.resolve(addProviderWorkerTimings(msg.result || null, pending.startedAt));
-    return;
-  }
-  if (msg.type === 'error') {
-    const e = normalizeError(msg.error, 'rag_worker_failed');
-    pending.reject(new Error(`${e.code}:${e.message}`));
-    return;
-  }
-  pending.reject(new Error('rag_worker_unknown_message'));
-}
-
-function ensureReusableRagWorker() {
-  if (reusableRagWorkerState) return reusableRagWorkerState;
-  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), {
-    workerData: { persistent: true, keepRagModulesAlive: RAG_WORKER_KEEP_ALIVE },
-    env: {
-      ...process.env,
-      LOCAL_RAG_KEEP_RAG_MODULES_ALIVE: RAG_WORKER_KEEP_ALIVE ? '1' : ''
-    }
-  });
-  if (!RAG_WORKER_KEEP_ALIVE) worker.unref?.();
-  const state: any = {
-    worker,
-    pending: null,
-    busy: false,
-    idleTimer: null
-  };
-  reusableRagWorkerState = state;
-  worker.on('message', (msg) => handleReusableRagWorkerMessage(state, msg));
-  worker.on('error', (err) => {
-    if (reusableRagWorkerState === state) reusableRagWorkerState = null;
-    clearReusableRagWorkerIdleTimer(state);
-    rejectReusableRagWorkerPending(state, new Error(err && err.message ? err.message : 'rag_worker_error'));
-  });
-  worker.on('exit', () => {
-    if (reusableRagWorkerState === state) reusableRagWorkerState = null;
-    clearReusableRagWorkerIdleTimer(state);
-    rejectReusableRagWorkerPending(state, new Error('rag_worker_exited_without_result'));
-  });
-  return state;
-}
-
-function runReusableRagWorker(workerData, signal) {
-  const state = ensureReusableRagWorker();
-  if (state.busy) {
-    return runRagInProviderProcess(workerData, signal);
-  }
-  return new Promise((resolve, reject) => {
-    const startedAt = Date.now();
-    const requestId = `rag_${++reusableRagRequestSeq}`;
-    let settled = false;
-    const cleanup = () => {
-      signal?.removeEventListener?.('abort', handleAbort);
-    };
-    const settleReject = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    const handleAbort = () => {
-      if (settled) return;
-      if (state.pending?.requestId === requestId) {
-        state.pending.aborted = true;
-        if (!RAG_WORKER_KEEP_ALIVE) {
-          state.pending = null;
-          state.busy = false;
-        }
-      }
-      if (!RAG_WORKER_KEEP_ALIVE) terminateReusableRagWorker();
-      settleReject(createAbortError(signal?.reason || 'rag_worker_aborted'));
-    };
-
-    if (signal?.aborted) {
-      settleReject(createAbortError(signal.reason || 'rag_worker_aborted'));
-      return;
-    }
-
-    clearReusableRagWorkerIdleTimer(state);
-    state.busy = true;
-    state.pending = {
-      requestId,
-      startedAt,
-      cleanup,
-      resolve: (value) => {
-        if (settled) return;
-        settled = true;
-        resolve(value);
-      },
-      reject: settleReject
-    };
-    signal?.addEventListener?.('abort', handleAbort, { once: true });
-    try {
-      state.worker.postMessage({ type: 'run', requestId, payload: workerData });
-    } catch (err) {
-      if (state.pending?.requestId === requestId) {
-        state.pending = null;
-        state.busy = false;
-      }
-      settleReject(new Error(err && err.message ? err.message : 'rag_worker_post_failed'));
-    }
-  });
-}
-
 async function runRagWorker(workerData, signal, options: any = {}) {
   return await prepareRag(workerData, {
     signal,
@@ -2347,15 +2164,6 @@ function createChatService(options) {
     }
   }
 
-  if (RAG_WORKER_KEEP_ALIVE && !isMemoryWikiConfig(getLiveSettings().wikiConfig)) {
-    try {
-      ensureReusableRagWorker();
-      log('rag_worker_keepalive_started');
-    } catch (err) {
-      log(`rag_worker_keepalive_start_failed ${err?.message || String(err)}`);
-    }
-  }
-
   const active = new Map<AbortController, Promise<void>>();
   let closed = false;
   return {
@@ -2379,7 +2187,6 @@ function createChatService(options) {
       closed = true;
       for (const controller of active.keys()) controller.abort('app_shutdown');
       await Promise.allSettled([...active.values()]);
-      terminateReusableRagWorker();
     }
   };
 }
@@ -2399,7 +2206,6 @@ module.exports = {
     logAgenticRecoveryDetail,
     compactRagTraceForHeader,
     preloadRagModules,
-    startSseHeartbeat,
-    isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE
+    startSseHeartbeat
   }
 };

@@ -31,8 +31,17 @@ async function main() {
     assert(Object.keys(migrated.apiPaths).every(key => key.startsWith('upstream')));
     assert(!('provider' in JSON.parse(fs.readFileSync(path.join(dataRoot, 'app-config.json'), 'utf8'))));
     net.Server.prototype.listen = function () { throw new Error('unexpected_network_listener'); };
-    service = createChatService({ dataRoot, getRuntimeState: () => ({ appliedConfig: config }), onLog: () => {},
-      historyStore: history });
+    let startupWorkers = 0;
+    const countWorker = () => { startupWorkers += 1; };
+    process.on('worker', countWorker);
+    try {
+      service = createChatService({ dataRoot, getRuntimeState: () => ({ appliedConfig: config }), onLog: () => {},
+        historyStore: history });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('worker', countWorker);
+    }
+    assert.equal(startupWorkers, 0, 'creating a chat service must not start an idle retrieval worker');
     assert.equal(service.listen, undefined);
     const body = { model: 'local-mvp-model', messages: [{ role: 'user', content: 'hello' }], metadata: { rag: { enabled: false } } };
     const json = await service.request({ ...body, stream: false });
@@ -73,7 +82,7 @@ async function main() {
       assert(!fs.existsSync(path.resolve(__dirname, '..', '..', file)), `${file} must be removed`);
     }
     const pkg = require('../../package.json');
-    assert(pkg.build.files.includes('!build/scripts/chat-test-server.js'), 'test HTTP fixture must not ship in the app');
+    assert(pkg.build.files.includes('!build/scripts/**'), 'development scripts must not ship in the app');
     const main = fs.readFileSync(path.resolve(__dirname, '..', '..', 'main.ts'), 'utf8');
     assert(!/startProviderServer|loadOrCreateProviderKey|providerKey/.test(main));
     console.log(JSON.stringify({ ok: true, listener: 'none', chat: ['json', 'stream', 'validation', 'cancel', 'shutdown'], migration: 'passed' }));

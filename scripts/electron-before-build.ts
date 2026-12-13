@@ -59,10 +59,9 @@ module.exports = async function beforeBuild(context) {
   const arch = normalizeArch(context.arch);
   const appDir = context.appDir || process.cwd();
 
-  runNpm(['run', 'build:renderer'], {
-    cwd: appDir,
-    stdio: 'inherit'
-  });
+  for (const script of ['build:renderer', 'build:licenses']) {
+    runNpm(['run', script], { cwd: appDir, stdio: 'inherit' });
+  }
 
   const rootPkg = require(path.join(appDir, 'package.json'));
   ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch);

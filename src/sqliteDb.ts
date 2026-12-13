@@ -12,7 +12,6 @@ try {
 const DEFAULT_APP_DATABASE_FILE = 'llm_wiki.sqlite';
 const dbCache = new Map();
 const appDbInitializers = new Map();
-const WRITE_SQL_RE = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM|REINDEX|ANALYZE)\b/i;
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -23,8 +22,7 @@ function normalizeDbConfig(config: any = {}) {
   return {
     ...raw,
     databaseFile: raw.databaseFile || DEFAULT_APP_DATABASE_FILE,
-    databaseMode: 'file',
-    flushOnClose: raw.flushOnClose !== false && raw.databaseFlushOnClose !== false
+    databaseMode: 'file'
   };
 }
 
@@ -79,7 +77,7 @@ function registerAppDbInitializer(name, fn) {
   return true;
 }
 
-function applyPragmas(db, mode = 'file') {
+function applyPragmas(db) {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
@@ -93,67 +91,6 @@ function applyPragmas(db, mode = 'file') {
   }
 }
 
-function markRecordDirty(record) {
-  if (!record || record.mode !== 'memory') return;
-  record.dirty = true;
-  record.generation += 1;
-}
-
-function instrumentDb(record) {
-  const db = record.db;
-  if (db.__localRagInstrumented) return db;
-  const originalExec = db.exec.bind(db);
-  const originalPrepare = db.prepare.bind(db);
-  db.exec = (sql) => {
-    const out = originalExec(sql);
-    if (WRITE_SQL_RE.test(String(sql || ''))) markRecordDirty(record);
-    return out;
-  };
-  db.prepare = (sql) => {
-    const stmt = originalPrepare(sql);
-    if (!WRITE_SQL_RE.test(String(sql || ''))) return stmt;
-    const originalRun = stmt.run.bind(stmt);
-    stmt.run = (...args) => {
-      const out = originalRun(...args);
-      markRecordDirty(record);
-      return out;
-    };
-    return stmt;
-  };
-  Object.defineProperty(db, '__localRagInstrumented', {
-    value: true,
-    enumerable: false
-  });
-  return db;
-}
-
-function checkpointFileDb(filePath) {
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).size <= 0) return;
-  const resolved = path.resolve(filePath);
-  for (const existing of dbCache.values()) {
-    if (existing?.open && existing.mode === 'file' && path.resolve(existing.filePath) === resolved) {
-      try {
-        existing.db.pragma('wal_checkpoint(TRUNCATE)');
-      } catch {
-        // Best effort: a later read can still use the main DB file if it is already complete.
-      }
-      return;
-    }
-  }
-  const db = new Database(filePath);
-  try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-  } catch {
-    // Best effort: if the file is not in WAL mode, reading the main DB is enough.
-  } finally {
-    db.close();
-  }
-}
-
-function openDatabase(filePath, cfg) {
-  return { db: new Database(filePath), loadedBytes: 0 };
-}
-
 function getAppDb(dataRoot, config: any = {}) {
   assertSqliteAvailable();
   fs.mkdirSync(String(dataRoot || ''), { recursive: true });
@@ -165,21 +102,16 @@ function getAppDb(dataRoot, config: any = {}) {
     runInitializers(existing);
     return existing.db;
   }
-  const { db, loadedBytes } = openDatabase(filePath, cfg);
+  const db = new Database(filePath);
   const record = {
     db,
     open: true,
     filePath,
     mode: cfg.databaseMode,
-    dirty: false,
-    generation: 0,
-    loadedBytes,
-    lastFlushedAt: 0,
     initializers: new Set(),
     initializerRuns: 0
   };
-  applyPragmas(db, cfg.databaseMode);
-  instrumentDb(record);
+  applyPragmas(db);
   dbCache.set(key, record);
   runInitializers(record);
   return record.db;
@@ -216,10 +148,6 @@ function pageStats(db) {
   return { pageCount, pageSize, freelistCount, fileBytes, activeBytes };
 }
 
-function estimateResidentBytes(activeBytes, mode) {
-  return activeBytes;
-}
-
 function estimateAppDbMemory(dataRoot, config: any = {}) {
   const cfg = normalizeDbConfig(config);
   const filePath = appDbPath(dataRoot, cfg);
@@ -239,14 +167,15 @@ function estimateAppDbMemory(dataRoot, config: any = {}) {
   } else {
     stats = { pageCount: 0, pageSize: 4096, freelistCount: 0, fileBytes: 0, activeBytes: 0 };
   }
-  const estimatedResidentBytes = estimateResidentBytes(stats.activeBytes, cfg.databaseMode);
+  const estimatedResidentBytes = stats.activeBytes;
   return {
     mode: cfg.databaseMode,
     filePath,
     open: Boolean(existing?.open),
-    dirty: Boolean(existing?.dirty),
-    generation: Number(existing?.generation || 0),
-    loadedBytes: Number(existing?.loadedBytes || 0),
+    // Retain the database:meta response shape for older clients.
+    dirty: false,
+    generation: 0,
+    loadedBytes: 0,
     ...stats,
     estimatedResidentBytes,
     peakLoadBytes: estimatedResidentBytes,
@@ -254,47 +183,10 @@ function estimateAppDbMemory(dataRoot, config: any = {}) {
   };
 }
 
-function sqlStringLiteral(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
-
-function vacuumIntoFile(db, filePath) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.rmSync(tmpPath, { force: true });
-  try {
-    db.exec(`VACUUM INTO ${sqlStringLiteral(tmpPath)}`);
-    fs.renameSync(tmpPath, filePath);
-    return fs.statSync(filePath).size;
-  } catch (err) {
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
-}
-
-function flushAppDb(dataRoot, config: any = {}, options: any = {}) {
-  const cfg = normalizeDbConfig(config);
-  const key = appDbCacheKey(dataRoot, cfg);
-  const existing = dbCache.get(key);
-  if (!existing?.open) {
-    return { ok: true, skipped: 'not_open', bytes: 0, filePath: appDbPath(dataRoot, cfg) };
-  }
-  if (existing.mode !== 'memory') {
-    return { ok: true, skipped: 'file_mode', bytes: 0, filePath: existing.filePath };
-  }
-  if (!existing.dirty && !options.force) {
-    return { ok: true, skipped: 'clean', bytes: 0, filePath: existing.filePath };
-  }
-  const bytes = vacuumIntoFile(existing.db, existing.filePath);
-  existing.dirty = false;
-  existing.loadedBytes = bytes;
-  existing.lastFlushedAt = Date.now();
-  return {
-    ok: true,
-    bytes,
-    filePath: existing.filePath,
-    generation: existing.generation
-  };
+function flushAppDb(dataRoot, config: any = {}) {
+  const filePath = appDbPath(dataRoot, config);
+  const skipped = dbCache.get(appDbCacheKey(dataRoot, config))?.open ? 'file_mode' : 'not_open';
+  return { ok: true, skipped, bytes: 0, filePath };
 }
 
 function tableExists(db, tableName) {
@@ -436,7 +328,6 @@ function closeAppDb(dataRoot, config: any = {}) {
   const key = appDbCacheKey(dataRoot, cfg);
   const existing = dbCache.get(key);
   if (!existing) return false;
-  if (cfg.flushOnClose) flushAppDb(dataRoot, cfg);
   existing.open = false;
   try {
     existing.db.close();

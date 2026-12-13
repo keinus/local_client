@@ -32,7 +32,7 @@ function metadataUrl(meta) {
   return '';
 }
 
-function collectLicenseEntries(lockData) {
+function collectLicenseEntries(lockData, bundled: Set<string>) {
   const packages = lockData && lockData.packages && typeof lockData.packages === 'object'
     ? lockData.packages
     : {};
@@ -41,7 +41,7 @@ function collectLicenseEntries(lockData) {
   Object.keys(packages).forEach((lockPath) => {
     if (!lockPath.startsWith('node_modules/')) return;
     const meta = packages[lockPath] || {};
-    if (meta.dev === true) return;
+    if (meta.dev === true && !bundled.has(lockPath)) return;
 
     const name = packageNameFromLockPath(lockPath);
     if (!name) return;
@@ -67,7 +67,7 @@ function renderNotice(entries) {
     'Open Source License Notices',
     '',
     'This application includes open-source software packages.',
-    'The package names, versions, and license expressions below are generated from package-lock.json production dependencies.',
+    'This list includes runtime dependencies and libraries bundled into the renderer.',
     '',
     `Package count: ${entries.length}`,
     ''
@@ -88,10 +88,30 @@ function main() {
   const lockPath = path.join(rootDir, 'package-lock.json');
   const outPath = path.join(rootDir, 'build', 'open-source-licenses.txt');
   const lockData = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-  const entries = collectLicenseEntries(lockData);
+  const manifestPath = path.join(__dirname, 'renderer-packages.json');
+  // build:licenses can also be run directly after the Node build.
+  if (!fs.existsSync(manifestPath)) {
+    require('node:child_process').execFileSync(process.execPath, [path.join(__dirname, 'build-renderer.js')], {
+      cwd: rootDir, stdio: 'inherit', windowsHide: true
+    });
+  }
+  const bundled = new Set<string>(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
+  const entries = collectLicenseEntries(lockData, bundled);
+  const notices = [];
+  for (const lockPath of bundled) {
+    const meta = lockData.packages[lockPath];
+    if (!meta) throw new Error(`Renderer dependency missing from package-lock.json: ${lockPath}`);
+    if (!meta.dev) continue;
+    const dir = path.join(rootDir, lockPath);
+    for (const file of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!file.isFile() || !/^(license|licence|copying|notice)([.-]|$)/i.test(file.name)) continue;
+      notices.push(`${packageNameFromLockPath(lockPath)}@${meta.version} / ${file.name}\n${fs.readFileSync(path.join(dir, file.name), 'utf8')}`);
+    }
+  }
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, renderNotice(entries), 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'build', 'renderer-licenses.txt'), notices.join('\n\n'), 'utf8');
   console.log(JSON.stringify({ ok: true, packages: entries.length, outPath }));
 }
 

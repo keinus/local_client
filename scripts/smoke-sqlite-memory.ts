@@ -34,12 +34,16 @@ function main() {
   const info = getAppDbInitializationInfo(dataRoot, config);
   assert(info.mode === 'file', `memory sqlite requests should be coerced to file mode, got ${info.mode}`);
   assert(db.memory !== true, 'app db must not be opened as an in-memory sqlite database');
+  assert(db.exec === Database.prototype.exec && db.prepare === Database.prototype.prepare,
+    'file-backed SQLite must use native methods without memory-mode write tracking');
+  assert(getAppDb(dataRoot, { wiki: { databaseMode: 'file' } }) === db, 'legacy mode must reuse the file connection');
   assert(db.prepare('SELECT value FROM sample WHERE id = ?').get('before').value === 'disk', 'file db should read existing file data');
   db.prepare('INSERT INTO sample(id, value) VALUES (?, ?)').run('after', 'file');
 
   const dirtyEstimate = estimateAppDbMemory(dataRoot, config);
   assert(dirtyEstimate.mode === 'file', `estimate mode mismatch ${dirtyEstimate.mode}`);
   assert(dirtyEstimate.dirty === false, 'file db estimate should not expose memory dirty state');
+  assert(dirtyEstimate.generation === 0, 'file db must preserve the legacy generation field');
   assert(Number(dirtyEstimate.loadedBytes || 0) === 0, 'file db should not load the sqlite image into JS memory');
   assert(dirtyEstimate.peakLoadBytes === dirtyEstimate.estimatedResidentBytes, 'file mode should not add sqlite image load peak');
   assert(dirtyEstimate.peakFlushBytes === dirtyEstimate.estimatedResidentBytes, 'file mode should not add sqlite image flush peak');
@@ -171,6 +175,11 @@ CREATE TABLE history_messages (
   assert(!Object.prototype.hasOwnProperty.call(skipMaintenance, 'optimizedFtsTables'),
     'SQLite maintenance should not expose removed Wiki FTS maintenance state');
 
+  closeAppDb(dataRoot, config);
+  assert(flushAppDb(dataRoot, config).skipped === 'not_open', 'closed DB should not be reopened by flush');
+  const reopened = getAppDb(dataRoot, config);
+  assert(reopened.prepare('SELECT value FROM sample WHERE id = ?').get('after').value === 'file',
+    'closing and reopening a legacy configuration should keep writes');
   closeAppDb(dataRoot, config);
   console.log(JSON.stringify({ ok: true, mode: dirtyEstimate.mode, flushSkipped: flush.skipped, maintenance }));
 }
