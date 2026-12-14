@@ -63,6 +63,9 @@ module.exports = async function beforeBuild(context) {
     runNpm(['run', script], { cwd: appDir, stdio: 'inherit' });
   }
 
+  execFileSync(process.execPath, [path.join(__dirname, 'run-electron-node.js'), path.join(__dirname, 'build-wiki-seed.js')], {
+    cwd: appDir, stdio: 'inherit', windowsHide: true
+  });
   const rootPkg = require(path.join(appDir, 'package.json'));
   ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch);
 

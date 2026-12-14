@@ -12,8 +12,9 @@ const { createSshConnectionController } = require('./src/agentic/ssh/sshConnecti
 const { createWorkspaceMemoryService } = require('./src/agentic/workspaceMemoryService');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
-const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
-const { initWiki, seedBundledDefaultWiki } = require('./src/wikiStore');
+const { appDbPath, closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
+const { initWiki } = require('./src/wikiStore');
+const { installWikiSeed } = require('./src/wikiSeed');
 const { closeWikiSearchDbs } = require('./src/wikiSearchStore');
 const { installEmbeddingHost, closeEmbeddingHost, prewarmEmbeddingHost } = require('./src/embeddingHost');
 const {
@@ -624,7 +625,9 @@ function showBootstrapError(dataRoot, err) {
   const rawMessage = String(err && err.message ? err.message : err || 'unknown_error');
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
 
-  if (rawMessage.includes('sqlite_unavailable')) {
+  if (rawMessage.includes('wiki_seed')) {
+    detail += '\n\n기본 Wiki 파일이 없거나 손상되었습니다. 전체 ZIP을 새 폴더에 풀어 실행하세요. 기존 data 폴더는 삭제하지 마세요.';
+  } else if (rawMessage.includes('sqlite_unavailable')) {
     detail += '\n\nSQLite 검색 모듈을 불러오지 못했습니다. 설치 파일을 확인하세요.';
   } else if (
     rawMessage.includes('secret_decrypt_failed') ||
@@ -705,6 +708,9 @@ function createWindow(dataRoot, logger) {
 
 if (singleInstanceLockAcquired) app.whenReady().then(async () => {
   const dataRoot = resolveDataRoot();
+  let splash;
+  const startup = new AbortController();
+  const cancelStartup = () => startup.abort();
   try {
     assertInstallDirWritable(dataRoot);
     ensureDataLayout(dataRoot);
@@ -712,6 +718,23 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     const config = loadRuntimeConfig(dataRoot);
     installCodexGeneration(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
+    const dbFile = appDbPath(dataRoot, config);
+    if (app.isPackaged && !fs.existsSync(dbFile)) {
+      app.once('before-quit', cancelStartup);
+      splash = new BrowserWindow({
+        width: 420, height: 180, resizable: false, autoHideMenuBar: true,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true }
+      });
+      splash.once('close', cancelStartup);
+      const html = `<!doctype html><html lang="ko"><meta charset="utf-8"><title>개인 기록</title>
+        <style>body{font:15px system-ui;margin:30px;color:#20364a}progress{width:100%;accent-color:#15755f}</style>
+        <strong>처음 실행할 준비를 하고 있습니다</strong><p>기본 Wiki를 설치하는 중입니다.</p>
+        <progress aria-label="기본 Wiki 설치"></progress></html>`;
+      await splash.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+      await installWikiSeed(dbFile, path.join(process.resourcesPath, 'default-kb'), startup.signal);
+      if (startup.signal.aborted) return;
+      logger.info('Installed prebuilt default Wiki');
+    }
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
     installWikiSearchProjectionHost();
@@ -719,14 +742,6 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       logger.info('Local embedding warmup failed: ' + String(err?.message || err));
     });
     initWiki(dataRoot, config);
-    if (app.isPackaged) {
-      try {
-        const wikiCount = seedBundledDefaultWiki(dataRoot, path.join(__dirname, 'resources', 'default-kb'), config);
-        if (wikiCount) logger.info('Installed default KB with ' + wikiCount + ' Wiki pages');
-      } catch (err) {
-        logger.error('Default KB initialization failed: ' + compactError(err));
-      }
-    }
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
     mcpProcessHost = createMcpProcessHost();
@@ -782,9 +797,15 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow(dataRoot, logger);
     });
   } catch (err) {
+    if (startup.signal.aborted) return;
     writeBootstrapError(dataRoot, err);
     showBootstrapError(dataRoot, err);
     app.quit();
+  } finally {
+    if (splash) {
+      app.removeListener('before-quit', cancelStartup);
+      if (!splash.isDestroyed()) splash.destroy();
+    }
   }
 });
 

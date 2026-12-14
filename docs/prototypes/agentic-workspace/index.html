@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Agentic · 개인 기록 · 디자인 시안</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="build/theme.css" />
+    <script>
+      try {
+        const theme = localStorage.getItem('archive.agentic.preview.theme');
+        document.documentElement.classList.toggle('dark', theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="build/main.js" onerror="document.getElementById('root').textContent='이 폴더의 README.md에 따라 시안을 빌드해 주세요.'"></script>
+  </body>
+</html>

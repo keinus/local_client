@@ -14,7 +14,7 @@ Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있�
 - 영문 보조명: `Private Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.7`
+- 현재 버전: `0.8.8`
 - 문서 기준일: `2026-12-13`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
@@ -129,7 +129,9 @@ Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담�
 
 ### Knowledge
 
-배포 앱은 문서와 폴더가 없는 Knowledge에 기본 보안 Wiki를 처음 한 번 등록합니다. **기본 보안 KB 안내**에서 이전 보안 Wiki 원문, 탐지·대응 가이드, RFC 9411 성능 벤치마크, CICIDS2017 평가 문서를 찾아볼 수 있습니다. 번들 사본을 로컬에 등록하므로 인터넷이나 모델 설정 없이 열 수 있습니다. 이미 문서나 폴더를 사용 중인 Knowledge는 기존 내용을 유지합니다.
+배포 앱은 DB 파일이 없는 첫 실행에서 준비 창을 표시하고 미리 구축한 기본 보안 Wiki를 복원합니다. **기본 보안 KB 안내**에서 이전 보안 Wiki 원문, 탐지·대응 가이드, RFC 9411 성능 벤치마크, CICIDS2017 평가 문서를 찾아볼 수 있습니다. 인터넷이나 모델 설정 없이 열 수 있습니다. 기존 DB와 사용자가 삭제한 문서의 상태는 유지합니다.
+
+새로 설치할 때는 `resources/default-kb/`가 포함된 전체 ZIP을 사용하세요. 이전 버전에서 이미 DB를 생성한 경우에는 `app.asar`만 교체해도 기존 DB를 그대로 사용합니다. 복원에 필요한 파일이 없거나 손상된 경우 기존 `data` 폴더를 삭제하지 말고 전체 ZIP에서 `resources/default-kb/`를 복구하세요.
 
 Knowledge에서는 Wiki만 관리합니다.
 

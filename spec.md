@@ -1,6 +1,6 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.8.7` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `personal-archive-desktop` `0.8.8` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
@@ -304,7 +304,7 @@ Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=fa
 
 파일·붙여넣기·URL 입력을 공통 Wiki 편집기에서 확인해 직접 편집하거나 `AI로 정리`를 실행한 뒤 저장한다. 일반 편집은 문서 ID·경로와 revision 충돌 검사를 유지한다. KB v3 ZIP은 문서·관계·참조 중인 첨부·입력 스냅샷을 보존하며 기본 복원 정책은 기존 문서 유지다. 구버전 materialize/change set API는 저장 자료를 읽고 적용하는 호환 경로다.
 
-배포 앱은 시작할 때 raw·Wiki 문서와 컬렉션이 비어 있는 Knowledge에 기본 보안 KB를 등록한다. 안내 문서와 `original-wiki.zip`의 기존 Wiki를 하나의 트랜잭션으로 가져온다. 등록이 끝났거나 기존 데이터가 있는 경우 초기화 여부를 기록한다. 검색 프로젝션이 활성화되어 있으면 새 문서의 색인 작업을 예약한다.
+패키징 시 빈 임시 DB에 안내 문서와 `original-wiki.zip`의 Wiki를 등록한다. 문서 수와 SQLite 무결성을 확인하고 Brotli로 압축한 DB와 검증 정보를 `resources/default-kb/`에 배포한다. 앱은 대상 DB 파일이 없을 때만 준비 창을 표시하고 비동기로 복원한다. 임시 파일의 크기와 SHA-256을 확인한 뒤 DB 경로로 옮긴다. 기존 DB는 삭제 이력을 포함해 보존한다. 검색 색인은 기존 초기화 절차에서 설정에 따라 갱신한다.
 
 ### 9.1 기본 AI 구성과 검수
 

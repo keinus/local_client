@@ -1,0 +1,26 @@
+{
+  "name": "agentic-workspace-prototype",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && tailwindcss -i src/theme.css -o build/theme.css --minify && esbuild src/main.tsx --bundle --minify --outfile=build/main.js && node bundle.cjs"
+  },
+  "dependencies": {
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "latest",
+    "radix-ui": "latest",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "sonner": "latest",
+    "tailwind-merge": "latest",
+    "tw-animate-css": "latest"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.28.1",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -8,7 +8,7 @@ const {
   createWikiDoc, deleteWikiFolder, getWikiDoc, initWiki, knowledgeStoreInternals, listWikiDocs, listWikiFolders, seedBundledDefaultWiki
 } = require('../src/wikiStore');
 
-function main() {
+async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-default-kb-'));
   const bundle = path.join(root, 'bundle');
   const fresh = path.join(root, 'fresh');
@@ -37,6 +37,36 @@ function main() {
       }) },
       { name: archiveDocPath, data: exactBody }
     ]);
+
+    const { buildWikiSeed } = require('./build-wiki-seed');
+    const { installWikiSeed } = require('../src/wikiSeed');
+    const output = path.join(root, 'seed');
+    const installed = path.join(root, 'installed');
+    fs.mkdirSync(installed);
+    const target = require('../src/sqliteDb').appDbPath(installed, config);
+    const manifest = await buildWikiSeed(bundle, output, 2);
+    const metadata = path.join(output, 'wiki-seed.json');
+    await assert.rejects(installWikiSeed(target, path.join(root, 'missing')), /wiki_seed_missing/);
+    fs.writeFileSync(metadata, JSON.stringify({ ...manifest, sha256: '0'.repeat(64) }));
+    await assert.rejects(installWikiSeed(target, output), /wiki_seed_integrity/);
+    assert(!fs.existsSync(target) && !fs.existsSync(target + '.seed.tmp'));
+    fs.writeFileSync(metadata, JSON.stringify(manifest));
+    const archive = path.join(output, 'wiki-seed.sqlite.br');
+    const original = fs.readFileSync(archive);
+    fs.truncateSync(archive, 4);
+    await assert.rejects(installWikiSeed(target, output), /wiki_seed_invalid/);
+    assert(!fs.existsSync(target));
+    fs.writeFileSync(archive, original);
+    await assert.rejects(installWikiSeed(target, output, AbortSignal.abort()), { name: 'AbortError' });
+    assert(!fs.existsSync(target));
+    fs.writeFileSync(target + '.seed.tmp', 'interrupted');
+    assert.equal(await installWikiSeed(target, output), true);
+    initWiki(installed, config);
+    assert.equal(getWikiDoc(installed, archiveDocPath, config).body_markdown, exactBody);
+    deleteWikiFolder(installed, { layer: 'wiki', path: 'wiki/legacy' }, config);
+    closeAllAppDbs();
+    assert.equal(await installWikiSeed(target, path.join(root, 'missing')), false);
+    assert.equal(listWikiDocs(installed, { layer: 'wiki' }, config).length, 1);
 
     initWiki(fresh, config);
     assert.equal(seedBundledDefaultWiki(fresh, bundle, config), 2);
@@ -88,9 +118,7 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
+main().catch(error => {
   console.error('SMOKE FAIL:', error.stack || error);
   process.exitCode = 1;
-}
+});

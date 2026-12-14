@@ -418,7 +418,7 @@ async function main() {
   assert(!chatViewText.includes('workspace-session-panel'), 'workspace should not render persistent session settings');
   assert(chatViewText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
   assert(chatViewText.includes('chat-scroll-wrap workspace-message-stage'), 'workspace message list should expose a dedicated flexible stage class');
-  assert(chatStylesText.includes('--conversation-history-width: clamp(246px, 13.8vw, 265px)'), 'Focused Canvas should reserve a bounded desktop conversation rail');
+  assert(chatStylesText.includes('--conversation-history-width: clamp(248px, 18.3vw, 302px)'), 'Chat and Agentic should share a bounded desktop conversation rail');
   assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
   assert(chatStylesText.includes('--chat-prose-size: 14px'), 'Chat prose should retain its readable base size');

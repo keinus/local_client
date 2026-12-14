@@ -1,0 +1,470 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T11:40:20.363Z",
+  "title": "Design System: 개인 기록 · Agentic",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 잉크 블루",
+        "tonalRamp": ["oklch(15% 0.0363 270.9)", "oklch(26% 0.0812 270.9)", "oklch(38% 0.1312 270.9)", "oklch(49% 0.1641 270.9)", "oklch(61% 0.1727 270.9)", "oklch(72% 0.1416 270.9)", "oklch(84% 0.0812 270.9)", "oklch(95% 0.0259 270.9)"]
+      },
+      "primary-foreground": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 흰색 버튼 글자",
+        "tonalRamp": ["oklch(15% 0.0000 0.0)", "oklch(26% 0.0000 0.0)", "oklch(38% 0.0000 0.0)", "oklch(49% 0.0000 0.0)", "oklch(61% 0.0000 0.0)", "oklch(72% 0.0000 0.0)", "oklch(84% 0.0000 0.0)", "oklch(95% 0.0000 0.0)"]
+      },
+      "hover": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 짙은 잉크 블루",
+        "tonalRamp": ["oklch(15% 0.0344 270.4)", "oklch(26% 0.0770 270.4)", "oklch(38% 0.1246 270.4)", "oklch(49% 0.1557 270.4)", "oklch(61% 0.1639 270.4)", "oklch(72% 0.1344 270.4)", "oklch(84% 0.0770 270.4)", "oklch(95% 0.0246 270.4)"]
+      },
+      "selected": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 연한 블루 선택 배경",
+        "tonalRamp": ["oklch(15% 0.0075 275.4)", "oklch(26% 0.0169 275.4)", "oklch(38% 0.0273 275.4)", "oklch(49% 0.0341 275.4)", "oklch(61% 0.0359 275.4)", "oklch(72% 0.0294 275.4)", "oklch(84% 0.0169 275.4)", "oklch(95% 0.0054 275.4)"]
+      },
+      "selected-text": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 남색 선택 글자",
+        "tonalRamp": ["oklch(15% 0.0317 269.4)", "oklch(26% 0.0710 269.4)", "oklch(38% 0.1149 269.4)", "oklch(49% 0.1436 269.4)", "oklch(61% 0.1512 269.4)", "oklch(72% 0.1240 269.4)", "oklch(84% 0.0710 269.4)", "oklch(95% 0.0227 269.4)"]
+      },
+      "soft": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 옅은 블루",
+        "tonalRamp": ["oklch(15% 0.0032 273.9)", "oklch(26% 0.0071 273.9)", "oklch(38% 0.0115 273.9)", "oklch(49% 0.0143 273.9)", "oklch(61% 0.0151 273.9)", "oklch(72% 0.0124 273.9)", "oklch(84% 0.0071 273.9)", "oklch(95% 0.0023 273.9)"]
+      },
+      "secondary": {
+        "role": "secondary",
+        "displayName": "밝은 테마 · 푸른 회색 번호판",
+        "tonalRamp": ["oklch(15% 0.0044 271.2)", "oklch(26% 0.0098 271.2)", "oklch(38% 0.0159 271.2)", "oklch(49% 0.0199 271.2)", "oklch(61% 0.0209 271.2)", "oklch(72% 0.0171 271.2)", "oklch(84% 0.0098 271.2)", "oklch(95% 0.0031 271.2)"]
+      },
+      "secondary-foreground": {
+        "role": "secondary",
+        "displayName": "밝은 테마 · 남색 파일명",
+        "tonalRamp": ["oklch(15% 0.0254 269.1)", "oklch(26% 0.0568 269.1)", "oklch(38% 0.0919 269.1)", "oklch(49% 0.1148 269.1)", "oklch(61% 0.1209 269.1)", "oklch(72% 0.0991 269.1)", "oklch(84% 0.0568 269.1)", "oklch(95% 0.0181 269.1)"]
+      },
+      "marker": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 버터색 인용문",
+        "tonalRamp": ["oklch(15% 0.0146 91.2)", "oklch(26% 0.0327 91.2)", "oklch(38% 0.0528 91.2)", "oklch(49% 0.0660 91.2)", "oklch(61% 0.0695 91.2)", "oklch(72% 0.0570 91.2)", "oklch(84% 0.0327 91.2)", "oklch(95% 0.0104 91.2)"]
+      },
+      "ring": {
+        "role": "primary",
+        "displayName": "밝은 테마 · 파란색 초점",
+        "tonalRamp": ["oklch(15% 0.0368 272.0)", "oklch(26% 0.0823 272.0)", "oklch(38% 0.1330 272.0)", "oklch(49% 0.1663 272.0)", "oklch(61% 0.1750 272.0)", "oklch(72% 0.1435 272.0)", "oklch(84% 0.0823 272.0)", "oklch(95% 0.0263 272.0)"]
+      },
+      "background": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 흰색",
+        "tonalRamp": ["oklch(15% 0.0000 0.0)", "oklch(26% 0.0000 0.0)", "oklch(38% 0.0000 0.0)", "oklch(49% 0.0000 0.0)", "oklch(61% 0.0000 0.0)", "oklch(72% 0.0000 0.0)", "oklch(84% 0.0000 0.0)", "oklch(95% 0.0000 0.0)"]
+      },
+      "sidebar": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 쿨그레이 목록",
+        "tonalRamp": ["oklch(15% 0.0011 275.0)", "oklch(26% 0.0026 275.0)", "oklch(38% 0.0041 275.0)", "oklch(49% 0.0052 275.0)", "oklch(61% 0.0054 275.0)", "oklch(72% 0.0045 275.0)", "oklch(84% 0.0026 275.0)", "oklch(95% 0.0008 275.0)"]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 회백색 검토면",
+        "tonalRamp": ["oklch(15% 0.0006 264.5)", "oklch(26% 0.0013 264.5)", "oklch(38% 0.0022 264.5)", "oklch(49% 0.0027 264.5)", "oklch(61% 0.0029 264.5)", "oklch(72% 0.0023 264.5)", "oklch(84% 0.0013 264.5)", "oklch(95% 0.0004 264.5)"]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 흰색 입력면",
+        "tonalRamp": ["oklch(15% 0.0000 0.0)", "oklch(26% 0.0000 0.0)", "oklch(38% 0.0000 0.0)", "oklch(49% 0.0000 0.0)", "oklch(61% 0.0000 0.0)", "oklch(72% 0.0000 0.0)", "oklch(84% 0.0000 0.0)", "oklch(95% 0.0000 0.0)"]
+      },
+      "foreground": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 잉크색 제목",
+        "tonalRamp": ["oklch(15% 0.0061 272.6)", "oklch(26% 0.0137 272.6)", "oklch(38% 0.0221 272.6)", "oklch(49% 0.0277 272.6)", "oklch(61% 0.0291 272.6)", "oklch(72% 0.0239 272.6)", "oklch(84% 0.0137 272.6)", "oklch(95% 0.0044 272.6)"]
+      },
+      "body": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 흑연색 본문",
+        "tonalRamp": ["oklch(15% 0.0058 270.5)", "oklch(26% 0.0129 270.5)", "oklch(38% 0.0209 270.5)", "oklch(49% 0.0261 270.5)", "oklch(61% 0.0275 270.5)", "oklch(72% 0.0225 270.5)", "oklch(84% 0.0129 270.5)", "oklch(95% 0.0041 270.5)"]
+      },
+      "muted-foreground": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 회청색 보조 글자",
+        "tonalRamp": ["oklch(15% 0.0067 267.2)", "oklch(26% 0.0149 267.2)", "oklch(38% 0.0241 267.2)", "oklch(49% 0.0302 267.2)", "oklch(61% 0.0318 267.2)", "oklch(72% 0.0260 267.2)", "oklch(84% 0.0149 267.2)", "oklch(95% 0.0048 267.2)"]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 옅은 회색 구분선",
+        "tonalRamp": ["oklch(15% 0.0024 269.5)", "oklch(26% 0.0053 269.5)", "oklch(38% 0.0086 269.5)", "oklch(49% 0.0107 269.5)", "oklch(61% 0.0113 269.5)", "oklch(72% 0.0093 269.5)", "oklch(84% 0.0053 269.5)", "oklch(95% 0.0017 269.5)"]
+      },
+      "input": {
+        "role": "neutral",
+        "displayName": "밝은 테마 · 회색 테두리",
+        "tonalRamp": ["oklch(15% 0.0042 270.2)", "oklch(26% 0.0095 270.2)", "oklch(38% 0.0154 270.2)", "oklch(49% 0.0192 270.2)", "oklch(61% 0.0202 270.2)", "oklch(72% 0.0166 270.2)", "oklch(84% 0.0095 270.2)", "oklch(95% 0.0030 270.2)"]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 호박색 승인 대기",
+        "tonalRamp": ["oklch(15% 0.0229 61.5)", "oklch(26% 0.0513 61.5)", "oklch(38% 0.0829 61.5)", "oklch(49% 0.1036 61.5)", "oklch(61% 0.1091 61.5)", "oklch(72% 0.0895 61.5)", "oklch(84% 0.0513 61.5)", "oklch(95% 0.0164 61.5)"]
+      },
+      "destructive": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 적색 실패",
+        "tonalRamp": ["oklch(15% 0.0338 12.5)", "oklch(26% 0.0756 12.5)", "oklch(38% 0.1222 12.5)", "oklch(49% 0.1528 12.5)", "oklch(61% 0.1608 12.5)", "oklch(72% 0.1319 12.5)", "oklch(84% 0.0756 12.5)", "oklch(95% 0.0241 12.5)"]
+      },
+      "added": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 파란색 추가",
+        "tonalRamp": ["oklch(15% 0.0256 250.6)", "oklch(26% 0.0572 250.6)", "oklch(38% 0.0925 250.6)", "oklch(49% 0.1156 250.6)", "oklch(61% 0.1217 250.6)", "oklch(72% 0.0998 250.6)", "oklch(84% 0.0572 250.6)", "oklch(95% 0.0183 250.6)"]
+      },
+      "removed": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 로즈색 삭제",
+        "tonalRamp": ["oklch(15% 0.0332 10.4)", "oklch(26% 0.0743 10.4)", "oklch(38% 0.1201 10.4)", "oklch(49% 0.1502 10.4)", "oklch(61% 0.1581 10.4)", "oklch(72% 0.1296 10.4)", "oklch(84% 0.0743 10.4)", "oklch(95% 0.0237 10.4)"]
+      },
+      "plus-row": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 하늘색 추가 행",
+        "tonalRamp": ["oklch(15% 0.0047 248.1)", "oklch(26% 0.0105 248.1)", "oklch(38% 0.0170 248.1)", "oklch(49% 0.0212 248.1)", "oklch(61% 0.0223 248.1)", "oklch(72% 0.0183 248.1)", "oklch(84% 0.0105 248.1)", "oklch(95% 0.0034 248.1)"]
+      },
+      "minus-row": {
+        "role": "tertiary",
+        "displayName": "밝은 테마 · 연분홍색 삭제 행",
+        "tonalRamp": ["oklch(15% 0.0043 358.7)", "oklch(26% 0.0097 358.7)", "oklch(38% 0.0156 358.7)", "oklch(49% 0.0195 358.7)", "oklch(61% 0.0206 358.7)", "oklch(72% 0.0169 358.7)", "oklch(84% 0.0097 358.7)", "oklch(95% 0.0031 358.7)"]
+      },
+      "primary-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 페리윙클 블루",
+        "tonalRamp": ["oklch(15% 0.0222 274.3)", "oklch(26% 0.0496 274.3)", "oklch(38% 0.0802 274.3)", "oklch(49% 0.1003 274.3)", "oklch(61% 0.1056 274.3)", "oklch(72% 0.0866 274.3)", "oklch(84% 0.0496 274.3)", "oklch(95% 0.0158 274.3)"]
+      },
+      "primary-foreground-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 남색 버튼 글자",
+        "tonalRamp": ["oklch(15% 0.0138 269.9)", "oklch(26% 0.0308 269.9)", "oklch(38% 0.0498 269.9)", "oklch(49% 0.0623 269.9)", "oklch(61% 0.0655 269.9)", "oklch(72% 0.0537 269.9)", "oklch(84% 0.0308 269.9)", "oklch(95% 0.0098 269.9)"]
+      },
+      "hover-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 밝은 페리윙클 블루",
+        "tonalRamp": ["oklch(15% 0.0161 274.9)", "oklch(26% 0.0361 274.9)", "oklch(38% 0.0583 274.9)", "oklch(49% 0.0729 274.9)", "oklch(61% 0.0767 274.9)", "oklch(72% 0.0629 274.9)", "oklch(84% 0.0361 274.9)", "oklch(95% 0.0115 274.9)"]
+      },
+      "selected-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 청회색 선택 배경",
+        "tonalRamp": ["oklch(15% 0.0120 272.5)", "oklch(26% 0.0268 272.5)", "oklch(38% 0.0434 272.5)", "oklch(49% 0.0542 272.5)", "oklch(61% 0.0571 272.5)", "oklch(72% 0.0468 272.5)", "oklch(84% 0.0268 272.5)", "oklch(95% 0.0086 272.5)"]
+      },
+      "selected-text-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 연한 블루 선택 글자",
+        "tonalRamp": ["oklch(15% 0.0142 274.8)", "oklch(26% 0.0319 274.8)", "oklch(38% 0.0516 274.8)", "oklch(49% 0.0645 274.8)", "oklch(61% 0.0679 274.8)", "oklch(72% 0.0556 274.8)", "oklch(84% 0.0319 274.8)", "oklch(95% 0.0102 274.8)"]
+      },
+      "soft-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 짙은 청회색",
+        "tonalRamp": ["oklch(15% 0.0074 272.8)", "oklch(26% 0.0166 272.8)", "oklch(38% 0.0268 272.8)", "oklch(49% 0.0335 272.8)", "oklch(61% 0.0352 272.8)", "oklch(72% 0.0289 272.8)", "oklch(84% 0.0166 272.8)", "oklch(95% 0.0053 272.8)"]
+      },
+      "secondary-dark": {
+        "role": "secondary",
+        "displayName": "어두운 테마 · 남색 번호판",
+        "tonalRamp": ["oklch(15% 0.0105 274.2)", "oklch(26% 0.0235 274.2)", "oklch(38% 0.0380 274.2)", "oklch(49% 0.0475 274.2)", "oklch(61% 0.0499 274.2)", "oklch(72% 0.0410 274.2)", "oklch(84% 0.0235 274.2)", "oklch(95% 0.0075 274.2)"]
+      },
+      "secondary-foreground-dark": {
+        "role": "secondary",
+        "displayName": "어두운 테마 · 연한 블루 파일명",
+        "tonalRamp": ["oklch(15% 0.0139 274.6)", "oklch(26% 0.0312 274.6)", "oklch(38% 0.0505 274.6)", "oklch(49% 0.0631 274.6)", "oklch(61% 0.0664 274.6)", "oklch(72% 0.0545 274.6)", "oklch(84% 0.0312 274.6)", "oklch(95% 0.0100 274.6)"]
+      },
+      "marker-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 짙은 꿀색 인용문",
+        "tonalRamp": ["oklch(15% 0.0111 82.0)", "oklch(26% 0.0249 82.0)", "oklch(38% 0.0402 82.0)", "oklch(49% 0.0502 82.0)", "oklch(61% 0.0529 82.0)", "oklch(72% 0.0434 82.0)", "oklch(84% 0.0249 82.0)", "oklch(95% 0.0079 82.0)"]
+      },
+      "ring-dark": {
+        "role": "primary",
+        "displayName": "어두운 테마 · 밝은 블루 초점",
+        "tonalRamp": ["oklch(15% 0.0284 273.4)", "oklch(26% 0.0635 273.4)", "oklch(38% 0.1027 273.4)", "oklch(49% 0.1283 273.4)", "oklch(61% 0.1351 273.4)", "oklch(72% 0.1108 273.4)", "oklch(84% 0.0635 273.4)", "oklch(95% 0.0203 273.4)"]
+      },
+      "background-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 차콜",
+        "tonalRamp": ["oklch(15% 0.0025 277.9)", "oklch(26% 0.0055 277.9)", "oklch(38% 0.0090 277.9)", "oklch(49% 0.0112 277.9)", "oklch(61% 0.0118 277.9)", "oklch(72% 0.0097 277.9)", "oklch(84% 0.0055 277.9)", "oklch(95% 0.0018 277.9)"]
+      },
+      "sidebar-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 흑연색 목록",
+        "tonalRamp": ["oklch(15% 0.0022 276.4)", "oklch(26% 0.0048 276.4)", "oklch(38% 0.0078 276.4)", "oklch(49% 0.0098 276.4)", "oklch(61% 0.0103 276.4)", "oklch(72% 0.0084 276.4)", "oklch(84% 0.0048 276.4)", "oklch(95% 0.0015 276.4)"]
+      },
+      "panel-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 짙은 차콜 검토면",
+        "tonalRamp": ["oklch(15% 0.0025 277.8)", "oklch(26% 0.0056 277.8)", "oklch(38% 0.0091 277.8)", "oklch(49% 0.0114 277.8)", "oklch(61% 0.0120 277.8)", "oklch(72% 0.0098 277.8)", "oklch(84% 0.0056 277.8)", "oklch(95% 0.0018 277.8)"]
+      },
+      "card-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 회청색 입력면",
+        "tonalRamp": ["oklch(15% 0.0036 275.3)", "oklch(26% 0.0080 275.3)", "oklch(38% 0.0130 275.3)", "oklch(49% 0.0162 275.3)", "oklch(61% 0.0171 275.3)", "oklch(72% 0.0140 275.3)", "oklch(84% 0.0080 275.3)", "oklch(95% 0.0026 275.3)"]
+      },
+      "foreground-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 회백색 제목",
+        "tonalRamp": ["oklch(15% 0.0014 277.2)", "oklch(26% 0.0032 277.2)", "oklch(38% 0.0051 277.2)", "oklch(49% 0.0064 277.2)", "oklch(61% 0.0068 277.2)", "oklch(72% 0.0055 277.2)", "oklch(84% 0.0032 277.2)", "oklch(95% 0.0010 277.2)"]
+      },
+      "body-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 밝은 회색 본문",
+        "tonalRamp": ["oklch(15% 0.0029 272.7)", "oklch(26% 0.0066 272.7)", "oklch(38% 0.0106 272.7)", "oklch(49% 0.0133 272.7)", "oklch(61% 0.0140 272.7)", "oklch(72% 0.0115 272.7)", "oklch(84% 0.0066 272.7)", "oklch(95% 0.0021 272.7)"]
+      },
+      "muted-foreground-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 은회색 보조 글자",
+        "tonalRamp": ["oklch(15% 0.0057 268.8)", "oklch(26% 0.0127 268.8)", "oklch(38% 0.0205 268.8)", "oklch(49% 0.0257 268.8)", "oklch(61% 0.0270 268.8)", "oklch(72% 0.0222 268.8)", "oklch(84% 0.0127 268.8)", "oklch(95% 0.0041 268.8)"]
+      },
+      "border-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 짙은 회색 구분선",
+        "tonalRamp": ["oklch(15% 0.0041 277.1)", "oklch(26% 0.0093 277.1)", "oklch(38% 0.0150 277.1)", "oklch(49% 0.0188 277.1)", "oklch(61% 0.0197 277.1)", "oklch(72% 0.0162 277.1)", "oklch(84% 0.0093 277.1)", "oklch(95% 0.0030 277.1)"]
+      },
+      "input-dark": {
+        "role": "neutral",
+        "displayName": "어두운 테마 · 회청색 테두리",
+        "tonalRamp": ["oklch(15% 0.0060 277.2)", "oklch(26% 0.0134 277.2)", "oklch(38% 0.0217 277.2)", "oklch(49% 0.0271 277.2)", "oklch(61% 0.0286 277.2)", "oklch(72% 0.0234 277.2)", "oklch(84% 0.0134 277.2)", "oklch(95% 0.0043 277.2)"]
+      },
+      "warning-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 금색 승인 대기",
+        "tonalRamp": ["oklch(15% 0.0235 75.2)", "oklch(26% 0.0526 75.2)", "oklch(38% 0.0850 75.2)", "oklch(49% 0.1063 75.2)", "oklch(61% 0.1119 75.2)", "oklch(72% 0.0917 75.2)", "oklch(84% 0.0526 75.2)", "oklch(95% 0.0168 75.2)"]
+      },
+      "destructive-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 산호색 실패",
+        "tonalRamp": ["oklch(15% 0.0255 11.3)", "oklch(26% 0.0571 11.3)", "oklch(38% 0.0923 11.3)", "oklch(49% 0.1154 11.3)", "oklch(61% 0.1215 11.3)", "oklch(72% 0.0996 11.3)", "oklch(84% 0.0571 11.3)", "oklch(95% 0.0182 11.3)"]
+      },
+      "added-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 하늘색 추가",
+        "tonalRamp": ["oklch(15% 0.0203 243.8)", "oklch(26% 0.0455 243.8)", "oklch(38% 0.0736 243.8)", "oklch(49% 0.0919 243.8)", "oklch(61% 0.0968 243.8)", "oklch(72% 0.0794 243.8)", "oklch(84% 0.0455 243.8)", "oklch(95% 0.0145 243.8)"]
+      },
+      "removed-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 로즈색 삭제",
+        "tonalRamp": ["oklch(15% 0.0241 6.3)", "oklch(26% 0.0540 6.3)", "oklch(38% 0.0873 6.3)", "oklch(49% 0.1091 6.3)", "oklch(61% 0.1149 6.3)", "oklch(72% 0.0942 6.3)", "oklch(84% 0.0540 6.3)", "oklch(95% 0.0172 6.3)"]
+      },
+      "plus-row-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 짙은 푸른색 추가 행",
+        "tonalRamp": ["oklch(15% 0.0107 249.7)", "oklch(26% 0.0238 249.7)", "oklch(38% 0.0386 249.7)", "oklch(49% 0.0482 249.7)", "oklch(61% 0.0507 249.7)", "oklch(72% 0.0416 249.7)", "oklch(84% 0.0238 249.7)", "oklch(95% 0.0076 249.7)"]
+      },
+      "minus-row-dark": {
+        "role": "tertiary",
+        "displayName": "어두운 테마 · 적갈색 삭제 행",
+        "tonalRamp": ["oklch(15% 0.0098 350.9)", "oklch(26% 0.0220 350.9)", "oklch(38% 0.0355 350.9)", "oklch(49% 0.0444 350.9)", "oklch(61% 0.0467 350.9)", "oklch(72% 0.0383 350.9)", "oklch(84% 0.0220 350.9)", "oklch(95% 0.0070 350.9)"]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "답변 제목",
+        "purpose": "작업의 결과를 한 문장으로 보여 준다."
+      },
+      "wiki": {
+        "displayName": "Wiki 제목",
+        "purpose": "편집할 문서의 첫 제목을 구분한다."
+      },
+      "title": {
+        "displayName": "대화 제목",
+        "purpose": "상단에 열린 대화의 이름을 표시한다."
+      },
+      "body": {
+        "displayName": "대화 본문",
+        "purpose": "단계 사이의 설명과 답변에 쓴다."
+      },
+      "source": {
+        "displayName": "원문",
+        "purpose": "인용문 앞뒤 문맥을 읽을 때 쓴다."
+      },
+      "label": {
+        "displayName": "작업 상태",
+        "purpose": "아이콘 옆에 현재 상태를 표시한다."
+      },
+      "code": {
+        "displayName": "코드 비교",
+        "purpose": "변경 줄을 고정폭으로 맞춘다."
+      }
+    },
+    "shadows": [
+      {
+        "name": "dropdown",
+        "value": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+        "purpose": "드롭다운 메뉴와 본문을 구분한다."
+      },
+      {
+        "name": "input-focus",
+        "value": "0 0 0 2px color-mix(in srgb, var(--ring) 16%, transparent)",
+        "purpose": "입력 중인 필드의 경계를 표시한다."
+      }
+    ],
+    "motion": [
+      {
+        "name": "step",
+        "value": "160ms ease-out",
+        "purpose": "단계의 글자와 배경색을 바꾸고 목록의 펼침 방향을 표시한다."
+      },
+      {
+        "name": "inspect",
+        "value": "180ms cubic-bezier(.19,1,.22,1)",
+        "purpose": "검토 영역을 전환할 때 불투명도를 높이며 3px 위로 이동한다."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0s",
+        "purpose": "동작 줄이기 설정에서는 전환을 끄고 애니메이션을 0.01ms 한 번으로 제한한다."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-toolbar-max",
+        "value": "374px"
+      },
+      {
+        "name": "narrow-tabs-max",
+        "value": "390px"
+      },
+      {
+        "name": "mobile-max",
+        "value": "650px"
+      },
+      {
+        "name": "review-min",
+        "value": "920px"
+      },
+      {
+        "name": "history-min",
+        "value": "1160px"
+      },
+      {
+        "name": "compact-max",
+        "value": "1320px"
+      },
+      {
+        "name": "single-line-number-max",
+        "value": "1340px"
+      },
+      {
+        "name": "compact-diff-max",
+        "value": "1480px"
+      },
+      {
+        "name": "wide-min",
+        "value": "1800px"
+      },
+      {
+        "name": "compact-height-max",
+        "value": "790px"
+      },
+      {
+        "name": "short-height-max",
+        "value": "530px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "승인",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "실행할 명령을 확인한 뒤 한 번만 승인한다.",
+      "html": "<button type=\"button\" class=\"ds-button-primary\">이번만 승인</button>",
+      "css": ".ds-button-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;background:var(--primary,light-dark(#4054c2,#a6b6ff));color:var(--primary-foreground,light-dark(#ffffff,#151e40))} .ds-button-primary:hover{background:var(--hover,light-dark(#3244aa,#bdc9ff))} .ds-button-primary:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-button-primary:active{translate:0 1px}"
+    },
+    {
+      "name": "거절",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "승인 옆에 놓는 보조 버튼이다.",
+      "html": "<button type=\"button\" class=\"ds-button-outline\">거절</button>",
+      "css": ".ds-button-outline{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;background:var(--background,light-dark(#ffffff,#191a20));border-color:var(--border,light-dark(#e2e5ed,#30323d));color:var(--body,light-dark(#303544,#d9dce6))} .ds-button-outline:hover{background:var(--muted,light-dark(#f1f3f8,#262831));color:var(--foreground,light-dark(#1d2130,#f1f2f7))} .ds-button-outline:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-button-outline:active{translate:0 1px} :host-context(.dark) .ds-button-outline{border-color:var(--input,light-dark(#c5cad8,#484b5c));background:color-mix(in srgb,var(--input,light-dark(#c5cad8,#484b5c)) 30%,transparent)} :host-context(.dark) .ds-button-outline:hover{background:color-mix(in srgb,var(--input,light-dark(#c5cad8,#484b5c)) 50%,transparent)}"
+    },
+    {
+      "name": "선택한 파일",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "코드 비교를 확대했을 때 현재 파일을 표시한다.",
+      "html": "<button type=\"button\" class=\"ds-button-secondary\" aria-pressed=\"true\">controller.ts</button>",
+      "css": ".ds-button-secondary{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;height:28px;font-size:.8rem;border-radius:min(calc(var(--radius,0.55rem) - 2px),12px);background:var(--secondary,light-dark(#e8edfc,#303652));color:var(--secondary-foreground,light-dark(#354991,#c5d0ff))} .ds-button-secondary:hover{background:color-mix(in oklch,var(--secondary,light-dark(#e8edfc,#303652)),var(--foreground,light-dark(#1d2130,#f1f2f7)) 5%)} .ds-button-secondary:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-button-secondary:active{translate:0 1px}"
+    },
+    {
+      "name": "검토 바로가기",
+      "kind": "button",
+      "refersTo": "button-link",
+      "description": "답변 아래에서 관련 검토 탭을 연다.",
+      "html": "<button type=\"button\" class=\"ds-button-link\">변경 파일 보기<svg aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 7h10v10M7 17 17 7\"/></svg></button>",
+      "css": ".ds-button-link{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;height:28px;padding:0;color:var(--primary,light-dark(#4054c2,#a6b6ff));font-size:.89rem;font-weight:620;text-underline-offset:4px} .ds-button-link:hover{text-decoration:underline} .ds-button-link:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-button-link:active{translate:0 1px}"
+    },
+    {
+      "name": "작업 단계",
+      "kind": "custom",
+      "refersTo": "button-ghost",
+      "description": "단계 이름과 아이콘을 따라 검색 결과와 실행 기록을 찾는다.",
+      "html": "<div class=\"ds-steps\"><button type=\"button\" class=\"ds-button-ghost\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/></svg>관련 자료 3개 검색<svg aria-hidden=\"true\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m9 18 6-6-6-6\"/></svg></button><button type=\"button\" class=\"ds-button-ghost\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v16\"/><path d=\"M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z\"/></svg>매뉴얼과 회의록 대조<svg aria-hidden=\"true\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m9 18 6-6-6-6\"/></svg></button></div>",
+      "css": ".ds-button-ghost{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;position:relative;gap:11px;padding:0 6px 0 3px;height:31px;font-size:.89rem;letter-spacing:-.012em;border-radius:min(calc(var(--radius,0.55rem) - 2px),12px);color:var(--muted-foreground,light-dark(#5e6679,#a6adbf));transition:background 160ms ease-out,color 160ms ease-out} .ds-button-ghost:hover{background:var(--soft,light-dark(#eef1fc,#282d40));color:var(--selected-text,light-dark(#2d419d,#c4cfff))} .ds-button-ghost:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-button-ghost:active{translate:0 1px} .ds-steps{display:grid;justify-items:start;gap:4px} .ds-button-ghost svg:first-child{width:17px;height:17px} .ds-button-ghost svg:last-child{margin-left:-6px} .ds-button-ghost:not(:last-child)::after{content:'';position:absolute;left:10px;bottom:-9px;width:1px;height:12px;background:var(--input,light-dark(#c5cad8,#484b5c))} @media (prefers-reduced-motion:reduce){.ds-button-ghost{transition:none}}"
+    },
+    {
+      "name": "현재 대화",
+      "kind": "nav",
+      "refersTo": "thread-current",
+      "description": "아이콘과 제목, 시간을 함께 강조한다.",
+      "html": "<button type=\"button\" class=\"ds-thread-current\" aria-current=\"page\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m18 16 4-4-4-4\"/><path d=\"m6 8-4 4 4 4\"/><path d=\"m14.5 4-5 16\"/></svg>검색 결과 키보드 탐색 개선<time>14:32</time></button>",
+      "css": ".ds-thread-current{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;width:100%;height:39px;justify-content:start;gap:9px;padding-left:11px;font-size:.865rem;font-weight:630;letter-spacing:-.012em;background:var(--selected,light-dark(#dfe5ff,#303858));color:var(--selected-text,light-dark(#2d419d,#c4cfff))} .ds-thread-current:hover{background:var(--selected,light-dark(#dfe5ff,#303858));color:var(--selected-text,light-dark(#2d419d,#c4cfff))} .ds-thread-current:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-thread-current:active{translate:0 1px} .ds-thread-current time{margin-left:auto;font-size:.71875rem;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "원문 검색",
+      "kind": "input",
+      "refersTo": "input-search",
+      "description": "제목과 본문으로 자료를 좁힌다.",
+      "html": "<label class=\"ds-search\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/></svg><input type=\"search\" aria-label=\"참고 자료 검색\" placeholder=\"제목 또는 본문 검색\"></label>",
+      "css": ".ds-search{display:flex;align-items:center;gap:6px;height:38px;padding:0 8px;border:1px solid var(--input,light-dark(#c5cad8,#484b5c));border-radius:var(--radius,0.55rem);color:var(--muted-foreground,light-dark(#5e6679,#a6adbf));background:var(--card,light-dark(#ffffff,#22242d))} .ds-search input{width:100%;min-width:0;border:0;outline:none;padding:0;color:var(--foreground,light-dark(#1d2130,#f1f2f7));caret-color:var(--primary,light-dark(#4054c2,#a6b6ff));background:transparent;font:450 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif} .ds-search input::placeholder{color:var(--muted-foreground,light-dark(#5e6679,#a6adbf))} .ds-search:focus-within{border-color:var(--ring,light-dark(#5266d8,#8fa3ff))} .ds-search:has(input:focus-visible){box-shadow:0 0 0 2px color-mix(in srgb,var(--ring,light-dark(#5266d8,#8fa3ff)) 16%,transparent)}"
+    },
+    {
+      "name": "출처 번호",
+      "kind": "chip",
+      "refersTo": "citation",
+      "description": "선택한 문단과 자료를 같은 번호로 표시한다.",
+      "html": "<button type=\"button\" class=\"ds-citation\" aria-label=\"출처 1 원문 보기\" aria-pressed=\"false\">1</button> <button type=\"button\" class=\"ds-citation\" aria-label=\"출처 2 원문 보기\" aria-pressed=\"true\">2</button> <button type=\"button\" class=\"ds-citation\" aria-label=\"출처 3 원문 보기\" aria-pressed=\"false\">3</button>",
+      "css": ".ds-citation{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius,0.55rem);background:transparent;color:var(--foreground,light-dark(#1d2130,#f1f2f7));font:500 .875rem/1.4286 'Pretendard','Malgun Gothic',sans-serif;cursor:pointer;width:21px;height:21px;padding:0;background:var(--secondary,light-dark(#e8edfc,#303652));color:var(--primary,light-dark(#4054c2,#a6b6ff));font-size:.75rem;font-weight:640;border-radius:5px} .ds-citation:hover{background:color-mix(in oklch,var(--secondary,light-dark(#e8edfc,#303652)),var(--foreground,light-dark(#1d2130,#f1f2f7)) 5%)} .ds-citation:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:1px} .ds-citation:active{translate:0 1px} .ds-citation[aria-pressed=true]{background:var(--primary,light-dark(#4054c2,#a6b6ff));color:var(--primary-foreground,light-dark(#ffffff,#151e40))}"
+    },
+    {
+      "name": "코드 비교",
+      "kind": "card",
+      "refersTo": "diff",
+      "description": "기존 줄과 바뀐 줄에 번호와 부호를 붙인다.",
+      "html": "<div class=\"ds-diff\" tabindex=\"0\" role=\"region\" aria-label=\"view.ts 변경 줄\"><div class=\"ds-minus\"><span>87</span><span></span><span>-</span><code>  selectedIndex = 0;</code></div><div class=\"ds-plus\"><span></span><span>87</span><span>+</span><code>  <span class=\"ds-word\">const</span> id = results[selectedIndex]?.id;</code></div></div>",
+      "css": ".ds-diff{font:400 .8rem/1.9 var(--mono,'Cascadia Mono',Consolas,monospace);border:1px solid var(--border,light-dark(#e2e5ed,#30323d));background:var(--background,light-dark(#ffffff,#191a20));border-radius:12px;overflow:auto;padding-block:11px} .ds-diff:focus-visible{outline:2px solid var(--ring,light-dark(#5266d8,#8fa3ff));outline-offset:-2px} .ds-diff>div{display:grid;grid-template-columns:26px 26px 22px minmax(0,1fr);align-items:baseline;padding-right:5px} .ds-diff>div>span{text-align:right;font-size:.725rem} .ds-diff>div>span:nth-child(3){text-align:center;font-size:.8125rem} .ds-diff code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--code-ink,light-dark(#29354a,#d9e1f4))} .ds-minus{background:var(--minus-row,light-dark(#fdebf0,#412532));color:var(--removed,light-dark(#b13754,#ffa0b4))} .ds-plus{background:var(--plus-row,light-dark(#e5f2ff,#1c334a));color:var(--added,light-dark(#175d9c,#8dccff))} .ds-word{color:var(--word,light-dark(#753b99,#d9b6fa))}"
+    },
+    {
+      "name": "인용 원문",
+      "kind": "custom",
+      "refersTo": "quote",
+      "description": "출처에서 확인할 구절만 강조한다.",
+      "html": "<p class=\"ds-original\"><mark>결과 목록에서 위아래 방향키로 한 항목씩 이동하고 Enter로 선택한 문서를 연다. 목록을 갱신해도 같은 문서가 남아 있으면 선택을 유지한다.</mark></p>",
+      "css": ".ds-original{color:var(--body,light-dark(#303544,#d9dce6));font:450 .94rem/1.8 'Pretendard','Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere} .ds-original mark{padding:2px;background:var(--marker,light-dark(#ffedb9,#544323));color:var(--foreground,light-dark(#1d2130,#f1f2f7));box-decoration-break:clone}"
+    }
+  ],
+  "narrative": {
+    "northStar": "서울의 지하철 환승 안내",
+    "overview": "대화에서 검토할 대상을 찾는 법은 환승 안내를 읽는 방식과 닮았다. 짧은 세로선이 작업 순서를 잇고, 단계 끝의 화살표가 해당 파일이나 검사 결과로 안내한다.\n\n한글 설명을 읽다가 파일명이나 출처 번호를 누르면 검토 영역에 해당 내용이 열린다. 밝은 화면과 어두운 화면에서 위치와 선택 표시를 유지한다.",
+    "keyCharacteristics": [
+      "오른쪽에 모은 질문과 왼쪽에 정렬한 답변",
+      "상태 아이콘과 짧은 동작 설명을 묶은 작업 단계",
+      "대화와 검토 영역에서 함께 강조되는 출처 번호"
+    ],
+    "rules": [
+      {
+        "name": "The State Rule",
+        "body": "승인 대기와 실패는 아이콘과 문구를 함께 바꾼다. 코드의 추가는 하늘색과 + 기호로, 삭제는 로즈색과 − 기호로 구분한다.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do 선택한 문단의 출처 번호를 목록에서도 강조하고, 원문 앞뒤를 함께 보여 준다.",
+      "Do 긴 코드가 줄바꿈돼도 줄 번호와 증감 부호는 각 열에 맞춘다."
+    ],
+    "donts": [
+      "Don't 검토 탭을 대화 상단에 한 번 더 배치하지 않는다.",
+      "Don't 생략한 검사에 통과 표시를 붙이지 않는다."
+    ]
+  }
+}

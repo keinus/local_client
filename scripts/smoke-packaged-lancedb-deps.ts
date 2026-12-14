@@ -12,7 +12,8 @@ function main() {
   const files = new Set<string>(listPackagedAppFiles(archive));
   const path = require('node:path');
   const resources = path.dirname(archive);
-  for (const name of ['/build/src/workers/ragThread.js', '/build/resources/default-kb/original-wiki.zip',
+  assert(!files.has('/build/resources/default-kb/original-wiki.zip'), 'raw Wiki archive must not ship');
+  for (const name of ['/build/src/workers/ragThread.js', '/build/src/wikiSeed.js',
     '/node_modules/better-sqlite3/lib/index.js', '/build/src/wikiSearchSqlite.js',
     '/build/renderer/renderer.payload', '/build/open-source-licenses.txt', '/build/renderer-licenses.txt',
     '/node_modules/pdfjs-dist/legacy/build/pdf.mjs', '/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
@@ -28,7 +29,8 @@ function main() {
   assert(![...files].some(name => name.startsWith('/node_modules/') && name.endsWith('.map')), 'packaged dependency source map');
   const sqliteBuild = path.join(resources, 'app.asar.unpacked/node_modules/better-sqlite3/build/Release');
   assert(fs.readdirSync(sqliteBuild).join() === 'better_sqlite3.node', 'unexpected SQLite build artifacts');
-  for (const name of ['models/default-kb-tiny-v1.sqlite', 'models/transformers/exp-models/dragonkue-KoEn-E5-Tiny-ONNX/onnx/model_quantized.onnx',
+  for (const name of ['default-kb/wiki-seed.sqlite.br', 'default-kb/wiki-seed.json',
+    'models/default-kb-tiny-v1.sqlite', 'models/transformers/exp-models/dragonkue-KoEn-E5-Tiny-ONNX/onnx/model_quantized.onnx',
     'app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node']) {
     assert(fs.existsSync(path.join(resources, name)), 'missing search resource ' + name);
   }

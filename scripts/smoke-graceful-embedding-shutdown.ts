@@ -85,8 +85,10 @@ async function main() {
   });
   const exitPromise = waitForExit(child);
   let stderr = '';
+  let networkServiceRestarted = false;
   child.stderr?.on('data', (chunk) => {
     stderr = `${stderr}${String(chunk || '')}`.slice(-12000);
+    if (stderr.includes('Network service crashed or was terminated')) networkServiceRestarted = true;
   });
 
   let client = null;
@@ -150,11 +152,12 @@ async function main() {
     assert(result.code === 0, `Electron parent must exit cleanly after embedding cleanup: ${JSON.stringify(result)}\n${stderr}`);
     let bundledDocs;
     if (packagedExecutable) {
+      assert(!networkServiceRestarted, 'Chromium network service restarted during packaged startup');
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(path.join(dataRoot, 'llm_wiki.sqlite'), { readOnly: true });
       try {
         bundledDocs = db.prepare("SELECT count(*) AS n FROM wiki_docs WHERE layer='wiki' AND status='active'").get().n;
-        assert(bundledDocs >= 10000, 'packaged KB incomplete: ' + bundledDocs);
+        assert(bundledDocs >= 10920, 'packaged KB incomplete: ' + bundledDocs);
       } finally {
         db.close();
       }

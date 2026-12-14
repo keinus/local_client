@@ -2,11 +2,10 @@
 #view-agentic .agentic-focused-workspace[data-agentic-layout] {
   --ag-unit: 14px;
   --conversation-width: 810px;
-  --ag-context-height: 62px;
+  --ag-context-height: var(--workspace-header-height);
   --ag-panel-inset: 20px;
   --ag-rail-inset: 16px;
   --conversation-inset: 24px;
-  --conversation-history-width: clamp(248px, 18.3vw, 302px);
   --conversation-review-width: clamp(364px, 29vw, 540px);
   --history-track: 0px;
   --review-track: 0px;
@@ -25,11 +24,7 @@
   ::selection { background: var(--conversation-selected); color: var(--accent-foreground); }
   mark { color: var(--v3-text); background: var(--ag-marker); }
   @media (max-width: 1159px) {
-    --conversation-history-width: 220px;
     --ag-rail-inset: 12px;
-  }
-  @media (max-height: 790px) {
-    --ag-context-height: 50px;
   }
 
   &.history-docked { --history-track: var(--conversation-history-width); }

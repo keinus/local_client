@@ -137,19 +137,6 @@ async function copySkillResources(rootDir) {
   await copyDir(path.join(rootDir, 'resources', 'skills'), target);
 }
 
-async function copyDefaultKbResources(rootDir) {
-  const source = path.join(rootDir, 'docs', 'default-kb');
-  const target = path.join(rootDir, 'build', 'resources', 'default-kb');
-  const entries = await fs.readdir(source, { withFileTypes: true });
-  const archiveName = 'original-wiki.zip';
-  const files = entries.filter((entry) => entry.isFile() && (entry.name === archiveName || /^[a-z0-9-]+\.md$/.test(entry.name)))
-    .map((entry) => entry.name);
-  if (!files.includes('index.md')) throw new Error('default_kb_index_missing');
-  if (!files.includes(archiveName)) throw new Error('default_kb_original_archive_missing');
-  await fs.rm(target, { recursive: true, force: true });
-  await Promise.all(files.map((file) => copyFile(path.join(source, file), path.join(target, file))));
-}
-
 async function build() {
   const rootDir = await findRepoRoot(__dirname);
   await cleanRendererOutput(rootDir);
@@ -157,7 +144,6 @@ async function build() {
   await copyScriptFixtures(rootDir);
   await copyPromptResources(rootDir);
   await copySkillResources(rootDir);
-  await copyDefaultKbResources(rootDir);
   const styles = await readRendererStyles(rootDir);
   // Track bundled dependencies for license notices even when their npm trees stay out of the ASAR.
   const packages = new Set<string>();

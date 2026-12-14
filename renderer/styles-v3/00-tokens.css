@@ -182,9 +182,12 @@
   --shadow-rgb: 15, 23, 42;
 }
 
-/* Keep the shell, menus and the workbench on one palette while Agentic is active.
-   Resolve these at the root so the shared shadcn and v3 aliases follow the theme. */
-:root:has(#view-agentic:not(.hidden)) {
+/* Resolve the workspace palette here so the shell and open menus follow the active view. */
+:root:has(:is(#view-agentic, #view-workspace, #view-admin):not(.hidden)) {
+  --workspace-header-height: 62px;
+  @media (max-height: 790px) {
+    --workspace-header-height: 50px;
+  }
   --background: #191a20;
   --foreground: #f1f2f7;
   --card: #22242d;

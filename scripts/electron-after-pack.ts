@@ -190,7 +190,9 @@ module.exports = async function afterPack(context) {
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyE5EmbeddingModel(context.appOutDir);
   verifyAsarRuntimeFile(context.appOutDir, 'build/src/workers/ragThread.js');
-  verifyAsarRuntimeFile(context.appOutDir, 'build/resources/default-kb/original-wiki.zip');
+  for (const name of ['wiki-seed.sqlite.br', 'wiki-seed.json']) {
+    if (!fs.existsSync(path.join(context.appOutDir, 'resources', 'default-kb', name))) throw new Error('Missing ' + name);
+  }
   verifyAsarRuntimeFile(context.appOutDir, 'node_modules/@playwright/mcp/cli.js');
   verifyBundledRipgrep(context.appOutDir, platform, arch);
   if (platform === 'win32' && arch === 'x64') await verifyCodexOssBundle(context.appOutDir);

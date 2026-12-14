@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -370,6 +370,10 @@
       "node_modules/@vscode/ripgrep-*/bin/**"
     ],
     "extraResources": [
+      {
+        "from": "build/scripts/wiki-seed",
+        "to": "default-kb"
+      },
       {
         "from": "resources",
         "to": ".",
