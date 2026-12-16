@@ -553,7 +553,8 @@
       align-items: center;
       gap: 6px 9px;
     }
-    #agenticTaskPrompt { min-height: 50px; padding: 6px; color: var(--v3-text); background: var(--conversation-input); font-size: 15px; line-height: 1.6; }
+    /* Keep long CodeMirror lines from widening the toolbar's max-content tracks. */
+    #agenticTaskPrompt { contain: inline-size; min-height: 50px; padding: 6px; color: var(--v3-text); background: var(--conversation-input); font-size: 15px; line-height: 1.6; }
     #attachAgenticFileBtn {
       display: grid;
       width: 34px;
@@ -599,6 +600,7 @@
     background: color-mix(in srgb, var(--v3-danger) 12%, var(--v3-danger-soft));
   }
   .agentic-composer-panel #startAgenticRunBtn.send-icon { background: var(--primary); color: var(--primary-foreground); border: 0; }
+  .agentic-composer-panel #startAgenticRunBtn.send-icon::before { mask-image: url('assets/icons/send.svg'); }
   .agentic-composer-panel #startAgenticRunBtn.send-icon:hover:enabled { background: var(--ag-primary-hover); }
   .agentic-composer-panel #startAgenticRunBtn:is(:disabled, [aria-disabled='true']) { opacity: 1; color: var(--v3-text-soft); border: 1px solid var(--v3-line); background: var(--v3-surface-soft); }
   .agentic-composer-panel #startAgenticRunBtn.send-icon:disabled {

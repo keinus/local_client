@@ -17,7 +17,7 @@ function createCodexRunHandlers({ run, options, runId, approvalOwner, context, l
       if (params.threadId && run.threadId && params.threadId !== run.threadId) return;
       if (!message.method.startsWith('thread/goal/') && message.method !== 'turn/started'
         && params.turnId && run.turnId && params.turnId !== run.turnId) return;
-      if (reviewTarget && message.method === 'turn/completed' && run.turnId && params.turn?.id !== run.turnId) return;
+      if (message.method === 'turn/completed' && run.turnId && params.turn?.id !== run.turnId) return;
       if (message.method === 'error') {
         const info = params.error?.codexErrorInfo;
         const code = ['responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']

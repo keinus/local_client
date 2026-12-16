@@ -19,8 +19,11 @@ function completionForRun(run: any = {}) {
   const done = events.filter(row => row.type === 'done').at(-1)?.output;
   const status = run.status || done?.status || stored?.status || 'running';
   const goalEvent = events.filter(row => row.type === 'codex_goal').at(-1);
-  const goal = goalEvent ? goalEvent.output?.goal : run.goal || (stored?.engine === 'codex' && stored.goal);
-  const pursuedGoal = goal && (!goalEvent || events.some(row => row.type === 'codex_goal' && row.output?.goal?.status === 'active'
+  // The run service also records goals activated by RPC without an active notification.
+  const runGoal = run.goal || done?.goal || (stored?.engine === 'codex' && stored.goal);
+  const goal = goalEvent ? goalEvent.output?.goal : runGoal;
+  const pursuedGoal = goal && (!goalEvent || (runGoal && codexGoalIdentity(runGoal) === codexGoalIdentity(goal))
+    || events.some(row => row.type === 'codex_goal' && row.output?.goal?.status === 'active'
     && codexGoalIdentity(row.output.goal) === codexGoalIdentity(goal)));
   const userInput = status === 'completed' && (events.filter(row => row.type === 'codex_user_input').at(-1)?.output
     || stored?.userInput || legacyCodexUserInput(run.finalText || run.final_text));

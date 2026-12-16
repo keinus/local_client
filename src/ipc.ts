@@ -1383,6 +1383,13 @@ function registerIpc({
     }
   }
 
+  function validateAgenticCommandInput(command, workspace, hasAttachments: boolean) {
+    if (command?.command === 'plan' && !command.prompt && !hasAttachments) throw new Error('prompt_required');
+    if (hasAttachments && (clearsCodexGoal(command) || (workspace.kind !== 'ssh' && command?.command === 'review'))) {
+      throw new Error('codex_command_attachments_unsupported: 이 명령을 실행하려면 첨부를 제거하세요.');
+    }
+  }
+
   async function startAgenticRun(payload, queued = false) {
     if (ipcShuttingDown) throw new Error('app_shutting_down');
     const p = asObject(payload);
@@ -1412,11 +1419,7 @@ function registerIpc({
     }
     const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
     const submittedAttachments = p.submittedAttachments === undefined ? [] : draftAttachments(p.submittedAttachments);
-    const hasAttachments = requestAttachments.length || submittedAttachments.length;
-    if (agenticCommand?.command === 'plan' && !agenticCommand.prompt && !hasAttachments) throw new Error('prompt_required');
-    if (hasAttachments && (clearsCodexGoal(agenticCommand) || (workspace.kind !== 'ssh' && agenticCommand?.command === 'review'))) {
-      throw new Error('codex_command_attachments_unsupported: 이 명령을 실행하려면 첨부를 제거하세요.');
-    }
+    validateAgenticCommandInput(agenticCommand, workspace, Boolean(requestAttachments.length || submittedAttachments.length));
     const currentContent = stripAgenticSlashCommandFromContent(
       normalizeAgenticUserContent(p.userContent, rawPrompt)
     );
@@ -1495,8 +1498,12 @@ function registerIpc({
         submittedAttachments
       };
       const canSteer = !resolveAgenticCommand(rawPrompt, { infer: false });
-      if (p.action === 'queue') acceptance.id = desktopAgenticFollowUps.enqueue(scope, input, canSteer);
-      else {
+      if (p.action === 'queue') {
+        const workspace = getAgenticWorkspace(dataRoot, scope.workspaceId);
+        if (!workspace) throw new Error('workspace_unknown');
+        validateAgenticCommandInput(resolveAgenticCommand(rawPrompt), workspace, Boolean(input.attachments.length || submittedAttachments.length));
+        acceptance.id = desktopAgenticFollowUps.enqueue(scope, input, canSteer);
+      } else {
         if (!canSteer) throw new Error('agentic_steer_requires_new_run');
         await steerAgenticRun(scope, input);
       }

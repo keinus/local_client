@@ -184,8 +184,14 @@ async function main() {
     const queueStart = upstream.requests.length;
     await invoke('start-run', { ...activeFollowUp, prompt: 'Original task', model: 'oss-test' });
     const held = await waitFor(() => upstream.requests[queueStart], 20000);
+    await invoke('save-draft', { ...queueScope, text: '/plan', token: 'invalid-plan', attachments: [] });
+    await assert.rejects(changeFollowUps('queue', { rawPrompt: '/plan', draftToken: 'invalid-plan' }), /prompt_required/);
+    assert.equal((await invoke('read-drafts', queueScope)).drafts.find(row => row.threadId === queueScope.threadId)?.text, '/plan');
     await invoke('save-draft', { ...queueScope, text: 'First queued task', token: 'first-queued-revision', attachments: [] });
     const queueFile = { kind: 'text', name: 'queue.txt', text: 'Saved queue attachment', textLength: 22 };
+    for (const rawPrompt of ['/review', '/goal clear']) {
+      await assert.rejects(changeFollowUps('queue', { rawPrompt, submittedAttachments: [queueFile] }), /codex_command_attachments_unsupported/);
+    }
     const firstQueued = await changeFollowUps('queue', { rawPrompt: 'First queued task', draftToken: 'first-queued-revision',
       attachments: [queueFile], submittedAttachments: [queueFile], userContent: [{ type: 'text', text: 'First queued task\nSaved queue attachment' }] });
     const secondQueued = await changeFollowUps('queue', { rawPrompt: 'Second queued task' });

@@ -74,6 +74,10 @@ async function main() {
     }
     checks.push('Both themes: 16px body and aligned prose/composer with an 810px width limit and no page overflow');
     await viewport(c,1280,720);
+    const initialWidth = (await metrics()).prompt.width;
+    await input(c,'#agenticTaskPrompt','x'.repeat(1500));
+    const typed = await metrics();
+    assert(initialWidth > 0 && Math.abs(typed.prompt.width - initialWidth) <= 1 && typed.prompt.right <= typed.composer.right + 1, 'Long input widened the Agentic prompt');
     await input(c,'#agenticTaskPrompt',longDraft);
     const files = ['review.txt','sample.ts','notes.md','extra.txt'].map((name,i) => {
       const file = path.join(h.isolated.portableDir,name); fs.writeFileSync(file,'검토 자료 '+i); return file;

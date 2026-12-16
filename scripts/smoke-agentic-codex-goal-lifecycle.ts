@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const { createCodexRunService, shutdownCodexRuns } = require('../src/agentic/codexRunService');
+const { completionForRun } = require('../src/agentic/completionStatus');
 const { codexSessionPaths, saveCodexSession } = require('../src/agentic/codexSessionStore');
 
 async function checkScenario(scenario) {
@@ -27,7 +28,7 @@ async function checkScenario(scenario) {
     const finish = (start = true) => {
       if (start) emit('turn/started', { turn: { id: 't2' } });
       emit('item/completed', { turnId: 't2', item: { type: 'agentMessage', id: 'answer', text: 'FINAL_T2', phase: 'final_answer' } });
-      goal = { ...goal, status: 'complete' };
+      goal = { ...goal, status: scenario === 'blocked' ? 'blocked' : 'complete' };
       emit('thread/goal/updated', { goal });
       emit('turn/completed', { turn: { id: 't2', status: 'completed' } });
     };
@@ -46,7 +47,10 @@ async function checkScenario(scenario) {
           if (scenario === 'late-turn') {
             emit('turn/completed', { turn: { id: 't1', status: 'completed' } });
             emit('turn/started', { turn: { id: 't2' } });
+            emit('turn/completed', { turn: { id: 't1', status: 'interrupted' } });
             setImmediate(() => finish(false));
+          } else if (scenario === 'blocked') {
+            emit('turn/completed', { turn: { id: 't1', status: 'completed' } });
           } else if (scenario === 'initial-failure') emit('turn/completed', { turn: { id: 't1', status: 'failed', error: { message: 'initial failure' } } });
           return { turn: { id: 't1' } };
         }
@@ -61,7 +65,7 @@ async function checkScenario(scenario) {
             await new Promise(resolve => setImmediate(resolve));
           }
           goal = { objective: 'finish', ...goal, status: params.status };
-          if (params.status === 'active' && scenario === 'initial-failure') setImmediate(finish);
+          if (params.status === 'active' && ['initial-failure', 'blocked'].includes(scenario)) setImmediate(finish);
           return { goal };
         }
         if (method === 'turn/interrupt') emit('turn/completed', { turn: { id: 't1', status: 'interrupted' } });
@@ -81,8 +85,13 @@ async function checkScenario(scenario) {
       const result = await service.execute(options);
       assert.equal(result.finalText, 'FINAL_T2');
       assert.equal(result.codexTurnId, 't2', 'late first-turn response must not overwrite the automatic next turn');
+      if (scenario === 'blocked') {
+        assert.equal(result.goal.status, 'blocked');
+        assert.equal(completionForRun({ events: result.events }).taskStatus, 'blocked', 'RPC activation must survive event replay');
+      }
       if (scenario === 'initial-failure') {
         assert.equal(result.goal.status, 'complete', 'activation after an initial failed turn must wait for native continuation');
+        assert.equal(completionForRun(result).taskStatus, 'complete');
         const input = requests.find(row => row.method === 'turn/start').params.input;
         assert(input.some(part => part.type === 'image'));
         assert(JSON.stringify(input).includes('previous context'));
@@ -98,7 +107,7 @@ async function checkScenario(scenario) {
 }
 
 async function main() {
-  for (const scenario of ['goal-cancel', 'resume-cancel', 'shutdown-cancel', 'late-turn', 'initial-failure', 'long']) await checkScenario(scenario);
+  for (const scenario of ['goal-cancel', 'resume-cancel', 'shutdown-cancel', 'late-turn', 'blocked', 'initial-failure', 'long']) await checkScenario(scenario);
   console.log('SMOKE PASS: native goal RPC/notification races, cancellation, input preservation and objective limit');
 }
 

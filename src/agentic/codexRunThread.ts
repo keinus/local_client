@@ -140,6 +140,8 @@ function createCodexTurnRunner({ run, session, firstTurn, input, signal, lifecyc
         }
       }
       let started;
+      // A new turn (including compaction) can complete before its start RPC returns.
+      run.turnId = '';
       try { started = await run.client.request(method, { threadId: run.threadId, ...params }); }
       catch (error) {
         // JSON-RPC invalid request/method/params is a rejection. Transport loss leaves acceptance uncertain.
