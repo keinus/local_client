@@ -4,6 +4,7 @@ const { agenticLayoutMode, agenticHistoryDocked, agenticReviewDocked, agenticDif
 const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope } = require('./follow-ups');
 const { pendingAgenticUserInput, renderAgenticUserInput } = require('./user-input');
 const { mountAgenticWikiReview } = require('./wiki-review');
+const { canChooseComputerWindow, selectedComputerWindow } = require('./computer-use');
 
 const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
@@ -220,7 +221,7 @@ function createAgenticView(dependencies: any = {}) {
       }
     }
     if (composer.hidden !== nextComposer.hidden) composer.hidden = nextComposer.hidden;
-    for (const selector of ['[data-agentic-follow-up-queue]', '.agentic-composer-hint']) {
+    for (const selector of ['[data-agentic-follow-up-queue]', '.agentic-composer-hint', '.agentic-computer-status']) {
       syncPanelNode(composer.querySelector(selector), nextComposer.querySelector(selector));
     }
     const question = composer.querySelector('[data-agentic-user-input]');
@@ -895,6 +896,13 @@ function createAgenticView(dependencies: any = {}) {
   }
 
   function renderAgenticComposer(context: any = {}) {
+    const canChoose = !context.reference && !context.run && getAppApi?.()?.listAgenticComputerWindows
+      && canChooseComputerWindow(state);
+    const target = canChoose && selectedComputerWindow(state);
+    const live = state.agenticRunning && context.run?.computerLabel;
+    const label = live || (target && target.title + ' · ' + target.app);
+    const computerStatus = !live ? '동작별 승인' : state.agenticCanceling ? '중지 중'
+      : agenticApprovalRowsForRun(context.run, state.agenticApprovals).length ? '승인 대기' : '실행 중';
     const contextWindow = agenticContextWindowStatus(context.run);
     const writeMode = state.agenticWorkspacePolicy?.writeMode === 'deny' ? 'deny' : 'allow';
     const writeLabel = writeMode === 'deny' ? '쓰기 차단' : '쓰기 허용';
@@ -918,6 +926,13 @@ function createAgenticView(dependencies: any = {}) {
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         ${renderAgenticUserInput(context.liveQuestion, context.run?.runId || context.run?.run_id, { esc, escAttr }, context.run?.userInputDraft)}
         ${renderFollowUpQueue(context)}
+        <div class="agentic-computer-status" role="status" ${label ? '' : 'hidden'}>
+          ${label ? `<strong>컴퓨터 제어 · ${computerStatus}</strong>
+            <span title="${escAttr(label)}">${esc(label)}</span>
+            ${live ? '<kbd title="긴급 정지">Ctrl+Alt+Shift+F12</kbd>' : `
+              <button type="button" class="secondary slim-btn" data-agentic-computer="choose">변경</button>
+              <button type="button" class="secondary slim-btn" data-agentic-computer="clear">해제</button>`}` : ''}
+        </div>
         <div class="composer-field">
           <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
           <div class="composer-input-shell">
@@ -925,7 +940,7 @@ function createAgenticView(dependencies: any = {}) {
             ${renderAgenticCommandMenu(!context.hasWorkspace || context.attachmentBusy || context.followUpPending || (context.inputBlocked && !context.canFollowUp))}
             ${renderAgenticModelControl(context)}
             <span class="agentic-composer-permission" data-write-mode="${escAttr(writeMode)}" title="${approvalHint}">
-              <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${approvalLabel}</span>
+              <span>${esc(writeLabel)}</span><span class="sr-only">다음 실행의 승인 방식</span><span data-execution-approval="${approvalMode}">${label ? '명령·파일 ' : ''}${approvalLabel}</span>
             </span>
             <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
             ${context.canFollowUp ? renderFollowUpActions(context) : context.userInput || !context.run ? '' : `<button type="button" class="secondary slim-btn" data-agentic-continue-run title="입력 없이 현재 작업 이어가기" ${canContinue ? '' : 'disabled'}>이어가기</button>`}
@@ -933,6 +948,7 @@ function createAgenticView(dependencies: any = {}) {
           </div>
         </div>
         <div class="agentic-composer-hint">
+          ${canChoose && !target ? '<button type="button" class="secondary slim-btn" data-agentic-computer="choose" aria-haspopup="dialog" title="이번 실행에서 제어할 Windows 창 선택">컴퓨터 제어</button>' : ''}
           <span data-agentic-git-branch aria-label="Git 브랜치">${esc(state.agenticGitStatus?.branch || '')}</span>
           <span data-agentic-draft-storage role="status">${esc(composerState?.storageStatus?.() || '')}</span>
           <span data-agentic-context-window${contextWindow ? ` title="${escAttr(contextWindow.title)}"` : ' hidden'}>${esc(contextWindow?.label || '')}</span>
@@ -1067,6 +1083,10 @@ function createAgenticView(dependencies: any = {}) {
     const html = `
       <div class="agentic-focused-workspace${historyDocked && historyExpanded ? ' history-docked' : ''}${inspectorExpanded ? '' : ' inspector-collapsed'}" data-agentic-workspace-shell data-agentic-layout="${mode}">
         ${historyView.renderAgenticHistoryOverlay({ docked: historyDocked, hasWorkspace })}
+        <div data-agentic-resize="history" role="separator" tabindex="0" aria-orientation="vertical"
+          aria-controls="agenticTaskInbox" aria-label="대화 목록 너비" aria-valuemin="200"></div>
+        <div data-agentic-resize="review" role="separator" tabindex="0" aria-orientation="vertical"
+          aria-controls="agenticWorkInspector" aria-label="작업 검토 너비" aria-valuemin="240"></div>
 
         <div class="agentic-workbench-header">
           ${runWorkspaceView.renderAgenticRunHeader({

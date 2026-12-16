@@ -8,6 +8,7 @@ const { createCodexRunLifecycle } = require('./codexRunLifecycle');
 const { createCodexRuntimePool } = require('./codexRuntimePool');
 const { requestCodexToolApproval, expireCodexApprovals } = require('./codexApprovals');
 const { createCodexRunHandlers } = require('./codexRunHandlers');
+const { startComputerUse } = require('./computerUse');
 const { codexApprovalPolicy, codexProcessOptions } = require('./codexConfig');
 const { recoveryContextWindow } = require('./codexContext');
 const { createCodexTurnRunner, prepareThreadConnection, readFirstTurnHistory, resumeOrStartThread } = require('./codexRunThread');
@@ -80,6 +81,7 @@ function createCodexRunService(dependencies: any = {}) {
       const clearGoal = clearsCodexGoal(command);
       const nativePlan = command.command === 'plan';
       let workspaceSession, session, firstTurn;
+      let computer;
       const steerRequests = new Set<Promise<void>>();
       const run = { client: null, threadId: '', turnId: '', turnRunning: false, turnRevision: 0, steerTurnId: '', compacting: false, inputHandoff: '', inputKind: '' };
       let lease;
@@ -144,6 +146,11 @@ function createCodexRunService(dependencies: any = {}) {
         if (clearGoal && !previous?.threadId) return complete('이 대화에 삭제할 목표가 없습니다.');
         const tools = prepareRunTools({ options, context, policy, signal, confirmExecution, dependencies, conversation, previous });
         const { saved, hasKbTool, dynamicTools } = tools;
+        if (options.computerUse) {
+          computer = startComputerUse({ options, conversation, previous, policy, dependencies, signal,
+            stop: () => controller.abort('computer_use_emergency_stop') });
+          dynamicTools.push(...computer.specs);
+        }
         session = createCodexRunSession({ file: paths.file, workspaceSession, run, firstTurn, hasKbTool,
           previousUserInput: tools.pendingUserInput, runId, emit });
         const localCwd = remote ? path.join(codexHome, 'ssh-workspaces', paths.key) : context.workspaceRoot || codexHome;
@@ -156,7 +163,7 @@ function createCodexRunService(dependencies: any = {}) {
         if (query) await appendRagInput({ query, options, scopedOptions, dependencies, signal, checkAbort, input, emit });
         checkAbort();
         const handlers = createCodexRunHandlers({ run, options, runId, approvalOwner, context, localCwd, policy,
-          confirmExecution, tools, dependencies, signal, emit, projection, lifecycle,
+          confirmExecution, tools, computer, dependencies, signal, emit, projection, lifecycle,
           firstTurn, session, questions, kbToolTasks, reportProviderDiagnostic });
         let runtime = scopedOptions.runtime;
         const developerInstructions = runDeveloperInstructions(options, remote, context, policy, memory);
@@ -222,7 +229,7 @@ function createCodexRunService(dependencies: any = {}) {
             ? await runTurn('review/start', { target: reviewTarget })
             : await runTurn('turn/start', { input, collaborationMode }, goalObjective ? { objective: goalObjective, status: 'active', origin: 'user' } : null);
         } finally { firstTurn.clearReference(); }
-        const retryWindow = !run.inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
+        const retryWindow = !computer && !run.inputHandoff && turn?.status === 'failed' ? recoveryContextWindow(runtime, turn.error) : 0;
         const resumeGoalAfterRecovery = retryWindow && lifecycle.pursuedGoal && lifecycle.goal?.status === 'blocked';
         if (retryWindow) {
           await Promise.allSettled(steerRequests);
@@ -258,6 +265,7 @@ function createCodexRunService(dependencies: any = {}) {
         throw error;
       } finally {
         try {
+          const computerClosed = computer?.close();
           releaseMemory();
           run.steerTurnId = '';
           questions.clear();
@@ -269,10 +277,11 @@ function createCodexRunService(dependencies: any = {}) {
           await Promise.allSettled(kbToolTasks);
           removeCloseListener();
           expireCodexApprovals(options.dataRoot, approvalOwner);
+          await computerClosed;
         } finally {
           try {
             if (lease) {
-              if (clearGoal || workspaceSession || !threadReady || run.turnRunning) await lease.close();
+              if (computer || clearGoal || workspaceSession || !threadReady || run.turnRunning) await lease.close();
               await lease.release();
             }
             if (workspaceSession) {

@@ -23,6 +23,7 @@ const suites = [
   electronScript('smoke-agentic-codex-client'),
   electronScript('smoke-agentic-codex-config'),
   electronScript('smoke-agentic-codex-runtime'),
+  nodeScript('smoke-agentic-computer-session'),
   ...workspaceMemorySuites,
   electronScript('smoke-agentic-codex-live'),
   electronScript('smoke-agentic-codex-ssh-local'),

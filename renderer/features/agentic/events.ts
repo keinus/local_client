@@ -48,10 +48,54 @@ function bindAgenticToggleEvent({ host, actions }: any = {}) {
   host.addEventListener('toggle', actions.handleLazyDetailsToggle, true);
 }
 
+function bindPanelResize(host: HTMLElement, schedulePromptResize: () => void) {
+  function panelSize(handle: HTMLElement) {
+    const side = handle.dataset.agenticResize;
+    const panel = document.getElementById(handle.getAttribute('aria-controls'));
+    const canvas = host.querySelector<HTMLElement>('.agentic-run-canvas');
+    const width = panel.offsetWidth;
+    const min = Number(handle.ariaValueMin);
+    const centerMin = parseInt(getComputedStyle(handle).getPropertyValue('--ag-center-min'), 10);
+    const max = Math.max(min, width + canvas.offsetWidth - centerMin);
+    handle.ariaValueMax = String(max);
+    handle.ariaValueNow = String(width);
+    return (delta: number) => {
+      const next = Math.min(max, Math.max(min, width + (side === 'history' ? delta : -delta)));
+      host.style.setProperty(`--ag-${side}-width`, `${next}px`);
+      handle.ariaValueNow = String(next);
+      schedulePromptResize();
+    };
+  }
+
+  host.addEventListener('pointerdown', event => {
+    const handle = (event.target as HTMLElement).closest<HTMLElement>('[data-agentic-resize]');
+    if (!handle || event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    const resize = panelSize(handle);
+    handle.setPointerCapture(event.pointerId);
+    const move = (pointer: PointerEvent) => {
+      if (pointer.pointerId === event.pointerId) resize(pointer.clientX - event.clientX);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('lostpointercapture', () => handle.removeEventListener('pointermove', move), { once: true });
+  });
+  host.addEventListener('focusin', event => {
+    const handle = event.target as HTMLElement;
+    if (handle.matches('[data-agentic-resize]')) panelSize(handle);
+  });
+  host.addEventListener('keydown', event => {
+    const handle = event.target as HTMLElement;
+    if (!handle.matches('[data-agentic-resize]') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    panelSize(handle)(event.key === 'ArrowLeft' ? -16 : 16);
+  });
+}
+
 function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard }: any = {}) {
   if (!host || eventBoundHosts.has(host)) return;
   eventBoundHosts.add(host);
   let promptResizeFrame = 0;
+  bindPanelResize(host, schedulePromptResize);
 
   let historyDocked = agenticHistoryDocked();
   let reviewDocked = agenticReviewDocked();
@@ -105,6 +149,14 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
   host.addEventListener('click', (event) => {
     const target = event.target;
     dismissProjectMenu(target);
+    const computer = target?.closest?.('[data-agentic-computer]');
+    if (computer) {
+      if (computer.dataset.agenticComputer === 'clear') {
+        state.agenticComputerSelection = null;
+        actions.render({ preserveMessages: true });
+      } else actions.chooseComputerWindow();
+      return;
+    }
     if (target?.closest?.('[data-question-previous]')) {
       handleAgenticQuestionStep(state, target.closest('[data-agentic-user-input]'), actions, true);
       return;

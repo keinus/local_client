@@ -178,6 +178,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
 
   function activateAgenticThread(threadId, runId) {
     const changed = state.agenticThreadId !== threadId;
+    if (changed) state.agenticComputerSelection = null;
     if (changed) captureThreadScroll?.();
     composerState?.activate(threadId);
     state.agenticThreadId = threadId;

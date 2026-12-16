@@ -1,7 +1,7 @@
 const { normalizeDesktopChatRequest, personalSystemMessage } = require('./chatRequestPolicy');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { BrowserWindow, dialog, ipcMain: electronIpcMain } = require('electron');
+const { BrowserWindow, dialog, globalShortcut, ipcMain: electronIpcMain } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
@@ -602,7 +602,7 @@ function registerIpc({
     }
   }
   const desktopAgenticRuns = createDesktopRunCoordinator({
-    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile, workspaceMemory }),
+    runService: createAgenticRunService({ registerKbFile: registerAgenticKbFile, workspaceMemory, globalShortcut }),
     publishEvent: envelope => publishDesktopAgenticEvent('agentic:run-event', envelope),
     requireInitialPersist: true,
     persistRun: (snapshot, context) => context.history.save(snapshot),
@@ -700,6 +700,12 @@ function registerIpc({
         } catch {
           // Older local projects may still have conversations in the app database.
         }
+      }
+      if (input.computerUse) {
+        if (priorRuns.length || hasMore) throw new Error('computer_use_new_thread_required');
+        if (!input.computerOwner || input.computerOwner.isDestroyed()) throw new Error('computer_use_owner_missing');
+        executeOptions.computerUse = input.computerUse;
+        executeOptions.computerOwner = input.computerOwner;
       }
       Object.assign(executeOptions, {
         runtime: { ...runtime, model, modelProfile },
@@ -1390,7 +1396,7 @@ function registerIpc({
     }
   }
 
-  async function startAgenticRun(payload, queued = false) {
+  async function startAgenticRun(payload, queued = false, computerOwner = null) {
     if (ipcShuttingDown) throw new Error('app_shutting_down');
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
@@ -1409,6 +1415,9 @@ function registerIpc({
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace) throw new Error('workspace_unknown');
     if (!rawPrompt) throw new Error('prompt_required');
+    if (p.computerUse && (queued || workspace.kind === 'ssh' || agenticCommand || process.platform !== 'win32')) {
+      throw new Error('computer_use_unavailable');
+    }
     touchAgenticWorkspace(dataRoot, workspaceId);
     const requestedRunId = asString(p, 'runId', '', 160).trim();
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
@@ -1426,6 +1435,8 @@ function registerIpc({
     const accepted = await startDesktopAgenticExecution({
       workspace,
       queued,
+      computerUse: p.computerUse ? { hwnd: p.computerUse.hwnd, pid: p.computerUse.pid } : null,
+      computerOwner,
       submittedAttachments,
       requestedModel: asString(p, 'model', '', 256),
       currentContent: Array.isArray(currentContent) ? currentContent : prompt,
@@ -1463,7 +1474,9 @@ function registerIpc({
     } : accepted;
   }
 
-  ipcMain.handle('agentic:start-run', (_event, payload) => startAgenticRun(payload));
+  ipcMain.handle('agentic:list-computer-windows', () => require('./agentic/computerUse').listComputerWindows(dataRoot));
+  ipcMain.handle('agentic:install-computer-use', () => require('./agentic/computerUse').installComputerUse(dataRoot, dialog));
+  ipcMain.handle('agentic:start-run', (event, payload) => startAgenticRun(payload, false, event.sender));
 
   ipcMain.handle('agentic:answer-user-input', (_event, payload) => {
     if (ipcShuttingDown) throw new Error('app_shutting_down');

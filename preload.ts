@@ -73,6 +73,10 @@ contextBridge.exposeInMainWorld('appApi', {
   getAgenticRun: (payload) => ipcRenderer.invoke('agentic:get-run', payload),
   getAgenticExecutionLog: (payload) => ipcRenderer.invoke('agentic:get-execution-log', payload),
   startAgenticRun: (payload) => ipcRenderer.invoke('agentic:start-run', payload),
+  ...(process.platform === 'win32' ? {
+    listAgenticComputerWindows: () => ipcRenderer.invoke('agentic:list-computer-windows'),
+    installAgenticComputerUse: () => ipcRenderer.invoke('agentic:install-computer-use')
+  } : {}),
   answerAgenticUserInput: (payload) => ipcRenderer.invoke('agentic:answer-user-input', payload),
   updateAgenticFollowUps: (payload) => ipcRenderer.invoke('agentic:follow-ups', payload),
   cancelAgenticRun: (payload) => ipcRenderer.invoke('agentic:cancel-run', payload),

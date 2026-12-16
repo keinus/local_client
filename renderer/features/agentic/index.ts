@@ -9,6 +9,7 @@ const { createAgenticExecutionLogView } = require('./execution-log-view');
 const { createAgenticHistoryView } = require('./history-view');
 const { createAgenticView } = require('./view');
 const { createAgenticRunController } = require('./run-controller');
+const { chooseComputerWindow } = require('./computer-use');
 const { bindAgenticToggleEvent, bindAgenticEvents } = require('./events');
 const { createAgenticSmokeHook } = require('./smoke-hook');
 const { createAgenticSshConnectionSheet } = require('./ssh-connection-sheet');
@@ -380,6 +381,7 @@ function createAgenticFeature(dependencies: any = {}) {
     applyCommandDraft: controller.applyCommandDraft,
     removeAttachment: controller.removeAttachment,
     startRun: controller.startRun,
+    chooseComputerWindow: () => chooseComputerWindow(state, getAppApi(), view.render),
     cancelRun: controller.cancelRun,
     answerUserInput: controller.answerUserInput,
     submitFollowUp: controller.submitFollowUp,

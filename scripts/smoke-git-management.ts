@@ -378,6 +378,7 @@ async function checkIpc(temp, root, first) {
   registerAgenticWorkspaceIpc({ dataRoot, ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) } });
   let api;
   require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8'), {
+    process: { platform: process.platform },
     exports: {},
     require: () => ({
       contextBridge: { exposeInMainWorld: (_name, value) => { api = value; } },

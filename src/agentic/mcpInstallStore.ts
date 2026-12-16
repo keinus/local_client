@@ -723,6 +723,7 @@ function installMcpManifestPackage(dataRoot, config, manifestInput) {
 }
 
 module.exports = {
+  extractZipTo,
   installMcpManifestPackage,
   installMcpZipPackage,
   listMcpInstallations,

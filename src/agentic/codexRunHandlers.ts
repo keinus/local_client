@@ -3,7 +3,7 @@ const { registerCodexApproval, requestCodexToolApproval } = require('./codexAppr
 const { kbRegistrationTool } = require('./codexKbRegistration');
 const { isPathAllowedByPolicy } = require('./workspacePolicy');
 
-function createCodexRunHandlers({ run, options, runId, approvalOwner, context, localCwd, policy, confirmExecution, tools,
+function createCodexRunHandlers({ run, options, runId, approvalOwner, context, localCwd, policy, confirmExecution, tools, computer = null,
   dependencies, signal, emit, projection, lifecycle, firstTurn, session, questions, kbToolTasks, reportProviderDiagnostic }) {
   const { remote, sshTools, hasKbTool, kbToolEnabled, kbIntent, reviewTarget, nativePlan } = tools;
   const rejectTurn = error => lifecycle.fail(error);
@@ -73,7 +73,12 @@ function createCodexRunHandlers({ run, options, runId, approvalOwner, context, l
         const approve = (operation, args, toolName?) => requestCodexToolApproval(
           { ...options, runId, approvalOwner, toolName, step: projection.stepForItem(params.callId) },
           { ...args, threadId: run.threadId, itemId: params.callId, remote }, operation, signal, emit);
-        if (nativePlan && [kbRegistrationTool.name, 'ssh_write_file', 'ssh_run_command'].includes(params.tool)) {
+        if (params.tool === 'computer_observe' || params.tool === 'computer_act') {
+          const current = () => run.turnRunning && run.turnId && params.turnId === run.turnId
+            && run.threadId === params.threadId && requestingClient === run.client && !requestingClient.closed;
+          if (!computer || nativePlan || remote || !current()) return requestingClient.reject(message.id, 'Computer use unavailable');
+          void computer.execute(params.tool, params.arguments, approve, current).then(respond).catch(rejectTurn);
+        } else if (nativePlan && [kbRegistrationTool.name, 'ssh_write_file', 'ssh_run_command'].includes(params.tool)) {
           respond({ success: false, contentItems: [{ type: 'inputText', text: 'This tool is unavailable in Plan mode.' }] });
         } else if (params.tool === kbRegistrationTool.name && hasKbTool && run.turnRunning && params.turnId === run.turnId) {
           if (!kbToolEnabled || kbIntent === 'forbidden') {

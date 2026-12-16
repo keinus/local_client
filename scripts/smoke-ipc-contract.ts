@@ -26,6 +26,7 @@ function checkPreloadBridge(handlers) {
   let bridge;
   const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
   vm.runInNewContext(preload, {
+    process: { platform: 'win32' },
     exports: {},
     require(id) {
       strictAssert.equal(id, 'electron');
@@ -67,7 +68,7 @@ function checkPreloadBridge(handlers) {
   for (const method of Object.keys(bridge)) {
     if (!Object.hasOwn(events, method)) bridge[method]({});
   }
-  strictAssert.equal(invoked.length, 182);
+  strictAssert.equal(invoked.length, 184);
   strictAssert.deepEqual(invoked.sort(), [...handlers.keys()].sort());
   return Object.keys(events).length;
 }
@@ -274,7 +275,8 @@ async function main() {
   const invokes = collect(/ipcRenderer\.invoke\('([^']+)'/g, preloadText);
 
   const handleSet = new Set(handles);
-  for (const channel of ['agentic:git-history', 'agentic:git-commit', 'job:start-wiki-kb-import']) {
+  for (const channel of ['agentic:git-history', 'agentic:git-commit', 'job:start-wiki-kb-import',
+    'agentic:list-computer-windows', 'agentic:install-computer-use']) {
     assert(handleSet.has(channel) && invokes.includes(channel), `required IPC must be exposed through preload: ${channel}`);
   }
   for (const channel of ['wiki:suggest-split','wiki:add-raw-source','wiki:replace-raw-source','wiki:materialize-raw-source','wiki:cancel-materialize','knowledge:create-from-source','knowledge:save-source']) {

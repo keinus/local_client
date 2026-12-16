@@ -149,6 +149,12 @@ async function main() {
     lifecycle = register(dataRoot);
     const invoke = (name, payload) => electronMock.handlers.get('agentic:' + name)({}, payload);
     const draftContext = { workspaceId: workspace.id, threadId: 'ipc-thread' };
+    const desktop = { ...draftContext, computerUse: { pid: 11, hwnd: 22 }, model: 'oss-test' };
+    await assert.rejects(invoke('start-run', { ...desktop, prompt: '/plan inspect' }), /computer_use_unavailable/);
+    if (process.platform === 'win32') {
+      await assert.rejects(invoke('start-run', { ...desktop, prompt: 'Inspect' }), /computer_use_new_thread_required/);
+      await assert.rejects(invoke('start-run', { ...desktop, threadId: 'missing-owner', prompt: 'Inspect' }), /computer_use_owner_missing/);
+    }
     await invoke('save-draft', { ...draftContext, text: 'Current request', token: 'submitted-revision', attachments: [] });
     await assert.rejects(invoke('start-run', { ...draftContext, prompt: '', draftToken: 'submitted-revision' }), /prompt_required/);
     assert.equal((await invoke('read-drafts', draftContext)).drafts[0].text, 'Current request');

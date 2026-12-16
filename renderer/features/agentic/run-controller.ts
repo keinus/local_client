@@ -1,4 +1,5 @@
 const { mergeRunStatus, ownsActiveExecution } = require('../../../src/agentic/runStatus');
+const { canChooseComputerWindow, selectedComputerWindow } = require('./computer-use');
 const { failedAgenticInput, recoverAgenticAttachments } = require('./failure-recovery');
 const { currentAgenticFollowUpQueue, activeAgenticFollowUpScope, applyAgenticFollowUpSnapshot } = require('./follow-ups');
 
@@ -720,6 +721,12 @@ function createAgenticRunController(dependencies: any = {}) {
     const input = buildAgenticRunInput(rawPrompt, agenticAttachmentsForSend);
     const prompt = input.rawPrompt;
     const promptCommand = agenticCommandFromPrompt(prompt);
+    const computer = !continuation && !retryInput && selectedComputerWindow(state);
+    if (computer && (promptCommand || !canChooseComputerWindow(state))) {
+      state.agenticComposerNotice = '컴퓨터 제어는 새 로컬 대화에서 일반 지시로 시작하세요.';
+      renderAgenticView();
+      return;
+    }
     const displayPrompt = promptCommand && (promptCommand.prompt || promptCommand.command !== 'review') ? promptCommand.prompt : prompt;
     const workspaceId = String(state.agenticWorkspaceId || '').trim();
     if (!workspaceId || (!input.prompt && !agenticAttachmentsForSend.length)) return;
@@ -742,6 +749,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const pendingRun = {
       runId: pendingRunId,
+      ...(computer ? { computerLabel: computer.title + ' · ' + computer.app } : {}),
       threadId,
       thread_id: threadId,
       workspaceId,
@@ -760,6 +768,7 @@ function createAgenticRunController(dependencies: any = {}) {
       agenticEvents: [{ type: 'run_start', message: 'Agentic run requested' }],
       startedAt
     };
+    state.agenticComputerSelection = null;
     state.agenticRunning = true;
     state.agenticCanceling = false;
     state.agenticRunId = pendingRunId;
@@ -786,6 +795,7 @@ function createAgenticRunController(dependencies: any = {}) {
         workspaceId,
         ...(submission?.draftToken ? { draftToken: submission.draftToken, savedDraftToken: submission.savedDraftToken } : {}),
         ...input,
+        ...(computer ? { computerUse: { hwnd: computer.hwnd, pid: computer.pid } } : {}),
         runId: pendingRunId,
         model: agenticModel,
         threadId

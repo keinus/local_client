@@ -114,6 +114,18 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       : request.input && typeof request.input === 'object'
         ? request.input
         : {};
+    if (operation === 'computer_use') {
+      const reading = row.toolName === 'computer_observe';
+      return {
+        purpose: reading ? '선택한 창 읽기' : '선택한 창 조작',
+        command: String(args.command || ''),
+        scope: '로컬 Windows 창 · 긴급 정지 Ctrl+Alt+Shift+F12',
+        riskLabel: '확인 필요',
+        riskTone: 'warning',
+        reason: reading ? '이번 실행 동안 창의 텍스트가 모델로 전송됩니다. 민감한 내용이 없는지 확인하세요.'
+          : '앱이 창을 활성화하는 등 실행 중 포커스 변경이 감지되면 컴퓨터 제어를 중단합니다. 이미 실행된 동작은 취소되지 않습니다.'
+      };
+    }
     if (operation === 'mcp') {
       return {
         purpose: 'MCP 도구 실행',
