@@ -172,7 +172,7 @@ function createCodexRunService(dependencies: any = {}) {
           checkAbort();
           const threadParams: any = {
             model: options.runtime.model, modelProvider: 'privatearchive', cwd: localCwd,
-            approvalPolicy: !remote && policy.executeMode !== 'deny' ? approvalPolicy.approvalPolicy : 'never',
+            approvalPolicy: approvalPolicy.approvalPolicy,
             config: { ...connection.threadConfig, default_permissions: connection.permissionProfile }, developerInstructions
           };
           const oldThreadMissing = firstTurn.state === 'uncertain' && firstTurn.threadId

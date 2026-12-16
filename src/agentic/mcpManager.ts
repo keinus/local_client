@@ -1,4 +1,5 @@
 const { waitWithSignal } = require('./mcpSignal');
+const { resolveMcpServerPaths } = require('./mcpPaths');
 const crypto = require('node:crypto');
 const { limitText } = require('./toolOutput');
 
@@ -143,7 +144,8 @@ function normalizeServerList(agenticConfig: any = {}) {
         })
       };
     })
-    .filter((server) => server.id);
+    .filter((server) => server.id)
+    .map(server => resolveMcpServerPaths(server));
 }
 
 function toolAllowedByServer(server, toolName) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import os from 'node:os';
 
 const { codexApprovalPolicy, codexProcessOptions, codexThreadConfig, codexPermissionConfig } = require('../src/agentic/codexConfig');
 
@@ -39,8 +40,19 @@ function main() {
     assert.equal(configured.args.includes('default_permissions=":danger-full-access"'), !manual);
     assert.equal(configured.requiresWindowsSandbox, manual && process.platform === 'win32');
     assert.equal(codexThreadConfig(options).mcp_servers.docs.default_tools_approval_mode, manual ? 'auto' : 'approve');
-    if (manual) assert(configured.args.includes('permissions.privatearchive.network.enabled=true'));
+    const ssh = codexProcessOptions({ ...options, workspaceContext: { workspaceRoot, kind: 'ssh' } }, processOptions.cwd);
+    assert(ssh.args.includes('features.shell_tool=false'));
+    assert.equal(ssh.permissionProfile, configured.permissionProfile);
+    assert.equal(ssh.requiresWindowsSandbox, false);
+    if (manual) for (const profile of [configured, ssh]) {
+      assert(profile.args.includes('permissions.privatearchive.network.enabled=true'));
+      assert(profile.args.includes('permissions.privatearchive.extends=":workspace"'));
+      assert(profile.args.includes(`permissions.privatearchive.filesystem={${JSON.stringify(os.tmpdir())}="write"}`));
+    }
   }
+  const restrictedSsh = codexProcessOptions({ ...base, workspaceContext: { ...base.workspaceContext, kind: 'ssh' } }, processOptions.cwd);
+  assert.equal(restrictedSsh.permissionProfile, 'privatearchive');
+  assert(restrictedSsh.args.some(arg => arg.includes('{"."="read"}')));
   const isolated = codexProcessOptions({ ...base, noLocalTools: true }, processOptions.cwd);
   assert(isolated.args.includes('permissions.privatearchive.network.enabled=false'), 'isolated Chat/Wiki must not gain network access');
   assert(!isolated.args.includes('default_permissions=":danger-full-access"'));

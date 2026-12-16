@@ -7,7 +7,7 @@ const path = require('node:path');
 const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
 const { ensureDataLayout } = require('../src/paths');
 const { codexThreadConfig } = require('../src/agentic/codexConfig');
-const { createMcpManager } = require('../src/agentic/mcpManager');
+const { createMcpManager, normalizeServerList } = require('../src/agentic/mcpManager');
 const { removeMcpServerConfig } = require('../src/agentic/mcpInstallStore');
 
 async function verifyChrome(manager) {
@@ -35,10 +35,49 @@ async function verifyChrome(manager) {
   }
 }
 
+function verifyPortablePaths(root) {
+  const previous = process.env.PORTABLE_EXECUTABLE_DIR;
+  try {
+    process.env.PORTABLE_EXECUTABLE_DIR = root;
+    const data = path.join(root, 'data');
+    const config = loadRuntimeConfig(data);
+    const pkg = path.join(data, 'mcp', 'packages', 'demo');
+    config.agentic.mcp.enabled = true;
+    config.agentic.mcp.servers.push(
+      { id: 'demo', enabled: true, command: path.join(pkg, 'tool.exe'), cwd: pkg,
+        args: [path.join(pkg, 'main.js'), '--flag'], env: { DB: path.join(pkg, 'db') } },
+      { id: 'custom', enabled: true, command: './bin/tool', cwd: 'work', args: ['local.js'] },
+      { id: 'node', enabled: true, command: 'node', args: ['server.js'] }
+    );
+    const saved = saveRuntimeConfig(data, config);
+    const demo = saved.agentic.mcp.servers.find(row => row.id === 'demo');
+    assert.equal(demo.cwd, './data/mcp/packages/demo');
+    const moved = path.join(root, 'new location');
+    process.env.PORTABLE_EXECUTABLE_DIR = moved;
+    const native = codexThreadConfig({ agenticConfig: saved.agentic }).mcp_servers;
+    const target = path.join(moved, 'data', 'mcp', 'packages', 'demo');
+    for (const servers of [native, Object.fromEntries(normalizeServerList(saved.agentic).map(s => [s.id, s]))]) {
+      assert.equal(servers.demo.command, path.join(target, 'tool.exe'));
+      assert.equal(servers.demo.cwd, target);
+      assert.deepEqual(servers.demo.args, [path.join(target, 'main.js'), '--flag']);
+      assert.equal(servers.demo.env.DB, path.join(target, 'db'));
+      assert.equal(servers.custom.command, path.join(moved, 'bin', 'tool'));
+      assert.equal(servers.custom.cwd, path.join(moved, 'work'));
+      assert.deepEqual(servers.custom.args, ['local.js']);
+      assert.equal(servers.node.command, 'node');
+      assert.equal(servers.node.cwd, moved);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PORTABLE_EXECUTABLE_DIR;
+    else process.env.PORTABLE_EXECUTABLE_DIR = previous;
+  }
+}
+
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'privatearchive-playwright-mcp-'));
   let manager;
   try {
+    verifyPortablePaths(root);
     const freshRoot = path.join(root, 'fresh');
     const config = loadRuntimeConfig(freshRoot);
     assert.deepEqual(fs.readdirSync(freshRoot), ['app-config.json']);

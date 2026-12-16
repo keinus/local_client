@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { signalError, waitWithSignal } = require('./mcpSignal');
+const { resolveMcpServerPaths } = require('./mcpPaths');
 
 const CROWBETT_MCP_ID = 'crowbett';
 const runIndex = promisify(execFile);
@@ -56,7 +57,8 @@ async function prepareCrowbettMcp(options: any, signal?: AbortSignal) {
   if (!installed || process.platform !== 'win32' || process.arch !== 'x64' || options.noLocalTools
     || options.workspaceMemoryGeneration || (context?.kind && context.kind !== 'local')
     || !path.isAbsolute(context?.workspaceRoot || '') || !path.isAbsolute(options.dataRoot || '')) return null;
-  if (!path.isAbsolute(installed.command || '')) throw new Error('crowbett_package_command_required');
+  const resolved = resolveMcpServerPaths(installed);
+  if (!path.isAbsolute(resolved.command)) throw new Error('crowbett_package_command_required');
 
   const policy = normalizeWorkspacePolicy(context.policy);
   // Crowbett walks the full root and cannot apply arbitrary workspace read filters.
@@ -70,7 +72,7 @@ async function prepareCrowbettMcp(options: any, signal?: AbortSignal) {
   const key = crypto.createHash('sha256').update(workspaceRoot).digest('hex').slice(0, 32);
   const cacheRoot = path.join(options.dataRoot, 'mcp-workspaces', CROWBETT_MCP_ID, key);
   const server = {
-    ...installed,
+    ...resolved,
     args: ['mcp'],
     cwd: workspaceRoot,
     envFromHost: windowsEnv,

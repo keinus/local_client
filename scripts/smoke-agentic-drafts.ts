@@ -23,6 +23,24 @@ function openEditor(api: any = null) {
 }
 
 async function checkWorkspaceReopen() {
+  const calls = [];
+  const remote = openEditor({
+    listAgenticWorkspaces: async () => ({ workspaces: [{ id: 'project-a', kind: 'ssh', connectionState: 'disconnected' }] }),
+    readAgenticDrafts: async () => {
+      calls.push('read');
+      return { activeThreadId: 'saved', drafts: [{ threadId: 'saved', text: 'remote draft', attachments: [] }] };
+    },
+    saveAgenticDraft: async () => { calls.push('write'); },
+    listAgenticRuns: async () => { calls.push('history'); return { runs: [] }; }
+  });
+  await remote.workspace.restoreAgenticWorkspaceSelection();
+  assert.equal(remote.state.agenticWorkspaceId, 'project-a');
+  assert.deepEqual(calls, [], 'startup must not access disconnected SSH storage');
+  remote.state.agenticWorkspaceConnectionState = 'connected';
+  await remote.workspace.refreshAgenticRuns({ restoreDraft: true });
+  assert.equal(remote.state.agenticTaskDraft, 'remote draft');
+  assert.deepEqual(calls, ['read', 'history']);
+
   const { workspace, composer, state } = openEditor();
   await workspace.applyAgenticWorkspaceSelection({ id: 'project-a' });
   composer.activate('editing-in-a');

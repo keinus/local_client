@@ -257,6 +257,7 @@ function isMissing(error) {
 }
 
 function normalizeRemoteError(error) {
+  if (error?.code === 3) return failure('path_not_allowed');
   const message = String(error?.message || '');
   if (/^(path_not_allowed|workspace_path_escape|workspace_symlink_not_allowed)/.test(message)) return failure('path_not_allowed');
   if (message === 'stale_file') return failure('stale_file');

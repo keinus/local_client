@@ -173,6 +173,18 @@ async function main() {
     assert.equal(service.activate(ssh), 0, 'SSH admission must be synchronous before an adapter exists');
     service.completed({ ...ssh, workspaceHistory: history }, await saveRemote(history, 'confirmed-on-ssh'));
     assert.match(await service.prepare({ ...ssh, workspaceHistory: history }), /confirmed-on-ssh/);
+    Object.assign(remote.nodes.get('/srv/project/memory.md'), { uid: 0, gid: 0, mode: 0o100600 });
+    assert.match(await service.prepare({ ...ssh, workspaceHistory: history }), /confirmed-on-ssh/);
+    const open = remote.sftp.open;
+    try {
+      for (const [code, expected] of [[3, 'permission'], [4, 'read']]) {
+        remote.sftp.open = (_path, _flags, cb) => cb(Object.assign(new Error('private path'), { code }));
+        const notices = [];
+        assert.equal(await service.prepare({ ...ssh, workspaceHistory: history },
+          { notify: (status, reason) => notices.push([status, reason]) }), '');
+        assert.deepEqual(notices, [['failed', expected]]);
+      }
+    } finally { remote.sftp.open = open; }
     assert.ok(!fs.existsSync(workspaceRunDir(ssh.workspaceStorageRoot)), 'SSH memory reads the original remote transcript');
 
     await saveRemote(history, 'saved-before-ssh-crash');

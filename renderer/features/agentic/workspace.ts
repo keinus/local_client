@@ -225,7 +225,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const request = ++selectionRequest;
     selectionGeneration += 1;
     indexRequest = null;
-    const savedThreadId = await composerState?.loadWorkspace?.(workspaceId);
+    const offline = workspace.kind === 'ssh' && workspace.connectionState !== 'connected';
+    const savedThreadId = offline ? null : await composerState?.loadWorkspace?.(workspaceId);
     if (request !== selectionRequest) return false;
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
     const previousWorkspaceKind = String(state.agenticWorkspaceKind || 'local');
@@ -239,7 +240,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     restoredThreadId = savedThreadId || '';
     preserveSelectedThread = Boolean(savedThreadId) || savedThreadId === null;
     captureThreadScroll?.();
-    if (composerState) composerState.activate(threadId, workspaceId);
+    if (composerState) composerState.activate(threadId, workspaceId, !offline);
     else {
       state.agenticWorkspaceId = workspaceId;
       state.agenticThreadId = threadId;
@@ -619,7 +620,9 @@ function createAgenticWorkspace(dependencies: any = {}) {
       }
       if (await applyAgenticWorkspaceSelection(workspace, { event: false })) {
         await refreshApprovals();
-        await refreshAgenticRuns({ render: false });
+        if (workspace.kind !== 'ssh' || workspace.connectionState === 'connected') {
+          await refreshAgenticRuns({ render: false });
+        }
         if (workspace.kind !== 'ssh') await refreshGit({ render: false });
         render();
       }

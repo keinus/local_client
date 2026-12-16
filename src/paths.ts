@@ -71,6 +71,7 @@ function resolveTransformersModelRoot(options: any = {}) {
 }
 
 module.exports = {
+  resolvePortableBaseDir,
   resolveDataRoot,
   assertInstallDirWritable,
   ensureDataLayout,

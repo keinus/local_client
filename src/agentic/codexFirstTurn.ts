@@ -30,7 +30,7 @@ async function createCodexFirstTurn({ paths, previous, conversation, workspaceSe
     logicalStateUnavailable = true;
     memoryOptions = undefined;
     releaseMemory();
-    if (memory && memoryStatus !== 'failed') notifyMemory('failed', 'unavailable');
+    if (memory && memoryStatus !== 'failed') notifyMemory('failed', 'first_turn');
   };
   let workspaceFirstTurn;
   try {

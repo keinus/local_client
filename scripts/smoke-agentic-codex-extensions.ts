@@ -3,6 +3,9 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
+const { fakeRemote } = require('./smoke-agentic-ssh-workspace-backend');
+const { openAgenticWorkspaceHistory } = require('../src/agentic/workspaceHistory');
+const { decideCodexApproval } = require('../src/agentic/codexApprovals');
 const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-responses');
 const { createCodexRunService, shutdownCodexRuns } = process.argv[2]
   ? createRequire(path.join(path.resolve(process.argv[2]), 'package.json'))('./build/src/agentic/codexRunService.js')
@@ -62,12 +65,13 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
   });
   try {
     const service = createCodexRunService();
+    const mcp = { enabled: true, servers: [{ id: 'fixture', enabled: true, command: process.execPath, args: [serverPath],
+      env: { ELECTRON_RUN_AS_NODE: '1', FIXTURE_TOKEN: 'fixture-secret' } }] };
     const result = await service.execute({ dataRoot: root, threadId: 'extensions', runId: 'extensions',
       workspaceContext: { workspaceId: 'workspace', workspaceRoot, policy: { executeMode: 'allow', writeMode: 'allow' } },
       runtime: { model: 'oss-test', baseUrl: upstream.baseUrl }, messages: [{ role: 'user', content: 'Run the selected skill and ping tool.' }],
       agenticCommand: { command: 'skill', skillNames: ['selected-skill', 'systematic-debugging', 'tdd'] },
-      agenticConfig: { mcp: { enabled: true, servers: [{ id: 'fixture', enabled: true, command: process.execPath, args: [serverPath],
-        env: { ELECTRON_RUN_AS_NODE: '1', FIXTURE_TOKEN: 'fixture-secret' } }] } }, signal: AbortSignal.timeout(30000) });
+      agenticConfig: { mcp }, signal: AbortSignal.timeout(30000) });
     const firstInput = JSON.stringify(upstream.requests[0].body.input);
     assert(firstInput.includes('SKILL_REFERENCE_SENTINEL_984'), 'native Codex must load the explicitly selected user skill');
     assert(firstInput.includes('NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST'), 'native Codex must load the selected Superpowers skill');
@@ -81,6 +85,37 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     assert(!result.events.some(event => event.output?.approval_required), 'default automatic mode must not request MCP approval');
     assert.equal(fs.readFileSync(path.join(workspaceRoot, 'mcp-marker.txt'), 'utf8'), 'MCP_WRITE_OK');
     assert.equal(result.finalText, 'Codex fixture answer');
+    if (!process.argv[2]) {
+      const workspace = { id: 'ssh-project', kind: 'ssh', root: '/srv/project' };
+      const backend = { root: workspace.root, session: fakeRemote().session, ensureReady: async () => {}, readFile: async () => null };
+      const { files } = await openAgenticWorkspaceHistory(workspace, backend);
+      const marker = path.join(workspaceRoot, 'mcp-marker.txt');
+      for (const decision of ['automatic', 'allow', 'deny']) {
+        fs.rmSync(marker, { force: true });
+        requestedTool = '';
+        const manual = decision !== 'automatic';
+        const approvals = [];
+        const ssh = await service.execute({
+          dataRoot: root, workspaceFiles: files, threadId: decision, runId: decision,
+          workspaceContext: { kind: 'ssh', workspaceId: workspace.id, workspaceRoot: workspace.root, backend },
+          runtime: { model: 'oss-test', baseUrl: upstream.baseUrl },
+          messages: [{ role: 'user', content: 'Run ping.' }], signal: AbortSignal.timeout(30000),
+          agenticConfig: { mcp, approvals: { executionMode: manual ? 'manual' : 'always' } },
+          onEvent(event) {
+            const approval = event.output?.approval;
+            if (!approval) return;
+            approvals.push(approval.operation);
+            assert.equal(approval.toolName, 'fixture/ping');
+            assert(!fs.existsSync(marker));
+            decideCodexApproval(root, approval.id, decision === 'allow');
+          }
+        });
+        assert.equal(ssh.finalText, 'Codex fixture answer');
+        assert(requestedTool);
+        assert.deepEqual(approvals, manual ? ['mcp'] : []);
+        assert.equal(fs.existsSync(marker), decision !== 'deny');
+      }
+    }
     console.log('PASS: real Codex selected skill loading and MCP execution through a Responses provider that rejects namespace tools');
   } finally {
     await shutdownCodexRuns();

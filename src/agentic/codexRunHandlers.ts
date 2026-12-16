@@ -97,6 +97,19 @@ function createCodexRunHandlers({ run, options, runId, approvalOwner, context, l
         } else if (sshTools) {
           void sshTools.execute(params.tool, params.arguments, approve).then(respond).catch(rejectTurn);
         } else run.client.reject(message.id);
+      } else if (message.method === 'mcpServer/elicitation/request'
+        && message.params._meta?.codex_approval_kind === 'mcp_tool_call') {
+        const { serverName, _meta: meta } = message.params;
+        const client = run.client;
+        const toolName = serverName + '/' + meta.tool_name;
+        const params = { threadId: run.threadId, itemId: 'mcp-approval-' + message.id,
+          serverName, command: toolName + ' ' + JSON.stringify(meta.tool_params ?? {}) };
+        void requestCodexToolApproval({ ...options, runId, approvalOwner, toolName }, params, 'mcp', signal, emit)
+          .then(approved => {
+            if (!signal.aborted && !client.closed) client.respond(message.id, {
+              action: approved ? 'accept' : 'decline', content: approved ? {} : null, _meta: null
+            });
+          }).catch(rejectTurn);
       } else if (['item/tool/requestUserInput', 'mcpServer/elicitation/request'].includes(message.method)) {
         const params = message.params;
         const questionRequest = message.method === 'item/tool/requestUserInput';

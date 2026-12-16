@@ -1,6 +1,8 @@
 const path = require('node:path');
+const os = require('node:os');
 const { normalizeWorkspacePolicy } = require('./workspacePolicy');
 const { CROWBETT_MCP_ID } = require('./crowbettMcp');
+const { resolveMcpServerPaths } = require('./mcpPaths');
 const { codexContextConfig } = require('./codexContext');
 const { normalizeApiPaths, joinBaseUrlAndApiPath } = require('../apiPaths');
 
@@ -25,25 +27,28 @@ function codexPermissionConfig(context: any = {}, readOnlyPaths: string[] = [], 
   if (!root) throw new Error('workspace_required');
   if (!policy.readRoots.length) throw new Error('codex_read_roots_empty');
   const denyPatterns = [...policy.denyPatterns, ...policy.secrets.denyPatterns];
-  const networkEnabled = !isolated && context.kind !== 'ssh';
+  const networkEnabled = !isolated;
   if (!isolated && policy.readRoots.length === 1 && policy.readRoots[0] === '.' && !denyPatterns.length) {
-    if (automatic && networkEnabled && policy.writeMode !== 'deny' && policy.executeMode !== 'deny') {
+    if (automatic && policy.writeMode !== 'deny' && policy.executeMode !== 'deny') {
       return { default_permissions: ':danger-full-access' };
     }
     return {
       default_permissions: 'privatearchive',
       'permissions.privatearchive.extends': policy.writeMode === 'deny' ? ':read-only' : ':workspace',
+      ...(policy.writeMode !== 'deny' ? { 'permissions.privatearchive.filesystem': { [os.tmpdir()]: 'write' } } : {}),
       'permissions.privatearchive.network.enabled': networkEnabled
     };
   }
-  const paths = context.kind === 'ssh' ? path.posix : path;
   const scoped: any = {};
-  for (const value of policy.readRoots) {
-    const relative = paths.relative(root, paths.resolve(root, value)).replaceAll('\\', '/');
-    if (relative === '..' || relative.startsWith('../') || paths.isAbsolute(relative)) throw new Error('codex_read_root_outside_workspace');
+  // SSH tools enforce the remote path rules. Keep restricted local staging directories read-only.
+  const remote = context.kind === 'ssh';
+  if (remote) scoped['.'] = 'read';
+  for (const value of remote ? [] : policy.readRoots) {
+    const relative = path.relative(root, path.resolve(root, value)).replaceAll('\\', '/');
+    if (relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('codex_read_root_outside_workspace');
     scoped[relative || '.'] = policy.writeMode === 'deny' ? 'read' : 'write';
   }
-  for (const pattern of denyPatterns) {
+  for (const pattern of remote ? [] : denyPatterns) {
     const relative = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
     if (relative.startsWith('/') || relative.split('/').includes('..') || /[\r\n\0]/.test(relative)) throw new Error('codex_deny_pattern_invalid');
     scoped[`**/${relative}`] = 'deny';
@@ -94,8 +99,9 @@ function codexProcessOptions(options, home) {
   const context = options.workspaceContext || {};
   const isolated = options.noLocalTools === true;
   const approval = codexApprovalPolicy(options);
-  const shellEnabled = !isolated && normalizeWorkspacePolicy(context.policy).executeMode !== 'deny';
-  const ripgrep = shellEnabled && context.kind !== 'ssh' ? resolveBundledRipgrep() : null;
+  const remote = context.kind === 'ssh';
+  const shellEnabled = !isolated && !remote && normalizeWorkspacePolicy(context.policy).executeMode !== 'deny';
+  const ripgrep = shellEnabled ? resolveBundledRipgrep() : null;
   const readOnlyPaths = [...(options.skillRoots || [])];
   if (ripgrep) {
     const binDirectory = path.dirname(ripgrep);
@@ -115,13 +121,13 @@ function codexProcessOptions(options, home) {
       'features.memories': false, 'memories.use_memories': false, 'memories.generate_memories': false
     } : {}),
     'shell_environment_policy.exclude': ['PRIVATEARCHIVE_CODEX_*'],
-    ...(process.platform === 'win32' && shellEnabled && context.kind !== 'ssh' ? {
+    ...(process.platform === 'win32' && shellEnabled ? {
       'shell_environment_policy.set.PYTHONUTF8': '1',
       'shell_environment_policy.set.PYTHONIOENCODING': 'utf-8'
     } : {}),
     'features.default_mode_request_user_input': options.allowQuestions !== false,
     'features.shell_tool': shellEnabled, web_search: 'disabled',
-    ...(isolated ? {
+    ...(isolated || remote ? {
       'features.apps': false, 'features.multi_agent': false, 'features.multi_agent_v2': false,
       'features.goals': options.allowGoals === true, 'features.view_image': false, 'features.image_generation': false,
       'features.shell_snapshot': false, 'features.skip_host_skill_discovery': true, project_doc_max_bytes: 0
@@ -140,7 +146,7 @@ function codexThreadConfig(options, workspaceCrowbett = null) {
     config.mcp_servers = {};
     for (const configured of mcp.servers || []) {
       if (!configured.enabled || !configured.command) continue;
-      const server = configured.id === CROWBETT_MCP_ID ? workspaceCrowbett : configured;
+      const server = configured.id === CROWBETT_MCP_ID ? workspaceCrowbett : resolveMcpServerPaths(configured);
       if (!server) continue;
       config.mcp_servers[server.id] = {
         command: server.command, args: server.args || [], env: server.env || {}, env_vars: server.envFromHost || [],

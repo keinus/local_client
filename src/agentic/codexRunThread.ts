@@ -12,7 +12,7 @@ const { userInput, textInput } = require('./codexRunInput');
 async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd,
   approvalPolicy, dependencies, signal }) {
   const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, workspaceSession: Boolean(workspaceSession), ...(remote ? {
-    noLocalTools: true, allowGoals: true, workspaceContext: { workspaceRoot: localCwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
+    allowGoals: true, workspaceContext: { ...scopedOptions.workspaceContext, workspaceRoot: localCwd }
   } : {}) };
   const processOptions = codexProcessOptions(processSettings, codexHome);
   const workspaceCrowbett = clearGoal ? null : await prepareCrowbettMcp(scopedOptions, signal).catch(error => {

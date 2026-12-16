@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const yauzl = require('yauzl');
 const { pipeline } = require('node:stream/promises');
 const { resolvePython } = require('./pythonRuntime');
+const { resolvePortableBaseDir } = require('../paths');
 
 const MAX_MCP_ZIP_ENTRIES = 60000;
 const MCP_PACKAGE_MANIFEST = 'mcp-package.json';
@@ -563,7 +564,7 @@ function packageRootFromServer(dataRoot, server) {
   if (!cwd) return '';
   const packagesRoot = mcpPackagesRoot(dataRoot);
   const resolvedRoot = path.resolve(packagesRoot);
-  const resolvedCwd = path.resolve(cwd);
+  const resolvedCwd = path.resolve(resolvePortableBaseDir(), cwd);
   if (resolvedCwd === resolvedRoot || !pathInside(resolvedRoot, resolvedCwd)) return '';
   const relative = path.relative(resolvedRoot, resolvedCwd);
   const firstPart = relative.split(path.sep).filter(Boolean)[0];

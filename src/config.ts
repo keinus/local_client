@@ -11,6 +11,7 @@ const {
 } = require('./agentic/agenticConfig');
 const { DEFAULT_COMPOSITION_TIMEOUTS } = require('./knowledge/compositionRuntime');
 const { validateRuntimeConfig } = require('./configValidation');
+const { preparePersistedMcpPaths } = require('./agentic/mcpPaths');
 
 const {
   DEFAULT_LOCAL_EMBEDDING_PROVIDER,
@@ -309,6 +310,7 @@ function loadRuntimeConfig(dataRoot) {
   if (!loaded.exists) {
     prepareBundledPlaywrightMcp(defaults, dataRoot);
     const persistedDefaults = stripPersistedSecrets(defaults);
+    preparePersistedMcpPaths(persistedDefaults);
     persistedDefaults.upstream = {
       ...persistedDefaults.upstream,
       baseUrl: '',
@@ -333,6 +335,7 @@ function saveRuntimeConfig(dataRoot, rawConfig) {
   prepareBundledPlaywrightMcp(merged, dataRoot);
 
   const persisted = stripPersistedSecrets(merged);
+  preparePersistedMcpPaths(persisted);
 
   const filePath = configPath(dataRoot);
   writeJsonConfigAtomic(filePath, persisted);

@@ -134,12 +134,12 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     return draft;
   }
 
-  function sync() {
+  function sync(remember = true) {
     const key = keyFor();
     if (!activeKey) {
       activeKey = key;
       const draft = captureProjection(key);
-      rememberThread(draft);
+      if (remember) rememberThread(draft);
       return draft;
     }
     captureProjection(activeKey);
@@ -153,7 +153,7 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
       activeKey = key;
       state.agenticAttachmentPanelOpen = false;
       state.agenticComposerNotice = '';
-      rememberThread(draft);
+      if (remember) rememberThread(draft);
     }
     return entry(key);
   }
@@ -199,11 +199,11 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
     if (key === activeKey) state.agenticFollowUpSubmission = submission;
   }
 
-  function activate(threadId, workspaceId = state.agenticWorkspaceId) {
+  function activate(threadId, workspaceId = state.agenticWorkspaceId, remember = true) {
     sync();
     state.agenticWorkspaceId = workspaceId;
     state.agenticThreadId = threadId;
-    return sync();
+    return sync(remember);
   }
 
   function snapshot() {

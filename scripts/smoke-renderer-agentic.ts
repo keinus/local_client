@@ -698,6 +698,10 @@ function assertRunWorkspaceViewBehavior(factory) {
   assert(scopedHtml.includes('1/1 PASS') && !scopedHtml.includes('1/3 PASS'), 'informational checks must not dilute the registered PASS count');
   assert(scopedHtml.includes('추가 부하 검사 제안') && scopedHtml.includes('종료 판정에서 제외'));
   assert(!scopedHtml.includes('실패 원인 분석과 다음 조치 기록이 필요합니다.'), 'a current PASS must not be downgraded for an old missing diagnosis');
+  const mcpApproval = api.agenticApprovalPresentation({ operation: 'mcp', cwd: '/srv/project',
+    arguments: { serverName: 'playwright', command: 'playwright/browser_navigate {"url":"about:blank"}' } });
+  assert.equal(mcpApproval.scope, '로컬 MCP · playwright');
+  assert.match(mcpApproval.command, /browser_navigate.*about:blank/);
   assert.deepStrictEqual(
     plainObject(api.agenticApprovalPresentation({
       operation: 'terminal', arguments: { command: 'npm.cmd test' }, cwd: 'D:\\study\\local_client'
@@ -1095,6 +1099,12 @@ function assertTranscriptBehavior(createAgenticTranscript) {
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
   const { pendingAgenticUserInput } = loadRendererModule(repoRoot, 'renderer/features/agentic/user-input.ts');
+  for (const [reason, detail] of [['permission', '권한'], ['file_too_large', '64 KiB'], ['first_turn', '첫 요청'], ['invalid', '형식']]) {
+    const segments = transcript.agenticRunTranscriptSegments({ runId: reason, events: [
+      { type: 'workspace_memory', output: { status: 'failed', reason } }
+    ] });
+    assert(segments.some(row => row.kind === 'workspace_memory' && row.text.includes(detail)), reason);
+  }
   const question = { type: 'codex_user_input_requested', ipcSequence: 3, output: { requestId: 'q', questions: [{ id: 'path' }] } };
   const answered = { type: 'codex_user_input_resolved', ipcSequence: 4, output: { requestId: 'q' } };
   const annotation = { type: 'local_note', message: 'keep local note after answer' };

@@ -114,6 +114,16 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       : request.input && typeof request.input === 'object'
         ? request.input
         : {};
+    if (operation === 'mcp') {
+      return {
+        purpose: 'MCP 도구 실행',
+        command: String(args.command || row.toolName),
+        scope: '로컬 MCP · ' + args.serverName,
+        riskLabel: '확인 필요',
+        riskTone: 'warning',
+        reason: '로컬 MCP 서버가 도구를 실행합니다. 입력값과 접근 대상을 확인하세요.'
+      };
+    }
     if (operation === 'kb_register') {
       return {
         purpose: 'KB 등록',

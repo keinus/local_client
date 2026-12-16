@@ -1035,9 +1035,21 @@ function createAgenticTranscript(dependencies: any = {}) {
       }
       if (type === 'workspace_memory') {
         if (event.output?.status === 'failed') {
-          workspaceMemoryNotice = event.output.reason === 'timeout'
-            ? '프로젝트 메모리 반영 시간이 초과됐습니다. 대화는 계속됩니다.'
-            : '최신 프로젝트 메모리를 반영하지 못했습니다. 대화는 계속됩니다.';
+          const reasons = {
+            timeout: '프로젝트 메모리 반영 시간이 초과됐습니다.',
+            permission: '프로젝트 메모리 접근 권한이나 승인 설정을 확인해 주세요.',
+            policy: '프로젝트 메모리 접근 정책을 불러오지 못했습니다.',
+            acl: 'memory.md의 기존 접근 권한을 유지할 수 없어 갱신을 중단했습니다.',
+            file_too_large: 'memory.md가 64 KiB를 초과했습니다.',
+            invalid: '프로젝트 메모리 파일이나 요약 응답의 형식이 올바르지 않습니다.',
+            conflict: '갱신 중에 memory.md가 변경됐습니다.',
+            read: '프로젝트의 memory.md를 읽지 못했습니다.',
+            update: '이전 대화 내용을 프로젝트 메모리에 반영하지 못했습니다.',
+            first_turn: '대화의 첫 요청 상태를 읽거나 저장하지 못했습니다.',
+            workspace_memory_thread_history_unavailable: '대화 기록에서 첫 요청 여부를 확인하지 못했습니다.'
+          };
+          const reason = event.output.reason;
+          workspaceMemoryNotice = (Object.hasOwn(reasons, reason) ? reasons[reason] : '최신 프로젝트 메모리를 반영하지 못했습니다.') + ' 대화는 계속됩니다.';
         }
         continue;
       }

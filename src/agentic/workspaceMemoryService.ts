@@ -49,7 +49,9 @@ function safeReason(error) {
   const code = String(error?.code || error?.message || '');
   if (error?.name === 'TimeoutError' || /timeout|timed_out|deadline/i.test(code)) return 'timeout';
   if (code === 'stale_file') return 'conflict';
-  if (/path_not_allowed|permission|access|approval_required|EACCES|EPERM/.test(code)) return 'permission';
+  if (/path_not_allowed|permission|access|approval_required|EACCES|EPERM/i.test(code)) return 'permission';
+  if (code === 'workspace_policy_unavailable') return 'policy';
+  if (code === 'workspace_memory_acl_unavailable') return 'acl';
   if (/too_large|size_limit/.test(code)) return 'file_too_large';
   if (/invalid|marker|encoding/.test(code)) return 'invalid';
   return 'unavailable';
@@ -401,6 +403,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     const scope = timedScope([lifetime.signal, userSignal], deadline);
     const notify = (status, reason?) => { try { controls.notify?.(status, reason); } catch { /* UI is best effort. */ } };
     let fallback = '';
+    let reading = false;
     let slot;
     let reservation;
     let admission = ticket(options);
@@ -409,7 +412,9 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     async function readCurrent() {
       const epoch = slot?.epoch;
       const idle = slot && !slot.active && !slot.completionsDuringRestore;
+      reading = true;
       const value = await snapshot(options, scope.signal);
+      reading = false;
       scope.signal.throwIfAborted();
       fallback = value.text;
       if (idle && !slot.active && slot.epoch === epoch) state.observe(slot.id, value.hash);
@@ -446,7 +451,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
         scope.signal.throwIfAborted();
         const job = startBatch(slot, options, cutoff, { signal: scope.signal, approve: controls.approve, requireApproval });
         const result = await waitFor<any>(job, scope.signal);
-        if (result.status === 'failed') { notify('failed', result.reason); break; }
+        if (result.status === 'failed') { notify('failed', result.reason === 'unavailable' ? 'update' : result.reason); break; }
         if (result.status === 'approval' && !controls.approve) { notify('failed', 'permission'); break; }
         requireApproval = result.status === 'approval';
       }
@@ -457,7 +462,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     } catch (error) {
       userSignal?.throwIfAborted();
       const reason = safeReason(error);
-      notify('failed', reason);
+      notify('failed', reading && reason === 'unavailable' ? 'read' : reason);
       if (reason === 'timeout' && fallback) {
         // An SSH permission/path check needs a round trip. A local workspace can
         // still be read under its current registry and filesystem policy at the deadline.
