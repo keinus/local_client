@@ -2,9 +2,9 @@
 
 > 이 파일은 `npm run docs:sync`로 생성합니다. 설명 문서는 수정하되 이 표는 직접 편집하지 않습니다.
 
-- 패키지: `personal-archive-desktop`
-- 버전: `0.8.11`
-- 앱 ID: `com.personalarchive.desktop`
+- 패키지: `private-archive-desktop`
+- 버전: `0.8.12`
+- 앱 ID: `com.privatearchive.desktop`
 - 패키징 제품명: `PrivateArchive`
 
 ## 기본값의 적용 범위

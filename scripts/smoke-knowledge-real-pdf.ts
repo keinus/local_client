@@ -46,7 +46,7 @@ async function main() {
   }
   const port = await findFreePort();
   const child = spawn(require('electron'),['--remote-debugging-port='+port,'--disable-gpu','--disable-renderer-backgrounding','--disable-background-timer-throttling','--disable-backgrounding-occluded-windows','.'],{
-    cwd:repoRoot,env:{...process.env,PORTABLE_EXECUTABLE_DIR:run.portableDir,PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE:'1'},windowsHide:true,stdio:['ignore','ignore','pipe']
+    cwd:repoRoot,env:{...process.env,PORTABLE_EXECUTABLE_DIR:run.portableDir,PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE:'1'},windowsHide:true,stdio:['ignore','ignore','pipe']
   });
   let client, stderr = '';
   child.stderr.on('data',(chunk) => {stderr = (stderr + chunk).slice(-16000);});

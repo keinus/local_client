@@ -26,7 +26,7 @@ const REQUIRED_WHEELS = new Map([
   ['httpcore', '1.0.9']
 ]);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-const ARTIFACT_NAME = 'PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip';
+const ARTIFACT_NAME = 'PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip';
 const PACKAGE_RESOURCES_ROOT = path.join(
   PROJECT_ROOT,
   'resources',
@@ -35,7 +35,7 @@ const PACKAGE_RESOURCES_ROOT = path.join(
 );
 const DOWNLOAD_CACHE_ROOT = path.join(
   os.tmpdir(),
-  'personalarchive-duckduckgo-mcp-cache-v1'
+  'privatearchive-duckduckgo-mcp-cache-v1'
 );
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const LICENSE_BASENAME_PATTERN = /^(license|licence|copying|copyright|notice|authors)(?:[._-].*)?$/i;
@@ -211,7 +211,7 @@ function requestHttpsBuffer(url, redirectCount = 0, deadline = Date.now() + 1200
     }
     const request = https.get(parsed, {
       headers: {
-        'User-Agent': 'PersonalArchive-DuckDuckGo-MCP-Builder/0.6.20',
+        'User-Agent': 'PrivateArchive-DuckDuckGo-MCP-Builder/0.6.20',
         Accept: 'application/octet-stream'
       }
     }, (response) => {
@@ -424,7 +424,7 @@ function copyWheelLicenses(
 
 function writeThirdPartyNotices(lock, licenseRows, targetPath) {
   const lines = [
-    'PersonalArchive DuckDuckGo MCP - Third-Party Notices',
+    'PrivateArchive DuckDuckGo MCP - Third-Party Notices',
     '',
     'Python dependencies are installed from the locked wheels below. The installed',
     'DuckDuckGo MCP server includes the search URL and tool annotation adjustments',
@@ -491,7 +491,7 @@ async function buildDuckDuckGoMcpPackage(options: any = {}) {
   );
   if (options.clean === true) fs.rmSync(outputPath, { force: true });
   const stageRoot = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'personalarchive-ddg-mcp-build-')
+    path.join(os.tmpdir(), 'privatearchive-ddg-mcp-build-')
   );
   const packageRoot = path.join(stageRoot, 'duckduckgo-mcp');
   try {

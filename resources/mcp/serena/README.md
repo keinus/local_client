@@ -1,6 +1,6 @@
 # Serena portable MCP for Windows x64
 
-Import `PersonalArchive-<app-version>-serena-mcp-win-x64.zip` in **Admin > MCP > Import MCP ZIP**.
+Import `PrivateArchive-<app-version>-serena-mcp-win-x64.zip` in **Admin > MCP > Import MCP ZIP**.
 The server ID is `serena`; importing replaces its launch settings with the new package paths.
 Select your project through Serena's `activate_project` tool before requesting symbols.
 

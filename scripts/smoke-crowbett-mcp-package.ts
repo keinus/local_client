@@ -196,7 +196,7 @@ async function main() {
   assert(process.platform === 'win32' && process.arch === 'x64', 'Windows x64 is required');
   const repoRoot = path.resolve(__dirname, '..', '..');
   const version = require(path.join(repoRoot, 'package.json')).version;
-  const artifact = path.join(repoRoot, 'dist', 'PersonalArchive-' + version + '-crowbett-mcp-win-x64.zip');
+  const artifact = path.join(repoRoot, 'dist', 'PrivateArchive-' + version + '-crowbett-mcp-win-x64.zip');
   assert(fs.existsSync(artifact), 'Build the Windows package with npm run build:mcp:crowbett');
   const archive = readZipEntries(fs.readFileSync(artifact));
   for (const name of ['mcp-package.json', 'codegraph.exe', 'LICENSE', 'lock-win-x64.json', 'probe/codegraph.toml']) {

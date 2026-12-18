@@ -65,7 +65,7 @@ async function main() {
       await c.evaluate(`window.__agenticSmokeRender.renderRuns(${JSON.stringify({ workspaceId: workspace.id, workspaceKind, threadId, runs: [] })});true`);
       await sleep(300);
     };
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await viewport(c, 1280, 720);

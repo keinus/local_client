@@ -11,7 +11,7 @@
 
 ## 4단계 오프라인 배포
 
-앱에는 창 제어 코드와 `resources/computer-use/runtime.json`의 버전·해시만 포함한다. 런타임은 `dist/PersonalArchive-ComputerUse-0.8.5-win-x64.zip`과 같은 이름의 `.sha256` 파일로 별도 배포한다. 이 ZIP은 일반 MCP 서버 설치용이 아니다.
+앱에는 창 제어 코드와 `resources/computer-use/runtime.json`의 버전·해시만 포함한다. 런타임은 `dist/PrivateArchive-ComputerUse-0.8.5-win-x64.zip`과 같은 이름의 `.sha256` 파일로 별도 배포한다. 이 ZIP은 일반 MCP 서버 설치용이 아니다.
 
 빌드 PC에서 Windows x64 Python 3.13으로 아래 명령을 실행한다. 기존 빌드 가상환경이 있다면 생성 단계를 생략한다. 최초 빌드는 [Python 3.13.17 공식 배포 페이지](https://www.python.org/downloads/release/python-31317/)의 Windows x64 내장 ZIP을 받아 공시된 SHA-256과 대조한다. 오프라인 빌드라면 `output/python-3.13.17-embed-amd64.zip`을 미리 준비한다.
 

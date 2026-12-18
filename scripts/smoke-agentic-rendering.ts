@@ -3216,8 +3216,8 @@ async function main() {
     try {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
-      await client.evaluate("window.localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1'); true;");
-      await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('private-archive:agentic-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('private-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await waitForEvaluation(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       if (process.argv.includes('--context-compression-only')) {

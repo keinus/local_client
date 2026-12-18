@@ -59,7 +59,7 @@ function localThinkOwner(meta: any = {}) {
       ''
   );
   if (!owner) return true;
-  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'personalarchive', 'lm studio', 'llama.cpp']);
+  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'privatearchive', 'lm studio', 'llama.cpp']);
 }
 
 function localProxyOwner(meta: any = {}) {
@@ -75,7 +75,7 @@ function localProxyOwner(meta: any = {}) {
       ''
   );
   if (!owner) return false;
-  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'personalarchive', 'lm studio', 'llama.cpp']);
+  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'privatearchive', 'lm studio', 'llama.cpp']);
 }
 
 function shouldUseThinkParam(modelId, meta: any = {}) {

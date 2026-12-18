@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Rebuild Personal Archive Chat as the approved Focused Canvas with a compact Chat shell, collapsible conversation navigation, a single Context control, readable transcript, local citation sources, a single-surface composer, and transcript-first responsive behavior.
+**Goal:** Rebuild Private Archive Chat as the approved Focused Canvas with a compact Chat shell, collapsible conversation navigation, a single Context control, readable transcript, local citation sources, a single-surface composer, and transcript-first responsive behavior.
 
 **Architecture:** Preserve `createChatFeature()` and all main/preload/IPC contracts. Add only renderer-owned view state, let Shell expose the active view for Chat-scoped compact navigation, keep layout and context composition in `chat/view.ts`, keep interaction ownership in `chat/events.ts`, and keep message/citation ownership in `chat/messages-view.ts` plus `chat-markdown-viewer.tsx`. Existing state IDs and session-setting handlers remain authoritative so the redesign changes presentation without creating a second control path.
 
@@ -29,7 +29,7 @@
 - `smoke-workspace-ui.js` attaches to an already-running Electron process. For CDP steps, build first and then use Terminal A:
 
   ```powershell
-  $env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-chat-focused-canvas'
+  $env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-chat-focused-canvas'
   New-Item -ItemType Directory -Force -Path $env:PORTABLE_EXECUTABLE_DIR | Out-Null
   & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
   ```

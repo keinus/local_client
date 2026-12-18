@@ -138,7 +138,7 @@ function main() {
   assert(rows[0].supportsNativeToolCalls === true, 'catalog profile should expose native tool support');
   assert(rows[0].supportsJsonMode === true, 'catalog profile should expose json mode support');
   const payload = modelCatalogPayload(rows, '');
-  assert(payload.data[0].personal_archive_profile.toolCallStrategy, 'payload should expose Personal Archive profile');
+  assert(payload.data[0].private_archive_profile.toolCallStrategy, 'payload should expose Private Archive profile');
   assert(payload.data[0].localrag_profile.toolCallStrategy, 'payload should keep legacy localrag profile alias');
 
   console.log(JSON.stringify({ ok: true }));

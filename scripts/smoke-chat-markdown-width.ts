@@ -185,7 +185,7 @@ async function main() {
         deviceScaleFactor: 1,
         mobile: false
       });
-      await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('private-archive:chat-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await sleep(1500);
 
@@ -267,7 +267,7 @@ async function main() {
 
       console.log(JSON.stringify({ ok: true, snapshots, screenshotPath }));
     } finally {
-      await client.evaluate("window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); true;").catch(() => undefined);
+      await client.evaluate("window.localStorage.removeItem('private-archive:chat-smoke-render-hook'); true;").catch(() => undefined);
       client.close();
     }
   } catch (err) {

@@ -116,8 +116,8 @@ async function main() {
     await page.goto(url);
     await page.addStyleTag({ content: css.join('\n') });
     await page.evaluate(() => {
-      localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1');
-      localStorage.setItem('personal-archive:chat-smoke-render-hook', '1');
+      localStorage.setItem('private-archive:agentic-smoke-render-hook', '1');
+      localStorage.setItem('private-archive:chat-smoke-render-hook', '1');
     });
     await page.addScriptTag({ content: markdown });
     await page.addScriptTag({ content: app.outputFiles[0].text });

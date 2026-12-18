@@ -2,14 +2,14 @@
 
 ## Goal
 
-Publish a Windows x64 ZIP asset that PersonalArchive can install through its
+Publish a Windows x64 ZIP asset that PrivateArchive can install through its
 existing MCP `Import ZIP` flow. The package must provide DuckDuckGo web search
 and page fetching without requiring an account, login, API key, system Python,
 `pip`, `uv`, Node.js, or a separate installer.
 
 The release asset for application version `0.6.20` is:
 
-`PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`
+`PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip`
 
 ## Chosen upstream and runtime
 
@@ -96,7 +96,7 @@ SHA-256:
 `f4239a544d5109ca51cc68c3c1e20a26ddebcafa1a6561ea512b20338fe1637a`
 
 The build stages files in a dedicated temporary directory, emits the final ZIP
-under `dist/`, and fails if the compressed archive exceeds PersonalArchive's
+under `dist/`, and fails if the compressed archive exceeds PrivateArchive's
 256 MiB ZIP import limit.
 
 ## Embedded upstream adjustment
@@ -127,7 +127,7 @@ No search or fetching behavior is otherwise changed.
   loopback, private, link-local, reserved, multicast, unspecified, and cloud
   metadata destinations, including redirect revalidation.
 - The package does not set `DDG_ALLOW_PRIVATE_URLS`.
-- PersonalArchive limits the imported server to `search` and `fetch_content`.
+- PrivateArchive limits the imported server to `search` and `fetch_content`.
 - Read-only auto-approval is based on the explicit annotations above.
 - Runtime child process launch uses only paths below the imported package root.
 
@@ -192,7 +192,7 @@ After upload, verify:
   annotations would prevent the intended safe auto-approval behavior.
 - Add the runtime to the main Electron application archive: rejected because an
   independently installable MCP ZIP is smaller, replaceable, and already
-  supported by PersonalArchive's MCP package manager.
+  supported by PrivateArchive's MCP package manager.
 
 ## Non-goals
 

@@ -7,7 +7,7 @@ const { assert, sleep, findFreePort, createIsolatedElectronEnv, waitForDebugger,
 const fixture = require('./smoke-knowledge-living-catalog-ui');
 const { click, key } = require('./chat-usability-smoke-utils');
 const root = path.resolve(__dirname, '..', '..');
-const outputDir = path.resolve(process.env.KNOWLEDGE_UI_CAPTURE_DIR || path.join(os.tmpdir(), 'personal-archive-knowledge-ui'));
+const outputDir = path.resolve(process.env.KNOWLEDGE_UI_CAPTURE_DIR || path.join(os.tmpdir(), 'private-archive-knowledge-ui'));
 const baseline = process.argv.includes('--baseline');
 const snapshots = [];
 

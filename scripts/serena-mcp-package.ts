@@ -8,7 +8,7 @@ const { extractZipBuffer, writeZipFromDirectory, readZipEntries } = require('./z
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const RESOURCE_ROOT = path.join(PROJECT_ROOT, 'resources', 'mcp', 'serena');
-const CACHE_ROOT = path.join(os.tmpdir(), 'personalarchive-serena-build-cache-v2');
+const CACHE_ROOT = path.join(os.tmpdir(), 'privatearchive-serena-build-cache-v2');
 
 function loadSerenaLock() {
   const lock = JSON.parse(fs.readFileSync(path.join(RESOURCE_ROOT, 'lock-win-x64.json'), 'utf8'));
@@ -49,9 +49,9 @@ async function buildSerenaMcpPackage(options: any = {}) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('serena_build_requires_windows_x64');
   const lock = loadSerenaLock();
   const version = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8')).version;
-  const artifactPath = path.join(PROJECT_ROOT, 'dist', `PersonalArchive-${version}-serena-mcp-win-x64.zip`);
+  const artifactPath = path.join(PROJECT_ROOT, 'dist', `PrivateArchive-${version}-serena-mcp-win-x64.zip`);
   // All disposable directories belong to this unique build, never to a user installation.
-  const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'personalarchive-serena-build-'));
+  const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'privatearchive-serena-build-'));
   const packageRoot = path.join(stageRoot, 'serena-mcp');
   fs.mkdirSync(packageRoot);
   try {
@@ -149,7 +149,7 @@ async function buildSerenaMcpPackage(options: any = {}) {
     return result;
   } finally {
     const resolvedStage = path.resolve(stageRoot);
-    if (path.dirname(resolvedStage) !== path.resolve(os.tmpdir()) || !path.basename(resolvedStage).startsWith('personalarchive-serena-build-')) {
+    if (path.dirname(resolvedStage) !== path.resolve(os.tmpdir()) || !path.basename(resolvedStage).startsWith('privatearchive-serena-build-')) {
       throw new Error('serena_cleanup_path_invalid');
     }
     fs.rmSync(resolvedStage, { recursive: true, force: true });

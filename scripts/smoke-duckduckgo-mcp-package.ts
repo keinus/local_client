@@ -105,7 +105,7 @@ function runUnitChecks() {
 function assertBuildResult(result) {
   assert(
     path.basename(result.artifactPath)
-      === 'PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip',
+      === 'PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip',
     'artifact name must match the current release'
   );
   assert(

@@ -19,7 +19,7 @@ function main() {
       ...process.env,
       PORTABLE_EXECUTABLE_DIR: portableDir
     },
-    execPath: path.join(os.tmpdir(), 'ignored', 'PersonalArchive.exe')
+    execPath: path.join(os.tmpdir(), 'ignored', 'PrivateArchive.exe')
   });
   const portableExpected = path.join(portableDir, 'data');
   assert(
@@ -49,7 +49,7 @@ function main() {
       LOCAL_RAG_TRANSFORMERS_MODEL_PATH: modelRoot
     },
     resourcesPath: path.join(os.tmpdir(), 'missing-resources'),
-    execPath: path.join(os.tmpdir(), 'missing-exec', 'PersonalArchive.exe'),
+    execPath: path.join(os.tmpdir(), 'missing-exec', 'PrivateArchive.exe'),
     cwd: path.join(os.tmpdir(), 'missing-cwd')
   });
   assert(resolvedModelRoot === modelRoot, `transformers model root mismatch: ${resolvedModelRoot} !== ${modelRoot}`);

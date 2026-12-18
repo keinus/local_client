@@ -295,7 +295,7 @@ async function main() {
           };
         `
       });
-      await client.evaluate("window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('private-archive:chat-smoke-render-hook', '1'); true;");
 
       const captures = [];
       await setViewport(client, 1440, 900);
@@ -425,7 +425,7 @@ async function main() {
         viewport: { desktop: '1440x900', compact: ['900x900', '760x900'], deviceScaleFactor: 1 }
       }));
     } finally {
-      await client.evaluate("window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;").catch(() => undefined);
+      await client.evaluate("window.localStorage.removeItem('private-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;").catch(() => undefined);
       client.close();
     }
   } catch (err) {

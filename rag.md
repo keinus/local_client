@@ -25,7 +25,7 @@ query
 
 ## 초록
 
-본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/chatService.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
+본 문서는 `private-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/chatService.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiSearchProjection.ts`, `src/wikiSearchStore.ts`, `src/wikiSearchFusion.ts`, `src/wikiVectorStore.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
 이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 데이터로부터 공통 `docHit`과 `[D#]` citation context를 만드는 것이다. Wiki ANN 선두에 BM25 근거가 없을 때만 가까운 후보 하나를 선두로 이동하고 나머지 순서는 보존한다. 중복 없는 BM25와 직접 링크 graph 결과를 뒤에 붙이며 ANN 실패 시 BM25/exact/n-gram으로 복구한다. 별도 reranker 모델 호출은 없다. MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 두 결과를 합칠 때는 각 검색기의 순서와 기존 MCP 할당량을 유지하면서 다음 본문의 질의어 포함 수를 비교한다. 검색기가 제공하는 선택적 `query_terms`는 길이·개수를 제한해 양쪽 본문에 동일하게 적용하며, 정규화 메타데이터 자체는 근거로 세지 않는다. 이후 동일한 문서 수 상한과 모델 입력 토큰 예산을 적용한다.
 

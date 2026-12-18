@@ -2,7 +2,7 @@
 
 내 컴퓨터에 Wiki를 만들고, 답변에 쓰인 근거를 확인하며, 로컬·SSH 작업공간에서 Codex로 작업하는 데스크톱 앱입니다.
 
-![개인 기록 Private Archive hero](./docs/assets/personal-archive-hero.png)
+![개인 기록 Private Archive hero](./docs/assets/private-archive-hero.png)
 
 Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있습니다. AI로 자료를 정리하거나 질문하고 작업을 맡기면 요청에 필요한 본문, 첨부 내용, 검색 근거 등이 설정한 모델 서버로 전송됩니다. 읽기 전용 MCP 검색을 허용하면 해당 서버에도 검색어가 전달됩니다.
 
@@ -12,9 +12,9 @@ Wiki 작성과 열람, 로컬 검색은 모델 서버 없이 사용할 수 있�
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
-- 코드 패키지: `personal-archive-desktop`
+- 코드 패키지: `private-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.11`
+- 현재 버전: `0.8.12`
 - 문서 기준일: `2026-12-13`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)

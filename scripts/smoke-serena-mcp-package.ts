@@ -77,7 +77,7 @@ async function main() {
   assert(process.platform === 'win32' && process.arch === 'x64', 'Windows x64 is required');
   const repoRoot = path.resolve(__dirname, '..', '..');
   const version = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
-  const artifactPath = process.argv[2] || path.join(repoRoot, 'dist', `PersonalArchive-${version}-serena-mcp-win-x64.zip`);
+  const artifactPath = process.argv[2] || path.join(repoRoot, 'dist', `PrivateArchive-${version}-serena-mcp-win-x64.zip`);
   assert(fs.existsSync(artifactPath), 'Build the Serena MCP ZIP first with npm run build:mcp:serena');
   const entries = readZipEntries(fs.readFileSync(artifactPath));
   for (const required of [

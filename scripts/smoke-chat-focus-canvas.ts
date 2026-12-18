@@ -112,7 +112,7 @@ async function main() {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
     await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-      localStorage.setItem('personal-archive:chat-smoke-render-hook','1');
+      localStorage.setItem('private-archive:chat-smoke-render-hook','1');
       window.__canvasErrors=[];
       addEventListener('error',e=>window.__canvasErrors.push(String(e.message)));
       addEventListener('unhandledrejection',e=>window.__canvasErrors.push(String(e.reason)));

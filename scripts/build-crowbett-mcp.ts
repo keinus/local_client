@@ -17,7 +17,7 @@ async function main() {
     || !/^[a-f0-9]{64}$/.test(upstream.sha256)) throw new Error('crowbett_lock_invalid');
 
   const archive = await downloadVerified(upstream, path.join(root, 'output', 'crowbett-mcp-build-cache'));
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'personalarchive-crowbett-build-'));
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'privatearchive-crowbett-build-'));
   try {
     const release = path.join(stage, 'release');
     const packageRoot = path.join(stage, 'package');
@@ -27,7 +27,7 @@ async function main() {
       fs.copyFileSync(path.join(release, filename), path.join(packageRoot, filename));
     }
     const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-    const artifactPath = path.join(root, 'dist', 'PersonalArchive-' + version + '-crowbett-mcp-win-x64.zip');
+    const artifactPath = path.join(root, 'dist', 'PrivateArchive-' + version + '-crowbett-mcp-win-x64.zip');
     writeZipFromDirectory(packageRoot, artifactPath, 'crowbett-mcp');
     const data = fs.readFileSync(artifactPath);
     console.log(JSON.stringify({
@@ -36,7 +36,7 @@ async function main() {
     }));
   } finally {
     const target = path.resolve(stage);
-    if (path.dirname(target) !== path.resolve(os.tmpdir()) || !path.basename(target).startsWith('personalarchive-crowbett-build-')) {
+    if (path.dirname(target) !== path.resolve(os.tmpdir()) || !path.basename(target).startsWith('privatearchive-crowbett-build-')) {
       throw new Error('crowbett_build_cleanup_path_invalid');
     }
     fs.rmSync(target, { recursive: true, force: true, maxRetries: 5 });

@@ -69,7 +69,7 @@ Task inbox, 현재 실행의 운영 정보는 Work inspector가 각각 소유한
 
 ### Global navigation
 
-- 현재 Personal Archive 브랜드와 Chat, Agentic, Knowledge, Admin 경로를 유지한다.
+- 현재 Private Archive 브랜드와 Chat, Agentic, Knowledge, Admin 경로를 유지한다.
 - Agentic 화면 전용 상태나 실행 카운트는 전역 내비게이션에 추가하지 않는다.
 - shell의 기존 폭과 축소 동작을 사용한다.
 

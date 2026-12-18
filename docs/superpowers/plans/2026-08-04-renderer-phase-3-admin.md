@@ -1120,7 +1120,7 @@ Expected: all commands exit zero. Reproduce any failure alone before changing co
 In PowerShell terminal A:
 
 ```powershell
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-phase-3-admin-ui'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-phase-3-admin-ui'
 New-Item -ItemType Directory -Force -Path $env:PORTABLE_EXECUTABLE_DIR | Out-Null
 npm.cmd run build
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .

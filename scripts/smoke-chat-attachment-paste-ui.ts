@@ -688,7 +688,7 @@ async function main() {
   const smokeEnv = {
     ...process.env,
     PORTABLE_EXECUTABLE_DIR: portableDir,
-    PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
+    PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
   };
   const dataRoot = resolveDataRoot({ env: smokeEnv });
   ensureDataLayout(dataRoot);

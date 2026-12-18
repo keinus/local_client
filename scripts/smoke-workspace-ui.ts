@@ -748,7 +748,7 @@ async function main() {
     await client.send('Page.enable');
     await client.send('Runtime.enable');
     originalTheme = await client.evaluate("window.localStorage.getItem('private-archive-theme');");
-    await client.evaluate("window.localStorage.setItem('private-archive-theme', 'dark'); window.localStorage.setItem('personal-archive:chat-smoke-render-hook', '1'); true;");
+    await client.evaluate("window.localStorage.setItem('private-archive-theme', 'dark'); window.localStorage.setItem('private-archive:chat-smoke-render-hook', '1'); true;");
     await client.send('Page.reload');
     await evaluateWithRetry(client, "document.readyState === 'complete' && Boolean(window.__chatSmokeRender)");
     await client.send('Emulation.setDeviceMetricsOverride', {
@@ -924,7 +924,7 @@ async function main() {
     const restoreTheme = originalTheme === null
       ? "window.localStorage.removeItem('private-archive-theme');"
       : `window.localStorage.setItem('private-archive-theme', ${JSON.stringify(originalTheme)});`;
-    await client.evaluate(`${restoreTheme} window.localStorage.removeItem('personal-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;`).catch(() => undefined);
+    await client.evaluate(`${restoreTheme} window.localStorage.removeItem('private-archive:chat-smoke-render-hook'); delete window.__chatSmokeRender; true;`).catch(() => undefined);
     client.close();
   }
 }

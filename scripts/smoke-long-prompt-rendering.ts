@@ -11,7 +11,7 @@ async function main() {
   const c = h.client;
   const measurements = [];
   try {
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, "window.__chatSmokeRender && window.__agenticSmokeRender && document.getElementById('chatPrompt')?.shadowRoot?.querySelector('textarea')");
     await viewport(c, 1440, 1000);

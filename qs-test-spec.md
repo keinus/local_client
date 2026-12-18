@@ -3,7 +3,7 @@
 > 과거 검증 기록: 아래 버전·PASS·명령은 2026-08-01 당시 기준이며 제거된 vector 전용 smoke도 포함합니다. 현행 실행 방법은 [검증 안내](docs/testing.md), 현재 동작은 [기술 사양](spec.md)을 따릅니다.
 
 - 기준일: 2026-08-01
-- 기준 구현: `personal-archive-desktop 0.6.23`
+- 기준 구현: `private-archive-desktop 0.6.23`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 

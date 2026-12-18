@@ -431,7 +431,7 @@ async function main() {
   const h = await createHarness('agentic-prototype-release', { inspectMain: true });
   const c = h.client;
   try {
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await click(c, '[data-view="agentic"]');

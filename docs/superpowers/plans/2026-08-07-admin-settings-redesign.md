@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Rebuild the Personal Archive Admin screen as the approved graphite control deck with seven purpose-based pages, searchable settings, persistent draft state, contextual status, and responsive desktop behavior while preserving every config, preload, and IPC contract.
+**Goal:** Rebuild the Private Archive Admin screen as the approved graphite control deck with seven purpose-based pages, searchable settings, persistent draft state, contextual status, and responsive desktop behavior while preserving every config, preload, and IPC contract.
 
 **Architecture:** Keep `createAdminFeature()` as the only external Admin boundary and split the oversized presentation modules into construction-silent navigation, search, draft, and page leaves. Existing controllers, config parsing, jobs, preload calls, DOM IDs, and action attributes remain authoritative; `index.ts` composes the new leaves and `view.ts` becomes a thin Admin shell.
 
@@ -26,7 +26,7 @@
 - `smoke-admin-ui.js` attaches to an already-running Electron process; it does not launch the app. For every CDP UI step, first finish the relevant build and static smokes, then use Terminal A to launch an isolated instance:
 
   ```powershell
-  $env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-admin-redesign-ui'
+  $env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-admin-redesign-ui'
   New-Item -ItemType Directory -Force -Path $env:PORTABLE_EXECUTABLE_DIR | Out-Null
   & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
   ```

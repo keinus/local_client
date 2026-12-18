@@ -250,7 +250,7 @@ function main() {
       && /renderAgenticTranscriptSegmentsFromRows\(segments,\s*run,\s*isActive\)/.test(conversationRunSource),
     'Agentic live messages should render segmented transcripts through the per-run renderer'
   );
-  assert(/STORAGE_KEY_PREFIX\s*=\s*'personal-archive'/.test(storageSource), 'Agentic renderer should use the Personal Archive storage prefix');
+  assert(/STORAGE_KEY_PREFIX\s*=\s*'private-archive'/.test(storageSource), 'Agentic renderer should use the Private Archive storage prefix');
   assert(/AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should expose a guarded smoke render hook');
   assert(/LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should keep the legacy smoke render hook fallback');
   assert(!/renderAgenticLiveThinkingHtml\(run,\s*isActive\)/.test(liveMessagesSource), 'Agentic live messages should not render one run-level thinking block');

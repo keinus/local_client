@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build, verify, and publish a Windows x64 MCP ZIP that embeds CPython and DuckDuckGo MCP Server so PersonalArchive users need no account, login, API key, or external runtime.
+**Goal:** Build, verify, and publish a Windows x64 MCP ZIP that embeds CPython and DuckDuckGo MCP Server so PrivateArchive users need no account, login, API key, or external runtime.
 
 **Architecture:** A repository-owned TypeScript builder downloads only hash-pinned CPython and wheel artifacts, extracts them into an isolated embedded runtime, applies an asserted read-only annotation patch to the upstream server, collects licenses, and writes an installer-compatible ZIP. A focused smoke script first tests the archive primitives and failure paths, then imports the real ZIP through the production MCP install store and exercises discovery, search, public fetch, and SSRF rejection through the production MCP manager.
 
@@ -12,7 +12,7 @@
 
 - Target only Windows x64; reject any other build platform unless `--allow-cross-build` is explicitly supplied for archive-only inspection.
 - Keep the application version at `0.6.20`.
-- Emit `dist/PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`.
+- Emit `dist/PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip`.
 - Runtime execution must not require system Python, `pip`, `uv`, Node.js, an account, login, or API key.
 - Use official CPython `3.13.14` embeddable x64 with SHA-256 `90b4e5b9898b72d744650524bff92377c367f44bd5fbd09e3148656c080ad907`.
 - Use `duckduckgo-mcp-server` `0.5.0` from upstream commit `8992977d65a086995c82826ceead42e890aa17c1`.
@@ -381,7 +381,7 @@ modes before adding builder code. The build-only mode must call:
 
 ```ts
 const result = await buildDuckDuckGoMcpPackage({ clean: true });
-assert(path.basename(result.artifactPath) === 'PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip', 'artifact name must match the current release');
+assert(path.basename(result.artifactPath) === 'PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip', 'artifact name must match the current release');
 assert(result.bytes > 0 && result.bytes < 256 * 1024 * 1024, 'artifact must fit the MCP ZIP import limit');
 assert(/^[a-f0-9]{64}$/.test(result.sha256), 'artifact SHA-256 must be reported');
 const artifactEntries = readZipEntries(fs.readFileSync(result.artifactPath));
@@ -597,7 +597,7 @@ type BuildResult = {
 ```
 
 The default output path is
-`dist/PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`. Throw
+`dist/PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip`. Throw
 `duckduckgo_mcp_zip_too_large` at or above 256 MiB.
 
 `scripts/build-duckduckgo-mcp.ts` must call the builder, print the `BuildResult`
@@ -726,7 +726,7 @@ git commit -m "docs: add standalone DuckDuckGo MCP workflow"
 
 **Files:**
 - Verify only: all committed files above
-- Generated, not committed: `dist/PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`
+- Generated, not committed: `dist/PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip`
 
 **Interfaces:**
 - Consumes: verified feature branch and built artifact.
@@ -826,7 +826,7 @@ gh release view v0.6.20 --repo keinus/local_client --json tagName,isDraft,isPrer
 Upload:
 
 ```powershell
-gh release upload v0.6.20 dist/PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip --repo keinus/local_client --clobber
+gh release upload v0.6.20 dist/PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip --repo keinus/local_client --clobber
 ```
 
 Do not run `dist:win:zip`, the Electron directory build, or an `app.asar`
@@ -837,10 +837,10 @@ archive command.
 Use a dedicated temporary directory and run:
 
 ```powershell
-$verifyDir = Join-Path $env:TEMP ('personalarchive-ddg-mcp-release-verify-' + [guid]::NewGuid().ToString('N'))
+$verifyDir = Join-Path $env:TEMP ('privatearchive-ddg-mcp-release-verify-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $verifyDir | Out-Null
-gh release download v0.6.20 --repo keinus/local_client --pattern PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip --dir $verifyDir --clobber
-Get-FileHash -Algorithm SHA256 (Join-Path $verifyDir 'PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip')
+gh release download v0.6.20 --repo keinus/local_client --pattern PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip --dir $verifyDir --clobber
+Get-FileHash -Algorithm SHA256 (Join-Path $verifyDir 'PrivateArchive-0.6.20-duckduckgo-mcp-win-x64.zip')
 gh release view v0.6.20 --repo keinus/local_client --json assets,url
 ```
 

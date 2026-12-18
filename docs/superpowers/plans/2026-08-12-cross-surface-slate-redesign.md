@@ -20,7 +20,7 @@
 - Do not weaken Electron `contextIsolation`, `sandbox`, `nodeIntegration: false`, or `webSecurity`.
 - Keep CommonJS modules, two-space indentation, semicolons, single quotes, and UTF-8 Korean copy.
 - Do not edit generated `build/`, `dist/`, or `output/` files directly. Generate them with repository scripts.
-- Preserve the user's untracked `PersonalArchive-0.6.27-app.asar.zip` and `PersonalArchive-0.6.28-app.asar.zip`; never stage them.
+- Preserve the user's untracked `PrivateArchive-0.6.27-app.asar.zip` and `PrivateArchive-0.6.28-app.asar.zip`; never stage them.
 - Follow red-green-refactor for every task: add the named failing assertion, observe `SMOKE FAIL:`, make the smallest production change, rerun focused gates, run `git diff --check`, and commit only the task's intentional files.
 - Keep visual QA captures under `output/cross-surface-slate-redesign/` and do not commit them.
 
@@ -345,8 +345,8 @@ git diff --check
 Then launch an isolated Electron instance in Terminal A:
 
 ```powershell
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-slate-admin'
-$env:PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-slate-admin'
+$env:PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
 ```
 
@@ -509,8 +509,8 @@ git diff --check
 Stop the Task 2 Electron process in Terminal A with `Ctrl+C`, then relaunch the freshly built renderer with the same isolated profile:
 
 ```powershell
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-slate-admin'
-$env:PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-slate-admin'
+$env:PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
 ```
 
@@ -888,8 +888,8 @@ Run the build, stop the previous isolated Electron process with `Ctrl+C`, relaun
 
 ```powershell
 npm.cmd run build
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-slate-admin'
-$env:PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-slate-admin'
+$env:PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
 ```
 
@@ -1066,8 +1066,8 @@ git status --short --branch
 Because `smoke:all` rebuilds the renderer, stop the previous isolated Electron process with `Ctrl+C` and relaunch from that final build in Terminal A:
 
 ```powershell
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-slate-admin'
-$env:PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-slate-admin'
+$env:PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE = '1'
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .
 ```
 
@@ -1091,7 +1091,7 @@ git diff --cached --check
 git commit -m "test(renderer): complete slate visual QA"
 ```
 
-Do not stage `output/`, `build/`, `dist/`, or either `PersonalArchive-*.zip` file.
+Do not stage `output/`, `build/`, `dist/`, or either `PrivateArchive-*.zip` file.
 
 ---
 

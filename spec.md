@@ -1,10 +1,10 @@
 # 개인 기록 (Private Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.8.11` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
+이 문서는 `private-archive-desktop` `0.8.12` 코드베이스의 현재 구현 사양서이다. 기능별 입력과 결과, 실행 경로, 저장 구조, 외부 연동 계약, 실패 처리와 검증 기준을 정의한다.
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
-- 코드 패키지: `personal-archive-desktop`
+- 코드 패키지: `private-archive-desktop`
 - 패키징 이름: `PrivateArchive`
 - 문서 기준일: `2026-12-13` (Asia/Seoul)
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
@@ -576,7 +576,7 @@ Worker thread와 Electron utility process는 UI와 main process의 응답성을 
 
 Windows packaging은 `electron-builder-with-native-restore.js` 경로를 사용한다. full zip은 `npm run dist:win:zip`로 만들고, app-only hotfix/release는 `dist/win-unpacked/resources/app.asar`를 단일 파일 zip으로 묶어 배포한다.
 
-현재 코드 패키지와 Electron product metadata는 `personal-archive-desktop`, `PrivateArchive`, `com.personalarchive.desktop` 계열을 사용한다. 화면 표시명은 `개인 기록`이다. electron-builder 산출물 이름은 `PrivateArchive`를 사용하고, 저장소 릴리즈 절차의 호환 asset 이름은 `PersonalArchive-<version>-win.zip`과 `PersonalArchive-<version>-app.asar.zip`이다. 둘을 동일한 자동 생성 파일명으로 가정하지 않는다. `버전업`은 patch + full zip + asar, `릴리즈`는 현재 버전 asar만 배포하는 절차이며 [AGENTS.md](./AGENTS.md)를 따른다.
+현재 코드 패키지와 Electron product metadata는 `private-archive-desktop`, `PrivateArchive`, `com.privatearchive.desktop` 계열을 사용한다. 화면 표시명은 `개인 기록`이다. electron-builder 산출물 이름은 `PrivateArchive`를 사용하고, 저장소 릴리즈 절차의 호환 asset 이름은 `PrivateArchive-<version>-win.zip`과 `PrivateArchive-<version>-app.asar.zip`이다. 둘을 동일한 자동 생성 파일명으로 가정하지 않는다. `버전업`은 patch + full zip + asar, `릴리즈`는 현재 버전 asar만 배포하는 절차이며 [AGENTS.md](./AGENTS.md)를 따른다.
 
 패키지는 `build/**/*`와 `package.json`을 asar에 넣고, 모델·prompt·MCP·skill 등 `resources/`는 extra resource로 배포한다. SQLite·LanceDB·ONNX·Sharp·ripgrep 등의 native 실행 파일은 unpack 대상이다. app.asar만 교체하는 배포는 기존 설치에 필요한 native dependency와 extra resource가 갖춰져 있는 경우에 적용하며 전체 패키지 교체와 동등하지 않다.
 

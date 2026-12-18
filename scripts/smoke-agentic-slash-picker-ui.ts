@@ -27,7 +27,7 @@ async function main() {
     });
     assert(registration.status === 0, 'Fixture registration failed: ' + registration.stderr);
     const workspaceIds = JSON.parse(registration.stdout.trim().split('\n').pop());
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await sleep(1200);

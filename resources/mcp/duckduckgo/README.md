@@ -1,9 +1,9 @@
 # DuckDuckGo Web Search MCP
 
 This package is the Windows x64 standalone MCP asset named
-`PersonalArchive-<release>-duckduckgo-mcp-win-x64.zip` on GitHub Releases.
+`PrivateArchive-<release>-duckduckgo-mcp-win-x64.zip` on GitHub Releases.
 
-Install it in PersonalArchive from **Admin > MCP > Import MCP ZIP**. The
+Install it in PrivateArchive from **Admin > MCP > Import MCP ZIP**. The
 package contains its own CPython runtime and all Python dependencies. It does
 not require an account, login, API key, system Python, pip, uv, or Node.js.
 
@@ -41,7 +41,7 @@ to a DuckDuckGo region such as `kr-kr`, `us-en`, or `wt-wt`.
 
 The package sends search POST requests to DuckDuckGo's HTML form action at
 `https://html.duckduckgo.com/html/`. It adds MCP annotations declaring both
-tools read-only, non-destructive, idempotent, and open-world so PersonalArchive
+tools read-only, non-destructive, idempotent, and open-world so PrivateArchive
 can apply its read-only approval policy.
 
 CPython, upstream, and dependency license materials are under `licenses/`.

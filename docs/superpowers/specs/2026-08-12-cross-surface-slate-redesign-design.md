@@ -18,7 +18,7 @@ Chat, Agentic, Knowledge의 헤더, 패널, 작업면을 현재 Admin control de
 
 ## 목표
 
-Personal Archive의 네 주요 화면을 하나의 차분한 desktop workbench로 통일한다.
+Private Archive의 네 주요 화면을 하나의 차분한 desktop workbench로 통일한다.
 완료된 제품은 다음 결과를 제공해야 한다.
 
 - Admin, Chat, Agentic, Knowledge가 동일한 slate/graphite 색상 토큰을 사용한다.

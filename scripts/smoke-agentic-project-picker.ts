@@ -171,7 +171,7 @@ async function main() {
     const styles = [path.join(renderer, 'styles.css'), ...(await fs.readdir(styleDir)).filter(file => file.endsWith('.css')).sort().map(file => path.join(styleDir, file))];
     await page.addStyleTag({ content: (await Promise.all(styles.map(file => fs.readFile(file, 'utf8')))).join('\n') });
     await page.evaluate(() => {
-      localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1');
+      localStorage.setItem('private-archive:agentic-smoke-render-hook', '1');
       const bridge: any = {};
       (window as any).pickerBridge = bridge;
       (window as any).appApi = {

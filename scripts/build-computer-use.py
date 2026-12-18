@@ -13,7 +13,7 @@ resources = root / 'resources/computer-use'
 python = '3.13.17'
 archive = root / 'output' / f'python-{python}-embed-amd64.zip'
 python_digest = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
-package = root / 'dist/PersonalArchive-ComputerUse-0.8.5-win-x64.zip'
+package = root / 'dist/PrivateArchive-ComputerUse-0.8.5-win-x64.zip'
 requirements = (resources / 'requirements.txt').read_text().splitlines()
 installed = {d.name.lower(): d for d in distributions()}
 if sys.version_info[:2] != (3, 13) or sys.platform != 'win32' or sys.maxsize <= 2**32:

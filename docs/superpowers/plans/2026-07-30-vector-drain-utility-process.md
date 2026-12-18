@@ -399,7 +399,7 @@ Terminate the real child in `finally`, restore
 `SMOKE FAIL:`.
 
 Pass a fake Electron `utilityProcess` to `startUtilityProcess()` and assert its
-`fork()` receives `serviceName: 'PersonalArchive Vector Drain'`, inherited
+`fork()` receives `serviceName: 'PrivateArchive Vector Drain'`, inherited
 environment values, and ignored stdio. This covers the packaged launcher path
 without starting a second real Electron application.
 
@@ -434,7 +434,7 @@ function startUtilityProcess(options: any = {}) {
     return utilityProcess.fork(modulePath, [], {
       cwd: String(options.cwd || process.cwd()),
       env: { ...process.env, ...(options.env || {}) },
-      serviceName: String(options.serviceName || 'PersonalArchive Utility'),
+      serviceName: String(options.serviceName || 'PrivateArchive Utility'),
       stdio: ['ignore', 'ignore', 'ignore']
     });
   }
@@ -453,7 +453,7 @@ function startUtilityProcess(options: any = {}) {
 ```
 
 Change `startEmbeddingProcess()` to call this function with its current module
-path and `PersonalArchive Embedding` service name. Preserve
+path and `PrivateArchive Embedding` service name. Preserve
 `startEmbeddingProcess(options)` and its utility-process injection used by
 existing tests.
 

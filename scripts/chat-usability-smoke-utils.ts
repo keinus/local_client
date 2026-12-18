@@ -141,7 +141,7 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
     await client.send('Page.enable');
     await client.send('Runtime.enable');
     await client.send('Page.addScriptToEvaluateOnNewDocument', { source: `
-      localStorage.setItem('personal-archive:chat-smoke-render-hook','1');
+      localStorage.setItem('private-archive:chat-smoke-render-hook','1');
       window.__usabilityErrors=[];
       addEventListener('error',e=>window.__usabilityErrors.push(String(e.message)));
       addEventListener('unhandledrejection',e=>window.__usabilityErrors.push(String(e.reason)));

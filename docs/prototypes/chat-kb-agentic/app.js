@@ -163,7 +163,7 @@
           <article class="message-row">
             <div class="message-avatar ${message.role === 'user' ? 'user' : ''}" aria-hidden="true">${message.role === 'user' ? '나' : 'PA'}</div>
             <div class="message-content">
-              <div class="message-head"><strong>${message.role === 'user' ? '사용자' : '사유 기록'}</strong><time>방금</time></div>
+              <div class="message-head"><strong>${message.role === 'user' ? '사용자' : '개인 기록'}</strong><time>방금</time></div>
               <p>${escapeHtml(message.text)}</p>
             </div>
           </article>`
@@ -233,7 +233,7 @@
               <article class="message-row">
                 <div class="message-avatar" aria-hidden="true">PA</div>
                 <div class="message-content">
-                  <div class="message-head"><strong>사유 기록</strong><time>오후 2:30</time></div>
+                  <div class="message-head"><strong>개인 기록</strong><time>오후 2:30</time></div>
                   <p>프로젝트의 유저 인증 흐름은 다음과 같습니다.</p>
                   <ol>
                     <li>로그인 화면에서 이메일과 비밀번호를 입력합니다.</li>
@@ -311,8 +311,8 @@
           <a href="#purpose">1. 목적</a><a href="#scope">2. 범위</a><a href="#roles">3. 이해관계자</a><a href="#features">4. 주요 기능</a>
         </nav>
         <div class="document-body">
-          <section id="purpose"><h2>1. 목적</h2><p>${alternate ? `${doc.title}에서 합의된 기준과 실행 항목을 한곳에서 확인할 수 있도록 정리합니다.` : '본 문서는 사유 기록(Personal Archive) 시스템의 프로젝트 개요를 정의합니다. 프로젝트의 목적, 범위, 주요 기능과 제약사항을 요약하여 이해관계자 간 공통의 이해를 돕는 것을 목표로 합니다.'}</p></section>
-          <section id="scope"><h2>2. 범위</h2><p>사유 기록은 개인의 지식과 대화를 체계적으로 수집, 정리, 검색, 활용할 수 있도록 지원하는 로컬 우선 지식 관리 도구입니다. 데스크톱 애플리케이션과 로컬 백엔드 서비스를 포함합니다.</p></section>
+          <section id="purpose"><h2>1. 목적</h2><p>${alternate ? `${doc.title}에서 합의된 기준과 실행 항목을 한곳에서 확인할 수 있도록 정리합니다.` : '본 문서는 개인 기록(Private Archive) 시스템의 프로젝트 개요를 정의합니다. 프로젝트의 목적, 범위, 주요 기능과 제약사항을 요약하여 이해관계자 간 공통의 이해를 돕는 것을 목표로 합니다.'}</p></section>
+          <section id="scope"><h2>2. 범위</h2><p>개인 기록은 개인의 지식과 대화를 체계적으로 수집, 정리, 검색, 활용할 수 있도록 지원하는 로컬 우선 지식 관리 도구입니다. 데스크톱 애플리케이션과 로컬 백엔드 서비스를 포함합니다.</p></section>
           <section id="roles"><h2>3. 이해관계자</h2><table><thead><tr><th>역할</th><th>설명</th></tr></thead><tbody><tr><td>사용자</td><td>개인 지식 관리 및 검색을 수행하는 최종 사용자</td></tr><tr><td>시스템 관리자</td><td>설치, 환경 설정 및 운영을 담당</td></tr><tr><td>개발팀</td><td>기능 개발, 품질 관리, 배포 담당</td></tr></tbody></table></section>
           <section id="features"><h2>4. 주요 기능</h2><ul><li>대화 및 지식 수집(Chat)</li><li>AI 에이전트 기반 자동 작업(Agentic)</li><li>Wiki 기반 지식 관리(Knowledge)</li><li>로컬 우선 데이터 저장 및 검색</li></ul></section>
         </div>
@@ -426,7 +426,7 @@
           <div class="agentic-transcript" id="agenticTranscript" role="log" aria-label="Agentic 실행 기록">
             <div class="transcript-flow">
               <article class="transcript-entry"><div class="transcript-mark" aria-hidden="true">나</div><div class="transcript-copy"><header><strong>사용자</strong><time>10:21</time></header><p>Agentic 화면을 새롭게 디자인해줘. 진행 상황이 한눈에 보이도록 해줘.</p></div></article>
-              <article class="transcript-entry"><div class="transcript-mark" aria-hidden="true">PA</div><div class="transcript-copy"><header><strong>사유 기록</strong><time>10:21</time></header><p>진행 상황을 중심으로 레이아웃을 재설계하고, 상태와 히스토리를 명확히 구성하겠습니다.</p></div></article>
+              <article class="transcript-entry"><div class="transcript-mark" aria-hidden="true">PA</div><div class="transcript-copy"><header><strong>개인 기록</strong><time>10:21</time></header><p>진행 상황을 중심으로 레이아웃을 재설계하고, 상태와 히스토리를 명확히 구성하겠습니다.</p></div></article>
               <article class="transcript-entry"><div class="transcript-mark tool" aria-hidden="true">도구</div><div class="transcript-copy"><header><strong>프로젝트 파일 탐색</strong><time>10:21</time></header><p>렌더러와 스타일 구조를 확인했습니다.</p><details class="tool-details"><summary>명령 및 결과 보기 · 성공</summary><pre>rg --files --hidden --glob '!node_modules/**' --glob '!dist/**'\n\n200개 파일 확인</pre></details></div></article>
               <article class="transcript-entry"><div class="transcript-mark tool" aria-hidden="true">도구</div><div class="transcript-copy"><header><strong>파일 읽기</strong><time>10:22</time></header><p>현재 Agentic 렌더링 구조와 UI 상태를 분석했습니다.</p><details class="tool-details"><summary>결과 보기 · 324줄</summary><pre>Read: renderer/app.ts\nRead: renderer/styles.css\nRead: scripts/smoke-agentic-workspace-ui.ts</pre></details></div></article>
               ${renderApprovalEntry()}

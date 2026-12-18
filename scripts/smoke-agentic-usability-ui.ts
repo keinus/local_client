@@ -24,7 +24,7 @@ async function main() {
     return {stage:rect('.agentic-center-stage'),composer:rect('[data-agentic-composer]'),prompt:rect('#agenticTaskPrompt'),attachments:rect('#agenticAttachmentPreview'),selection:[p.selectionStart,p.selectionEnd,p.selectionDirection],scroll:p.scrollTop,overflow:document.documentElement.scrollWidth>innerWidth+1};
   })()`);
   try {
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await seed({ runs: [] });

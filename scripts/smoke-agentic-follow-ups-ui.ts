@@ -23,7 +23,7 @@ async function main() {
     const root = path.join(harness.isolated.portableDir, 'agentic-workspace');
     fs.mkdirSync(root);
     const workspace = ensureAgenticWorkspace(harness.isolated.dataRoot, root);
-    await client.evaluate(`localStorage.setItem('personal-archive:last-agentic-workspace-id', ${JSON.stringify(workspace.id)})`);
+    await client.evaluate(`localStorage.setItem('private-archive:last-agentic-workspace-id', ${JSON.stringify(workspace.id)})`);
     await reloadAgentic();
     await waitFor(client, `document.querySelector('${prompt}')?.disabled === false`);
 

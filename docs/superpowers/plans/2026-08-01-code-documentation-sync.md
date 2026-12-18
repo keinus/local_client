@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Bring the repository's maintained Markdown documentation into agreement with the `personal-archive-desktop` 0.6.23 implementation.
+**Goal:** Bring the repository's maintained Markdown documentation into agreement with the `private-archive-desktop` 0.6.23 implementation.
 
 **Architecture:** Treat application source, package scripts, preload/IPC contracts, and smoke tests as the source of truth. Update user guidance, product requirements, technical architecture, MCP design, RAG notes, and the QA baseline without editing generated artifacts or changing runtime behavior.
 
@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Preserve the current Korean-first product voice and `사유 기록 (Personal Archive)` branding.
+- Preserve the current Korean-first product voice and `개인 기록 (Private Archive)` branding.
 - Do not edit `build/`, `dist/`, or `output/`; they are generated artifacts.
 - Use `renderer/chat-markdown-viewer.tsx`, not its generated bundle, as the renderer source of truth.
 - Keep Electron security defaults (`contextIsolation`, `sandbox`, `nodeIntegration: false`, `webSecurity`) documented without weakening them.
@@ -170,7 +170,7 @@ Record the completed capability groups and current validation commands, includin
 
 - [ ] **Step 1: Update QA metadata and strategy**
 
-Set the baseline date to 2026-08-01 and implementation to `personal-archive-desktop 0.6.23`. Replace JSON-history wording with shared SQLite history and add utility-process/lifecycle coverage.
+Set the baseline date to 2026-08-01 and implementation to `private-archive-desktop 0.6.23`. Replace JSON-history wording with shared SQLite history and add utility-process/lifecycle coverage.
 
 - [ ] **Step 2: Add current regression cases**
 
@@ -196,7 +196,7 @@ Expected: every command exits 0 without `SMOKE FAIL:`.
 
 - [ ] **Step 4: Re-run documentation audits**
 
-Check that every documented `npm run` script exists, relative Markdown links resolve, no stale `personal-archive-desktop 0.6.3`, JSON-history, or `vector sync mode | manual` claim remains, and `git diff --check` passes.
+Check that every documented `npm run` script exists, relative Markdown links resolve, no stale `private-archive-desktop 0.6.3`, JSON-history, or `vector sync mode | manual` claim remains, and `git diff --check` passes.
 
 - [ ] **Step 5: Review the final diff**
 

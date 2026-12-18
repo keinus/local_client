@@ -1791,7 +1791,7 @@ Expected: all four runtime UI smokes exit zero, and the static source contract e
 In PowerShell terminal A, use a worktree-local data directory and start Electron:
 
 ```powershell
-$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'personal-archive-phase-2-ui'
+$env:PORTABLE_EXECUTABLE_DIR = Join-Path $env:TEMP 'private-archive-phase-2-ui'
 New-Item -ItemType Directory -Force -Path $env:PORTABLE_EXECUTABLE_DIR | Out-Null
 npm.cmd run build
 & .\node_modules\.bin\electron.cmd --remote-debugging-port=9222 .

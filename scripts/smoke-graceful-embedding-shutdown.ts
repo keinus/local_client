@@ -54,7 +54,7 @@ async function main() {
   const env = {
     ...process.env,
     PORTABLE_EXECUTABLE_DIR: portableDir,
-    PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1',
+    PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1',
     ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
     LOCAL_RAG_TRANSFORMERS_MODEL_PATH: path.join(rootDir, 'resources', 'models', 'transformers')
   };

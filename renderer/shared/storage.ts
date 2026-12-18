@@ -1,4 +1,4 @@
-const STORAGE_KEY_PREFIX = 'personal-archive';
+const STORAGE_KEY_PREFIX = 'private-archive';
 const LEGACY_STORAGE_KEY_PREFIX = 'local-rag';
 const LAST_ACTIVE_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-active-thread-id`;
 const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;

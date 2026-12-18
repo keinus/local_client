@@ -935,7 +935,7 @@ function createKnowledgeController({
       const picked = await api.selectSaveFile({
         title: 'KB ZIP 내보내기',
         buttonLabel: '내보내기',
-        defaultPath: `personal-archive-kb-${stamp}.zip`,
+        defaultPath: `private-archive-kb-${stamp}.zip`,
         filters: [{ name: 'ZIP files', extensions: ['zip'] }]
       });
       if (picked?.canceled || !picked?.path) return null;

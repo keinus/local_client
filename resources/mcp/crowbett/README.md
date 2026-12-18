@@ -1,6 +1,6 @@
 # Crowbett Code Graph MCP for Windows x64
 
-도구 관리 → MCP 서버에서 PersonalArchive-<앱 버전>-crowbett-mcp-win-x64.zip을 가져옵니다. crowbett를 지원하는 PersonalArchive에서 로컬 Agentic 작업공간을 선택하고 질문하면 첫 코드 색인을 생성합니다. TypeScript, TSX, JavaScript, Python, Go, Rust, C, C++를 지원합니다.
+도구 관리 → MCP 서버에서 PrivateArchive-<앱 버전>-crowbett-mcp-win-x64.zip을 가져옵니다. crowbett를 지원하는 PrivateArchive에서 로컬 Agentic 작업공간을 선택하고 질문하면 첫 코드 색인을 생성합니다. TypeScript, TSX, JavaScript, Python, Go, Rust, C, C++를 지원합니다.
 
 패키지는 Windows 실행 파일과 라이선스를 포함하며, 색인과 조회는 로컬에서 실행합니다. 앱은 선택한 프로젝트에 파서 스레드 2개를 지정하고 인덱스를 앱 데이터 폴더의 mcp-workspaces/crowbett 아래에 작업공간별로 저장합니다. 돌아온 작업공간의 기존 인덱스를 재사용하고 MCP 조회 시 변경된 파일을 갱신합니다.
 

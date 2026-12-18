@@ -1,7 +1,7 @@
 # Chat 사용성 개선 구현·검증 기록
 
 - 날짜: 2026-09-08
-- 제품: PersonalArchive 0.6.39, 기준 커밋 `7c0b6e2`에 대한 작업 트리 변경
+- 제품: PrivateArchive 0.6.39, 기준 커밋 `7c0b6e2`에 대한 작업 트리 변경
 - 계획: [Chat UI 사용성 개선 상세 구현 계획](../../superpowers/plans/2026-09-08-chat-usability-implementation-plan.md)
 - 결과: U1~U6 구현. 렌더러 빌드와 관련 스모크 19개 통과. 기존 구조 검사 1개는 이전 코드에도 있는 중복 선언 판정으로 실패했다. 실제 Windows IME 수동 확인은 남아 있다.
 

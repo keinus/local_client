@@ -41,8 +41,8 @@ async function main() {
   } }] : [];
   const app = fs.readFileSync(path.join(root, 'renderer/app.ts'), 'utf8');
   const setup = `
-    localStorage.setItem('personal-archive:chat-smoke-render-hook', '1');
-    localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1');
+    localStorage.setItem('private-archive:chat-smoke-render-hook', '1');
+    localStorage.setItem('private-archive:agentic-smoke-render-hook', '1');
     shellFeature.mount(); shellFeature.render(); shellFeature.bindNavigationEvents();
     chatFeature.bindEvents(); agenticFeature.bindEvents(); agenticFeature.bindToggleEvent();
     agenticFeature.installSmokeHook(); shellFeature.bindGlobalEvents();

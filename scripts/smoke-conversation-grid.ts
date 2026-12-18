@@ -52,7 +52,7 @@ async function main() {
     check(result.leadingOffsets.every(offset => Math.abs(offset) <= 1) && Math.abs(result.right) <= 1 && result.buttons.every(button => Math.abs(button.height - 32) <= 1 && Math.abs(button.textOffset) <= 1.5), label + ': ' + JSON.stringify(result));
   };
   try {
-    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('personal-archive:agentic-smoke-render-hook','1');" });
+    await c.send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('private-archive:agentic-smoke-render-hook','1');" });
     await c.send('Page.reload');
     await waitFor(c, 'window.__agenticSmokeRender && window.ChatMarkdownViewer');
     await click(c, '[data-view="agentic"]');

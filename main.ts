@@ -27,7 +27,7 @@ let chatService;
 let ipcLifecycle: any = null;
 let mcpProcessHost: any = null;
 let quitRequestHandler: any = null;
-const allowMultipleInstancesForSmoke = process.env.PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
+const allowMultipleInstancesForSmoke = process.env.PRIVATE_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
 if (allowMultipleInstancesForSmoke) {
   app.setPath('userData', path.join(resolveDataRoot(), 'electron-user-data'));
 }
@@ -457,7 +457,7 @@ async function injectRendererPayload(win, log, isCurrent = () => true) {
       log(`payload_aborted stale_before_script name=${script.name}`);
       return false;
     }
-    await win.webContents.executeJavaScript(`${script.code}\n//# sourceURL=personalarchive://${script.name}`, true);
+    await win.webContents.executeJavaScript(`${script.code}\n//# sourceURL=privatearchive://${script.name}`, true);
     log(`payload_script_executed name=${script.name}`);
     if (!isCurrent()) {
       log(`payload_aborted stale_after_script name=${script.name}`);

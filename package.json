@@ -1,5 +1,5 @@
 {
-  "name": "personal-archive-desktop",
+  "name": "private-archive-desktop",
   "version": "0.8.12",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
@@ -345,7 +345,7 @@
     "uuid": "14.0.1"
   },
   "build": {
-    "appId": "com.personalarchive.desktop",
+    "appId": "com.privatearchive.desktop",
     "productName": "PrivateArchive",
     "icon": "renderer/assets/app-icon.png",
     "files": [

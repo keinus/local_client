@@ -10,7 +10,7 @@
 
 ## 목표
 
-Personal Archive Chat을 모델과 RAG 설정이 먼저 보이는 제어 화면에서, 답변을
+Private Archive Chat을 모델과 RAG 설정이 먼저 보이는 제어 화면에서, 답변을
 읽고 근거를 확인한 뒤 다음 질문을 이어가는 대화 작업면으로 바꾼다.
 
 완료된 화면은 다음 결과를 제공해야 한다.
@@ -55,7 +55,7 @@ citation 투명성, Claude Projects의 프로젝트 지식과 chat 분리를 참
 
 선택안의 핵심은 `Focused Canvas`다. 좁은 graphite 전역 rail, 접을 수 있는
 대화 목록, 최소화된 상단 Context bar, 가운데 읽기 열, 한 개 표면의 작성기를
-사용한다. 밝은 대화 캔버스와 muted teal 강조색은 현재 Personal Archive의
+사용한다. 밝은 대화 캔버스와 muted teal 강조색은 현재 Private Archive의
 토큰을 계승한다.
 
 참조 이미지는 정보 구조, 비율, 위계와 밀도의 시각 목표다. 이미지에 표시된

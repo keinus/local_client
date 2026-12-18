@@ -639,7 +639,7 @@ npm.cmd run smoke:mcp-rag-airgap-package
 Remove-Item Env:PRIVATE_AIRGAP_MCP_PACKAGE_ROOT
 ```
 
-Expected: exit 0 with JSON containing elapsed time, selected `linq` scope, documents read, and warm connection reuse. The smoke must not write to Personal Archive runtime data.
+Expected: exit 0 with JSON containing elapsed time, selected `linq` scope, documents read, and warm connection reuse. The smoke must not write to Private Archive runtime data.
 
 - [ ] **Step 4: Update README and manual**
 

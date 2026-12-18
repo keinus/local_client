@@ -1,7 +1,7 @@
 function createChatSmokeHook({ state, composerState, view, messagesView }) {
   function chatSmokeRenderHookEnabled() {
     try {
-      return String(window.localStorage?.getItem('personal-archive:chat-smoke-render-hook') || '').trim() === '1';
+      return String(window.localStorage?.getItem('private-archive:chat-smoke-render-hook') || '').trim() === '1';
     } catch {
       return false;
     }

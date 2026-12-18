@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Preserve the selected Personal Archive visual system and existing Electron security defaults.
+- Preserve the selected Private Archive visual system and existing Electron security defaults.
 - The open Wiki owns at least 70% of the Knowledge content width at the default desktop viewport.
 - Explorer width defaults to 260px and clamps between 220px and 420px.
 - A single click or `Enter` opens a document; double-click is never required.

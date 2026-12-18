@@ -4,9 +4,9 @@
 
 - 제품명: `개인 기록`
 - 영문 보조명: `Private Archive`
-- 코드 패키지: `personal-archive-desktop`
+- 코드 패키지: `private-archive-desktop`
 - 패키징 이름: `PrivateArchive`
-- 현재 버전: `0.8.11`
+- 현재 버전: `0.8.12`
 - 문서 기준일: `2026-12-13`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
@@ -406,7 +406,7 @@ README는 다음 순서로 읽혀야 한다.
 ### 13.1 README
 
 - README 제목이 `개인 기록 (Private Archive)`로 시작한다.
-- README에 `docs/assets/personal-archive-hero.png` 이미지가 포함된다.
+- README에 `docs/assets/private-archive-hero.png` 이미지가 포함된다.
 - README에서 `prd.md`, `spec.md`, `rag.md`, `manual.md`로 이동할 수 있다.
 - README에 과거 버전 기준 표기가 없어야 한다.
 
@@ -443,7 +443,7 @@ README는 다음 순서로 읽혀야 한다.
 
 ## 15. Open questions
 
-- 기존 `LocalRag-*` release asset과 새 `PersonalArchive-*` asset의 장기 호환 전략이 필요하다.
+- 기존 `LocalRag-*` release asset과 새 `PrivateArchive-*` asset의 장기 호환 전략이 필요하다.
 - `appId` 변경 후 기존 설치본에서 새 설치본으로 넘어가는 Windows upgrade path 실기 검증이 필요하다.
 - 첫 사용 시 새 Wiki의 가져오기·정리하기·저장 흐름을 얼마나 안내할지 결정해야 한다.
 - attachment와 Wiki/MCP RAG를 동시에 사용하는 요청을 별도 명시 옵션으로 제공할지 결정해야 한다.

@@ -10,7 +10,7 @@ The accepted visual reference is:
 
 ## Information architecture lock
 
-- Brand: `사유 기록`, `Personal Archive`
+- Brand: `개인 기록`, `Private Archive`
 - Primary navigation: `Chat`, `Agentic`, `Knowledge`, `Admin`
 - Footer actions: `설정`, `도움말 및 지원`
 - Existing feature-owned headers, rails, content, forms, and responsive drawers remain in place.

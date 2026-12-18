@@ -10,7 +10,7 @@ const { resolveDataRoot } = require('../src/paths');
 const PACKAGE_VERSION = '0.5.24';
 const SERVER_ID = 'private_airgap_docs';
 const QUERY = 'C# LINQ GroupBy projection';
-const TEMP_PREFIX = 'personal-archive-mcp-rag-airgap-';
+const TEMP_PREFIX = 'private-archive-mcp-rag-airgap-';
 const SECRET_SENTINEL = 'task5-secret-sentinel-8b772a';
 const DRIVE_PATH_SENTINEL = 'C:\\task5-trace-sentinel\\private.txt';
 const UNC_PATH_SENTINEL = '\\\\task5-server\\share\\private.txt';
@@ -474,7 +474,7 @@ async function main() {
 
   const runtimeRoot = path.resolve(resolveDataRoot());
   const packageBefore = snapshotTree(packageRoot, 'MCP package');
-  const runtimeBefore = snapshotTree(runtimeRoot, 'Personal Archive runtime');
+  const runtimeBefore = snapshotTree(runtimeRoot, 'Private Archive runtime');
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX));
   let host = null;
   let failure = null;
@@ -538,9 +538,9 @@ async function main() {
   }
   try {
     const packageAfter = snapshotTree(packageRoot, 'MCP package');
-    const runtimeAfter = snapshotTree(runtimeRoot, 'Personal Archive runtime');
+    const runtimeAfter = snapshotTree(runtimeRoot, 'Private Archive runtime');
     assertSnapshotUnchanged(packageBefore, packageAfter, 'MCP package');
-    assertSnapshotUnchanged(runtimeBefore, runtimeAfter, 'Personal Archive runtime');
+    assertSnapshotUnchanged(runtimeBefore, runtimeAfter, 'Private Archive runtime');
   } catch (err) {
     failure = combineFailure(failure, err, 'tree integrity');
   }
