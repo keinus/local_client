@@ -52,7 +52,7 @@ function handleAgenticQuestionStep(state, form, actions, back = false) {
     draft.status = '';
     draft.feedback = '';
     actions.render({ preserveMessages: true });
-    document.querySelector('[data-agentic-user-input] legend')?.focus();
+    document.getElementById('agenticQuestionText')?.focus({ preventScroll: true });
     return;
   }
   const answers = Object.fromEntries(Object.entries(draft.fields).map(([id, field]: [string, any]) =>
@@ -81,12 +81,14 @@ function renderAgenticUserInput(request, runId, { esc, escAttr }, savedDraft = n
   return `<form class="agentic-user-input" data-agentic-user-input data-request-id="${escAttr(request.requestId)}" data-run-id="${escAttr(runId)}"
     data-question-id="${escAttr(question.id)}" data-page="${page}" data-count="${questions.length}" data-status="${escAttr(status)}"${options.length ? ' data-has-options' : ''} aria-label="모델 질문">
     <div class="agentic-question-meta"><strong role="status">${status === 'expired' ? '질문 종료' : '답변 필요'}</strong>${questions.length > 1 ? `<span>질문 ${page + 1} / ${questions.length}</span>` : ''}</div>
-    <fieldset${locked ? ' disabled' : ''}>
-      <legend tabindex="-1">${esc(question.question)}</legend>
-      ${choices}
-      ${other ? `<label class="agentic-question-option"><input type="radio" name="agentic-question-choice" data-question-other required${field?.other ? ' checked' : ''}><span>직접 입력</span></label>` : ''}
-      ${other || !options.length ? `<textarea rows="2" aria-label="${escAttr(question.question)}" placeholder="답변을 입력하세요" maxlength="8000" required${textHidden ? ' hidden disabled' : ''}>${'\n' + esc(field?.text || '')}</textarea>` : ''}
-    </fieldset>
+    <div class="agentic-question-body">
+      <div id="agenticQuestionText" class="markdown-viewer" tabindex="-1">${esc(question.question)}</div>
+      <fieldset aria-labelledby="agenticQuestionText"${locked ? ' disabled' : ''}>
+        ${choices}
+        ${other ? `<label class="agentic-question-option"><input type="radio" name="agentic-question-choice" data-question-other required${field?.other ? ' checked' : ''}><span>직접 입력</span></label>` : ''}
+        ${other || !options.length ? `<textarea rows="2" aria-label="${escAttr(question.question)}" placeholder="답변을 입력하세요" maxlength="8000" required${textHidden ? ' hidden disabled' : ''}>${'\n' + esc(field?.text || '')}</textarea>` : ''}
+      </fieldset>
+    </div>
     <div class="agentic-user-input-actions"><span role="status">${esc(draft?.feedback || '')}</span>
       ${page ? `<button type="button" class="secondary slim-btn" data-question-previous${locked ? ' disabled' : ''}>이전</button>` : ''}
       ${status === 'expired' ? '' : `<button type="submit" class="primary slim-btn"${locked ? ' disabled' : ''}>${buttonLabel}</button>`}

@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { codexProcessOptions } = require('./agentic/codexConfig');
 const { createCodexClient } = require('./agentic/codexClient');
-const { spawnCodexProcess } = require('./agentic/codexProcess');
+const { spawnCodexProcess, withCodexStartupLock } = require('./agentic/codexProcess');
 const { userInput } = require('./agentic/codexRunService');
 const { createAbortError, installUpstreamLlmTransport } = require('./upstreamLlmClient');
 const { safeDiagnosticValue } = require('./errorDiagnostics');
@@ -181,7 +181,7 @@ async function generateWithCodex(dataRoot, options) {
     lease = await runtimePool.acquire({
       key: codexRuntimeKey({ processOptions, runtime: selectedRuntime, maxTokens: body.max_completion_tokens ?? body.max_tokens,
         temperature: body.temperature, topP: body.top_p, workspaceMemoryGeneration }), handlers, signal: controller.signal,
-      start: async (callbacks, lifetime) => {
+      start: (callbacks, lifetime) => withCodexStartupLock(home, async () => {
         let nativeClient, gateway;
         const stop = () => { void nativeClient?.close().catch(() => {}); };
         lifetime.addEventListener('abort', stop, { once: true });
@@ -193,16 +193,28 @@ async function generateWithCodex(dataRoot, options) {
           lifetime.throwIfAborted();
           gateway = await openCodexGenerationGateway(selectedRuntime, body, lifetime, workspaceMemoryGeneration);
           lifetime.throwIfAborted();
-          nativeClient = createCodexClient(spawnCodexProcess(codexProcessOptions({
+          const launchOptions = codexProcessOptions({
             ...processSettings, runtime: gateway?.runtime || selectedRuntime
-          }, home)), callbacks);
-          await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
-            capabilities: { experimentalApi: true } });
-          nativeClient.notify('initialized');
+          }, home);
+          // Only repeat the handshake. A started turn may already have reached the provider.
+          for (let attempt = 0; ; attempt++) {
+            lifetime.throwIfAborted();
+            nativeClient = createCodexClient(spawnCodexProcess(launchOptions), callbacks);
+            lifetime.throwIfAborted();
+            try {
+              await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
+                capabilities: { experimentalApi: true } });
+              nativeClient.notify('initialized');
+              break;
+            } catch (error) {
+              if (attempt || !/^codex_(stdout_closed$|stdin_closed$|process_exit:)/.test(error.message)) throw error;
+              await nativeClient.close();
+            }
+          }
           lifetime.throwIfAborted();
           return { client: nativeClient, runtime: selectedRuntime, close };
         } catch (error) { await close(); throw error; }
-      }
+      })
     });
     client = lease.client;
     removeCloseListener = client.onClose(error => {

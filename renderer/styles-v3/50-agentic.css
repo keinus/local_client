@@ -1599,7 +1599,7 @@
   background: transparent;
 }
 
-.agentic-ssh-close-btn:hover {
+.agentic-ssh-sheet .agentic-ssh-close-btn:hover {
   color: var(--v3-text);
   border-color: var(--v3-line-strong);
   background: var(--v3-surface-soft);
@@ -1657,7 +1657,7 @@
   text-align: left;
 }
 
-.agentic-workspace-local-entry:hover,
+.agentic-ssh-sheet .agentic-workspace-local-entry:hover,
 .agentic-workspace-local-entry:focus-visible,
 .agentic-workspace-remote-entry:focus-within {
   border-color: var(--v3-accent);
@@ -1747,7 +1747,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--muted);
+  color: var(--v3-text-soft);
   font-size: 0.84rem;
   grid-column: 2;
   width: max-content;
@@ -1806,6 +1806,7 @@
   min-height: 58px;
   padding: 9px 12px;
   text-align: left;
+  color: var(--v3-text);
   border: 0;
   border-bottom: 1px solid var(--v3-line);
   border-radius: 0;
@@ -1818,6 +1819,7 @@
 }
 
 .agentic-ssh-list > button:hover,
+.agentic-ssh-folder-list > button:hover,
 .agentic-ssh-recent-row > button:first-child:hover {
   background: var(--v3-surface-soft);
 }
@@ -1865,6 +1867,7 @@
   display: grid;
   min-width: 0;
   gap: 2px;
+  font-size: 0.82rem;
 }
 
 .agentic-ssh-row-copy strong,
@@ -1889,12 +1892,9 @@
   font-size: 0.8rem;
 }
 
-.agentic-ssh-list > button span,
-.agentic-ssh-recent-row span,
-.agentic-ssh-list > button small,
 .agentic-ssh-sheet-footer > span,
 .agentic-ssh-progress p {
-  color: var(--muted);
+  color: var(--v3-text-soft);
   font-size: 0.82rem;
 }
 
@@ -1949,7 +1949,7 @@
   background: transparent;
 }
 
-.agentic-ssh-refresh-btn:hover {
+.agentic-ssh-sheet .agentic-ssh-refresh-btn:hover {
   background: var(--v3-accent-soft);
 }
 

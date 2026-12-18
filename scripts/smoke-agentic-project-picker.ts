@@ -41,6 +41,25 @@ async function checkFocus(page) {
   await quick.evaluate(input => input.setSelectionRange(1, 5, 'backward'));
   await page.evaluate(() => (window as any).pickerBridge.finishTargets({ targets: [{ id: 'dev', label: 'Development' }] }));
   await page.locator(action('connect-target')).waitFor();
+  const originalTheme = await page.locator('html').getAttribute('data-theme');
+  const noTransitions = await page.addStyleTag({ content: '.agentic-ssh-sheet * { transition: none !important; }' });
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+    for (const selector of ['.agentic-ssh-save-profile', '.agentic-ssh-row-copy strong', '.agentic-ssh-row-copy small',
+      '.agentic-workspace-entry-copy small', '.agentic-ssh-refresh-btn']) {
+      for (const state of ['normal', 'hover']) {
+        if (state === 'hover') await page.locator(selector).first().hover();
+        else await page.mouse.move(0, 0);
+        const ratio = await contrast(page, selector);
+        assert.ok(ratio >= 4.5, `${theme} ${selector} ${state} contrast: ${ratio.toFixed(2)}`);
+      }
+    }
+  }
+  await noTransitions.evaluate(style => style.remove());
+  await page.evaluate(theme => {
+    if (theme === null) document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.dataset.theme = theme;
+  }, originalTheme);
   assert.ok(await focused('#agenticSshQuickConnect'), 'Delayed target loading must preserve the active field');
   assert.deepEqual(await quick.evaluate(input => [input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]),
     ['dev@example', 1, 5, 'backward'], 'Delayed target loading discarded an edit or selection');

@@ -155,7 +155,13 @@ async function main() {
       signal: requestSignal, generation: { runtime, body: { model: runtime.model, max_tokens: 64,
         messages: [{ role: 'user', content: text }], ...extra } }
     });
+    const beforeStartup = provider.requests.length;
+    onSpawn = child => {
+      onSpawn = null;
+      process.nextTick(() => child.stdout.emit('end'));
+    };
     await generate('CHAT_PRIVATE');
+    assert.equal(provider.requests.length, beforeStartup + 1, 'startup recovery must send the prompt exactly once');
     const generationCount = children.length;
     assert.equal(children.at(-1).exitCode, null, 'Chat must retain its process after a generation');
     const chat = await generate('CHAT_NEW_CONVERSATION');
@@ -179,6 +185,20 @@ async function main() {
     assert.equal(provider.requests.at(-1).body.max_output_tokens, 128);
     await generate('ORIGINAL_LIMIT');
     assert.equal(provider.requests.at(-1).body.max_output_tokens, 64);
+
+    const duringTurn = new Promise<void>(resolve => { blocked = resolve; });
+    const sent = provider.requests.length;
+    const disconnected = assert.rejects(generate('HOLD_CONNECTION_PROBE'), /codex_stdout_closed/);
+    await duringTurn;
+    children[generationCount - 1].stdout.emit('end');
+    await disconnected;
+    assert.equal(provider.requests.length, sent + 1, 'a disconnected Chat turn must not be replayed');
+
+    const beforeFailures = children.length;
+    onSpawn = child => process.nextTick(() => child.stdout.emit('end'));
+    await assert.rejects(generate('REPEATED_DISCONNECT', { model: 'broken-startup' }), /codex_stdout_closed/);
+    assert.equal(children.length, beforeFailures + 2, 'only retry initialization once');
+    assert.equal(provider.requests.length, sent + 1);
 
     const generationStartupCancel = new AbortController();
     onSpawn = () => generationStartupCancel.abort('startup_cancelled');

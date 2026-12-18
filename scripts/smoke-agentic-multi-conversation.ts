@@ -296,13 +296,22 @@ async function main() {
     const questionRequest = await waitForRequest(review);
     await typeDraft(draftA);
     replyCodexCall(questionRequest.res, 'request_user_input', { questions: [
-      { id: 'scope', header: '검토 범위', question: '어느 범위의 변경 사항을 검토할까요?', isOther: true, isSecret: false,
+      { id: 'scope', header: '검토 범위', isOther: true, isSecret: false,
+        question: '변경 파일과 테스트 결과를 확인합니다. '.repeat(140) + '\n\n**검토 대상**\n\n- `main` 브랜치\n- 작업 파일\n\n어느 범위의 변경 사항을 검토할까요?',
         options: [{ label: '작업 중인 변경', description: '아직 커밋하지 않은 파일을 검토합니다.' },
           { label: '브랜치 전체', description: 'main에서 분기한 이후의 커밋을 검토합니다.' }] }
     ] }, 'review-scope');
     const card = page.locator('[data-agentic-user-input]');
     await card.waitFor();
     assert(await prompt.evaluate(el => document.activeElement === el), 'a new question must preserve editor focus');
+    const questionText = card.locator('#agenticQuestionText');
+    await questionText.locator('strong').waitFor();
+    assert.equal(await questionText.locator('li code').innerText(), 'main');
+    const start = await questionText.boundingBox();
+    await page.mouse.move(start.x + 20, start.y + 10);
+    await page.mouse.wheel(0, 3000);
+    await page.waitForFunction(top => document.querySelector('#agenticQuestionText').getBoundingClientRect().top < top - 100,
+      start.y, { timeout: 3000 });
     await card.getByRole('radio', { name: /브랜치 전체/ }).check();
     await page.screenshot({ path: path.join(outputDir, 'question-card-chrome.png') });
     await page.evaluate(() => {

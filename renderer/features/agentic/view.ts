@@ -17,6 +17,7 @@ function createAgenticView(dependencies: any = {}) {
     git,
     syncGitWorkbench,
     getAppApi,
+    getMarkdownViewer,
     workspace,
     runWorkspaceView,
     executionLogView,
@@ -1122,9 +1123,20 @@ function createAgenticView(dependencies: any = {}) {
         <button type="button" class="agentic-drawer-scrim" data-agentic-drawer-scrim aria-label="패널 닫기"></button>
       </div>
     `;
+    const previousQuestion = host.querySelector('#agenticQuestionText');
     if (keepEditor) updateShellKeepingEditor(host, html, Boolean(preservedMessages));
     else if (host.querySelector('[data-agentic-ssh-sheet]')) host.querySelector('[data-agentic-workspace-shell]').outerHTML = html;
     else host.innerHTML = html;
+    const question = host.querySelector('#agenticQuestionText');
+    if (question !== previousQuestion) {
+      const viewer = getMarkdownViewer?.();
+      if (previousQuestion) viewer?.unmountMarkdown?.(previousQuestion);
+      if (question) viewer?.renderMarkdown?.(question, {
+        content: question.textContent,
+        messageKey: `agentic-question-${liveQuestion.requestId}-${question.closest('form').dataset.page}`,
+        preserveScroll: false
+      });
+    }
     syncGitWorkbench?.(host.querySelector('#agenticChangesPanel'));
     const wikiReview = host.querySelector('[data-agentic-wiki-review]');
     if (wikiReview) mountAgenticWikiReview(wikiReview, getAppApi(), esc, escAttr);
