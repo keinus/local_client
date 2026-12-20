@@ -94,8 +94,9 @@ function createShellNavigation({
     const defaultMaxHeight = Math.max(180, Math.min(400, viewportLimit || 400));
     const requested = Number(requestedMaxHeight);
     const maxHeight = Number.isFinite(requested) && requested > 0 ? requested : defaultMaxHeight;
+    const minimumHeight = promptEl.dataset?.promptDensity === 'compact' ? 40 : 88;
     if (typeof promptEl.resizeTo === 'function') {
-      promptEl.resizeTo(maxHeight, promptEl.dataset?.promptDensity === 'compact' ? 48 : 88);
+      promptEl.resizeTo(maxHeight, minimumHeight);
       return;
     }
     promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
@@ -110,7 +111,6 @@ function createShellNavigation({
 
     promptEl.style.height = 'auto';
     const scrollHeight = Number(promptEl.scrollHeight || 0);
-    const minimumHeight = promptEl.dataset?.promptDensity === 'compact' ? 48 : 88;
     const nextHeight = Math.max(minimumHeight, Math.min(scrollHeight, maxHeight));
     promptEl.style.height = `${nextHeight}px`;
     promptEl.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';

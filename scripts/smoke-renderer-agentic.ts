@@ -85,6 +85,7 @@ const AGENTIC_FACTORY_MEMBERS = Object.freeze({
     'initSelectedAgenticGitRepository'
   ],
   workspace: [
+    'projectAction', 'backgroundEvent',
     'agenticThreadModel', 'agenticModelLocked',
     'resolveAgenticModelSelection', 'agenticRunMatchesCurrentThread',
     'selectedAgenticRun', 'activeAgenticRun', 'workspaceHasActiveRun',
@@ -731,19 +732,19 @@ function assertCodexCommandVerification(factory, format) {
   assert.match(view.renderOutcome(summaryOnly), /검증 통과/);
   assert.doesNotMatch(runWorkspaceView.renderAgenticVerificationView(summaryOnly), /검증 기록 없음/);
   const outcome = view.renderOutcome(run);
-  assert.match(outcome, /명령 1건 · 실패 1건/, 'the terminal conversation outcome must count the nonzero exit');
+  assert.match(outcome, /명령 1건 · 실패 있음/, 'the outcome must flag the nonzero exit without a failure count');
   assert.doesNotMatch(outcome, /<header>/, 'completed Codex replies do not need a separate conversation heading');
   const detail = runWorkspaceView.renderAgenticVerificationView(run);
-  assert.match(detail, /명령 1건 · 실패 1건/);
+  assert.match(detail, /명령 1건 · 실패 있음/);
   assert.match(detail, /종료 코드 1/);
   const tabs = runWorkspaceView.renderAgenticCenterTabs({ verification: runWorkspaceView.agenticVerificationSummary(run) });
-  assert.match(tabs, /id="agenticCenterTab-verification"[^>]+title="명령 1건 · 실패 1건"[^>]*>검증 1</);
-  assert.match(runWorkspaceView.renderAgenticRunHeader({ run }), /명령 실패 1건/);
+  assert.match(tabs, /id="agenticCenterTab-verification"[^>]+title="명령 1건 · 실패 있음"[^>]*>검증 1</);
+  assert.doesNotMatch(runWorkspaceView.renderAgenticRunHeader({ run }), /명령 실패|command-failure/);
   const { createAgenticHistoryView } = loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.historyView[0]);
   const history = createAgenticHistoryView({ ...base, runIdValue: transcript.agenticRunIdValue,
     runTitle: transcript.agenticRunTitle, runTimeLabel: transcript.agenticRunTimeLabel,
     runPresentation: runWorkspaceView.agenticRunPresentation });
-  assert.match(history.renderAgenticHistoryList(), /명령 실패 1건/);
+  assert.doesNotMatch(history.renderAgenticHistoryList(), /명령 실패|command-failure/);
   assert.doesNotMatch(view.renderOutcome({ ...run, events: [native] }), /실패 1건/);
   assert.equal(view.renderOutcome({ ...run, events: [native] }), '', 'a plain reply needs no empty result summary');
   assert.match(runWorkspaceView.renderAgenticVerificationView({ ...run, events: [native] }), /명령 실행 기록 없음/);
@@ -767,7 +768,7 @@ function assertCodexCommandVerification(factory, format) {
     { ...start, callId: 'cmd-3', input: { command: 'npm run build' } },
     { ...ssh, callId: 'ssh-read', output: { ...ssh.output, tool: 'ssh_read_file' } }] };
   const mixedDetail = runWorkspaceView.renderAgenticVerificationView(mixed);
-  assert.match(mixedDetail, /명령 4건 · 성공 1건 · 실패 1건 · 결과 대기 1건 · 결과 미확인 1건/,
+  assert.match(mixedDetail, /명령 4건 · 성공 1건 · 실패 있음 · 결과 대기 1건 · 결과 미확인 1건/,
     'replayed results, non-command tools and incomplete commands need distinct accounting');
   assert.match(mixedDetail, /<code>pwd<\/code>/);
   assert.match(mixedDetail, /작업 폴더: \/project/);
@@ -782,7 +783,7 @@ function assertCodexCommandVerification(factory, format) {
   projection.accept('item/completed', { item: { ...remoteItem, success: false, status: 'failed',
     contentItems: [{ type: 'inputText', text: '{"ok":false,"exitCode":23,"stderr":"remote error"}' }] } });
   const remoteDetail = runWorkspaceView.renderAgenticVerificationView({ status: 'completed', events: sshEvents });
-  assert.match(remoteDetail, /명령 1건 · 실패 1건/);
+  assert.match(remoteDetail, /명령 1건 · 실패 있음/);
   assert.match(remoteDetail, /종료 코드 23/);
   assert.match(remoteDetail, /remote error/);
   const declined = { ...failed, output: { ...failed.output, exitCode: null, status: 'declined', ok: false } };
@@ -868,8 +869,7 @@ async function assertControllerBehavior(createAgenticRunController) {
   };
   const transcript = {
     canonicalAgenticCommandName: (value) => String(value || ''),
-    agenticThreadUserInput: loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcript[0])
-      .createAgenticTranscript({ state }).agenticThreadUserInput,
+    ...loadRendererModule(repoRoot, AGENTIC_MODULE_FACTORIES.transcript[0]).createAgenticTranscript({ state }),
     agenticCommandToken: (value) => value ? `/${value}` : '',
     agenticCommandFromPrompt: () => null,
     agenticRunIdValue: (run) => String(run?.runId || ''),
@@ -1011,6 +1011,14 @@ async function assertControllerBehavior(createAgenticRunController) {
   assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').status, 'completed');
   assert.equal(state.agenticRuns.find((run) => run.runId === 'run-1').statusDetail, 'completed', 'a terminal event must replace transient status details');
   assert.equal(state.agenticRunning, false, 'terminal event should release the active run');
+  const interrupted = state.agenticRuns.find(run => run.runId === 'run-race');
+  interrupted.liveOutput = '[tool stdout] log## 제목\n\n- **항목**';
+  controller.handleRunEvent({
+    runId: 'run-race', workspaceId: 'workspace-1', threadId: 'thread-race', sequence: 2,
+    event: { type: 'run_terminal', output: { ok: false, status: 'cancelled', error: 'agentic_run_cancelled' } }
+  });
+  const stopped = state.agenticRuns.find(run => run.runId === 'run-race');
+  assert.equal(stopped.finalText, '', 'SMOKE FAIL: cancellation must not replay mixed tool output as an answer');
 
   let resolveApprovals;
   api.listAgenticApprovals = () => new Promise((resolve) => { resolveApprovals = resolve; });
@@ -1054,6 +1062,17 @@ async function assertControllerBehavior(createAgenticRunController) {
   assert.equal(requests.length, 1);
   assert.equal(requests[0].threadId, 'question-thread');
   assert.equal(requests[0].rawPrompt, '두 번째 항목으로 진행해 주세요.');
+  state.agenticRunning = false;
+  const plan = { todos: [{ content: 'Verify', status: 'in_progress' }] };
+  state.agenticRuns = [{ runId: 'paused', threadId: state.agenticThreadId, status: 'cancelled',
+    events: [{ type: 'todo_snapshot', output: plan }] }];
+  await controller.startRun({ continuation: true });
+  assert.equal(requests[1].rawPrompt, '계속');
+  const pending = state.agenticRuns[0];
+  assert.equal(transcript.latestAgenticTodoOutput(pending), plan);
+  const updated = { todos: [{ content: 'Verify', status: 'completed' }] };
+  pending.agenticEvents.push({ type: 'todo_snapshot', output: updated });
+  assert.equal(transcript.latestAgenticTodoOutput(pending), updated);
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {
@@ -1099,7 +1118,7 @@ function assertTranscriptBehavior(createAgenticTranscript) {
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
   const { pendingAgenticUserInput } = loadRendererModule(repoRoot, 'renderer/features/agentic/user-input.ts');
-  for (const [reason, detail] of [['permission', '권한'], ['file_too_large', '64 KiB'], ['first_turn', '첫 요청'], ['invalid', '형식']]) {
+  for (const [reason, detail] of [['permission', '권한'], ['file_too_large', '64 KiB'], ['first_turn', '첫 요청'], ['invalid', '형식'], ['budget', '입력 한도']]) {
     const segments = transcript.agenticRunTranscriptSegments({ runId: reason, events: [
       { type: 'workspace_memory', output: { status: 'failed', reason } }
     ] });
@@ -1216,6 +1235,20 @@ function assertTranscriptBehavior(createAgenticTranscript) {
   ], 'SMOKE FAIL: restored Codex deltas must preserve line breaks and render once per item');
   const { createCodexEventProjection } = require('../src/agentic/codexEvents');
   const projectedEvents = [];
+  const partialMarkdown = '## 제목\n\n- **항목**\n\n    code';
+  for (const events of [[], [{ type: 'text_delta', text: partialMarkdown }]]) {
+    const rows = transcript.agenticRunTranscriptSegments({
+      runId: 'stopped', status: 'cancelled', error: 'agentic_run_cancelled', liveOutput: partialMarkdown, events
+    });
+    assert.deepEqual(Array.from(rows, (row: any) => [row.kind, row.text, Boolean(row.streaming)]),
+      [['assistant_text', partialMarkdown, false]], 'SMOKE FAIL: render stopped Markdown once without a cancellation error dump');
+  }
+  const disconnected = transcript.agenticRunTranscriptSegments({
+    runId: 'disconnected', status: 'cancelled', error: 'client_disconnected',
+    events: [{ type: 'text_delta', text: partialMarkdown }]
+  });
+  assert(disconnected.some(row => row.kind === 'error' && row.text.includes('client_disconnected')),
+    'SMOKE FAIL: a real disconnect must remain visible after cancellation');
   const projection = createCodexEventProjection(event => projectedEvents.push(event));
   const answerRows = (events, finalText = '', active = false) => Array.from(
     transcript.agenticRunTranscriptSegments({ runId: 'markdown', status: active ? 'running' : 'completed', events, finalText }, { active }),
@@ -1631,6 +1664,10 @@ function assertAuxiliaryContracts(sources) {
     recorder.registrations.map(({ type, options }) => [type, options]),
     [
       ['toggle', true],
+      // Panel resize handles use bubbling events, including their own arrow keys.
+      ['pointerdown', undefined],
+      ['focusin', undefined],
+      ['keydown', undefined],
       ['focusout', undefined],
       ['click', undefined],
       ['submit', undefined],

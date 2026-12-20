@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('appApi', {
   deleteAgenticSshWorkspace: (payload) => ipcRenderer.invoke('agentic:delete-ssh-workspace', payload),
   pinAgenticSshWorkspace: (payload) => ipcRenderer.invoke('agentic:pin-ssh-workspace', payload),
   getAgenticWorkspaceConnectionStatus: (payload) => ipcRenderer.invoke('agentic:get-workspace-connection-status', payload),
+  manageAgenticSshMcp: (payload) => ipcRenderer.invoke('agentic:manage-ssh-mcp', payload),
   getAgenticSshConnectionLog: (payload) => ipcRenderer.invoke('agentic:get-ssh-connection-log', payload),
   saveAgenticWorkspacePolicy: (payload) => ipcRenderer.invoke('agentic:save-workspace-policy', payload),
   getAgenticGitStatus: (payload) => ipcRenderer.invoke('agentic:git-status', payload),

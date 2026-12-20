@@ -84,7 +84,7 @@ async function main() {
     const { mcp } = config.agentic;
     const server = mcp.servers.find((row) => row.id === 'playwright');
     assert.ok(server, 'a fresh install should register Playwright MCP');
-    assert.equal(mcp.enabled, false);
+    assert.equal(mcp.enabled, true);
     assert.equal(server.enabled, false);
     assert.equal(server.ragSearchEnabled, false);
     assert.equal(server.command, process.execPath);

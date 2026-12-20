@@ -320,14 +320,15 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       });
     });
     const calls = group.calls;
-    const failed = calls.filter((entry) => entry.status === 'failed').length;
-    const tool = items.find(item => item.segment.tool)?.segment.tool;
+    const hasFailure = calls.some(entry => entry.status === 'failed');
+    const tools = new Set(items.map(item => item.segment.tool).filter(Boolean));
+    const tool = tools.size === 1 ? tools.values().next().value : '';
+    const label = tool === 'terminal' ? '터미널' : tool || '도구 실행';
     const tone = status === 'completed' ? 'good' : 'warning';
     const summary = `<span class="agentic-segment-summary-row">
-      ${tool ? `<span class="agentic-activity-tool">${esc(tool)}</span>` : ''}
-      <span class="agentic-segment-title">${calls.length ? `활동 ${esc(calls.length)}개` : '응답 분석'}</span>
+      <span class="agentic-segment-title">${calls.length ? `${esc(label)} ${esc(calls.length)}건` : '응답 분석'}</span>
       <span class="pill ${escAttr(tone)}">${esc(agenticActivityStatusLabels[status])}</span>
-      ${calls.length ? `<span class="pill ${failed ? 'danger' : 'subtle'}">실패 ${esc(failed)}건</span>` : ''}
+      ${hasFailure && status !== 'failed' ? '<span class="pill danger">실패 있음</span>' : ''}
     </span>`;
     return { id: group.id, status, summary, items };
   }
@@ -689,6 +690,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
       const answerAt = host.dataset.agenticAnswerAt;
       markdownViewer().renderMarkdown(host, {
         content,
+        displayContext: segmentKind === 'assistant' ? 'agentic' : undefined,
         showCopyButton: segmentKind === 'assistant',
         responseTiming: answerAt ? { at: answerAt, label: runClockLabel(answerAt),
           title: formatTime(answerAt), elapsed: host.dataset.agenticAnswerElapsed } : undefined,

@@ -286,7 +286,7 @@ function MarkdownPre({ children, layoutTier, node, messageKey = '' }) {
         {display ? <div className="markdown-code-actions">
           {canPreviewHtml ? <HtmlPreviewButton html={codeText} title="HTML Preview" /> : null}
           <button type="button" aria-pressed={mode.wrap} onClick={() => toggle('wrap')}>줄바꿈</button>
-          <button type="button" aria-pressed={mode.wide} onClick={() => toggle('wide')}>{mode.wide ? '폭 줄이기' : '넓게 보기'}</button>
+          {display.allowWide && <button type="button" aria-pressed={mode.wide} onClick={() => toggle('wide')}>{mode.wide ? '폭 줄이기' : '넓게 보기'}</button>}
           <CopyButton text={codeText} />
         </div> : null}
       </div>
@@ -347,6 +347,7 @@ function navigateMarkdownFragment(event: React.MouseEvent<HTMLAnchorElement>) {
 }
 
 function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...rest }) {
+  const display = React.useContext(CodeDisplayContext);
   const rawHref = String(href || '');
   if (rawHref.startsWith(CITATION_LINK_PREFIX)) {
     return <CitationLink href={rawHref} citationMap={citationMap} messageKey={messageKey}>{children}</CitationLink>;
@@ -354,16 +355,25 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
 
   const external = /^(https?:)?\/\//i.test(rawHref);
   const localHash = rawHref.startsWith('#');
+  const file = display && !localHash && rawHref.match(/(?:^|[/\\])([^/\\?#:]+\.([a-z0-9]{1,8}))(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)?$/i);
+  const line = file && (file[3] || file[4]);
+  const showFile = file && (!external || line) && typeof children === 'string';
+  const fileLabel = showFile && !external && children === rawHref ? file[1] : children;
   return (
     <a
       {...rest}
+      className={joinClassNames(rest.className, showFile && 'markdown-file-link')}
       href={href}
       target={external ? '_blank' : undefined}
       rel={external ? 'noreferrer noopener' : undefined}
       onAuxClick={localHash ? (event) => { if (event.button === 1) event.preventDefault(); } : rest.onAuxClick}
       onClick={localHash ? navigateMarkdownFragment : rest.onClick}
     >
-      {children}
+      {showFile ? <>
+        <span className="markdown-file-type" aria-hidden="true">{file[2].slice(0, 3).toUpperCase()}</span>
+        {fileLabel}
+        {line && !/(?:#L|:|line\s*)\d+|\d+행/i.test(fileLabel) && <span>({line}행)</span>}
+      </> : children}
     </a>
   );
 }
@@ -860,13 +870,15 @@ function renderConversationElement(payload, layoutTier) {
 function renderMarkdownElement(payload, layoutTier) {
   return (
     <KnowledgeAssetOwner.Provider value={payload.assetOwner || null}>
-    <MarkdownDocumentView
-      content={payload.content}
-      emptyText={payload.emptyText}
-      citations={payload.citations}
-      messageKey={payload.messageKey}
-      layoutTier={layoutTier}
-    />
+    <CodeDisplayContext.Provider value={payload.codeDisplay}>
+      <MarkdownDocumentView
+        content={payload.content}
+        emptyText={payload.emptyText}
+        citations={payload.citations}
+        messageKey={payload.messageKey}
+        layoutTier={layoutTier}
+      />
+    </CodeDisplayContext.Provider>
     {payload.showCopyButton && String(payload.content || '').trim() ? (
       <div className="message-footer">
         {payload.responseTiming ? (
@@ -910,7 +922,7 @@ function getResponsiveViewer(container, kind, renderElement) {
       kind,
       root,
       payload: {},
-      codeDisplay: { states: new Map() },
+      codeDisplay: { states: new Map(), allowWide: kind === 'conversation' },
       layoutTier: initialLayout.name,
       observer: null,
       frameId: 0,
@@ -968,6 +980,8 @@ function renderMarkdown(container, payload = {}) {
 
   const viewer = getResponsiveViewer(container, 'markdown', renderMarkdownElement);
   viewer.payload = {
+    codeDisplay: payload.displayContext === 'agentic' || container.closest('#view-knowledge, #view-admin, .wiki-authoring-dialog')
+      ? viewer.codeDisplay : null,
     content: String(payload.content || ''),
     emptyText: payload.emptyText,
     citations: payload.citations,

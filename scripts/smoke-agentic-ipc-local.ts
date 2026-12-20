@@ -61,7 +61,7 @@ function registerLocalAgenticIpc(dataRoot, baseUrl, { model = 'oss-test', sshCon
     sshConnectionController });
 }
 
-async function verifyConcurrentModels(invoke, upstream, workspaceId, sentRunEvents) {
+async function verifyConcurrentModels(invoke, upstream, workspaceId, sentRunEvents, otherWorkspace) {
   const first = { workspaceId, threadId: 'multi-a', runId: 'ipc-multi-a', model: 'oss-model-a', prompt: 'FIRST_MODEL_REQUEST' };
   const second = { workspaceId, threadId: 'multi-b', runId: 'ipc-multi-b', model: 'oss-model-b', prompt: 'SECOND_MODEL_REQUEST' };
   const waitForRequest = (run) => waitFor(() => upstream.requests.find(row => JSON.stringify(row.body.input).includes(run.prompt)), 20000);
@@ -86,10 +86,21 @@ async function verifyConcurrentModels(invoke, upstream, workspaceId, sentRunEven
     assert.deepEqual(runs.map(row => [row.runId, row.model, row.status]), [[run.runId, run.model, 'running']]);
   }
   const page = await invoke('list-runs', { workspaceId, limit: 1 });
+  const sidebar = await invoke('list-runs', { workspaceId, limit: 1, summaries: true });
+  const live = [...sidebar.runs, ...(sidebar.additionalActiveRuns || [])];
+  assert.deepEqual(live.map(row => row.runId).sort(), [first.runId, second.runId]);
+  assert(live.every(row => !row.summaryOnly && row.status === 'running'));
   assert.equal(page.runs.length, 1);
   const allActive = [...page.runs, ...(page.additionalActiveRuns || [])].filter(row => row.status === 'running');
   assert.deepEqual(allActive.map(row => row.runId).sort(), [first.runId, second.runId],
     'reopening a project must discover every active run even with a single history row per page');
+
+  const other = { ...first, workspaceId: otherWorkspace.id, runId: 'ipc-other-root', prompt: 'OTHER_PROJECT_REQUEST' };
+  assert.equal((await invoke('start-run', other)).accepted, true);
+  const otherRequest = await waitForRequest(other);
+  assert(!JSON.stringify(otherRequest.body.input).includes(first.prompt));
+  const otherIndex = await invoke('list-runs', { workspaceId: other.workspaceId, historyIndex: true });
+  assert.deepEqual(otherIndex.runs.map(row => row.runId), [other.runId]);
 
   assert.equal((await invoke('cancel-run', first)).ok, true);
   const cancelled = await waitForTerminal(first);
@@ -97,6 +108,11 @@ async function verifyConcurrentModels(invoke, upstream, workspaceId, sentRunEven
   assert.equal(cancelled.threadId, first.threadId);
   await waitFor(() => firstRequest.closed, 8000);
   assert.equal((await invoke('get-run', first)).run.status, 'cancelled');
+  assert.equal(otherRequest.closed, false, 'the same thread id in another project must stay connected');
+  replyCodexText(otherRequest.res, 'OTHER_PROJECT_RESULT');
+  assert.equal((await waitForTerminal(other)).workspaceId, other.workspaceId);
+  assert.equal((await invoke('get-run', other)).run.finalText, 'OTHER_PROJECT_RESULT');
+  assert(!(await invoke('list-runs', { workspaceId, historyIndex: true })).runs.some(row => row.runId === other.runId));
   assert.equal((await invoke('get-run', second)).run.status, 'running');
   assert.equal(secondRequest.closed, false, 'stopping A must leave the B response stream open');
   replyCodexText(secondRequest.res, 'SECOND_MODEL_RESULT');
@@ -180,10 +196,16 @@ async function main() {
       return row && row.status !== 'running' && row;
     }, 20000);
     assert.equal(followup.status, 'completed', followup.error);
+    const todos = [{ content: 'Inspect fixture', status: 'completed' },
+      { content: 'Verify fixture', status: 'in_progress' }, { content: 'Report fixture', status: 'pending' }];
+    saveWorkspaceAgenticRun(workspaceRoot, { ...followup, events: [...followup.events,
+      { type: 'todo_snapshot', output: { todos: todos.slice(0, 1) } },
+      { type: 'todo_snapshot', tool: 'todo', output: { engine: 'codex', todos } }] });
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('Codex fixture answer'));
 
     mode = 'hold';
-    await verifyConcurrentModels(invoke, upstream, workspace.id, electronMock.sentRunEvents);
+    const otherRoot = fs.mkdtempSync(path.join(dataRoot, 'other-project-'));
+    await verifyConcurrentModels(invoke, upstream, workspace.id, electronMock.sentRunEvents, ensureAgenticWorkspace(dataRoot, otherRoot));
     const queueScope = { workspaceId: workspace.id, threadId: 'queue-thread' };
     const activeFollowUp = { ...queueScope, runId: 'ipc-queue-active' };
     const changeFollowUps = (action, payload = {}) => invoke('follow-ups', { ...activeFollowUp, ...payload, action });
@@ -347,9 +369,22 @@ async function main() {
     assert.equal((await invoke('get-run', { workspaceId: reopened.id, runId: 'ipc-fail' })).attachments, undefined);
     await assert.rejects(invoke('list-runs', { threadId: 'ipc-thread' }), /workspace_required/);
     mode = 'answer';
-    await invoke('start-run', { ...draftContext, workspaceId: reopened.id, runId: 'ipc-after-restart', prompt: 'Continue after restart' });
+    await invoke('start-run', { ...draftContext, workspaceId: reopened.id, runId: 'ipc-after-restart', prompt: '계속' });
     await waitFor(() => getWorkspaceAgenticRun(workspaceRoot, 'ipc-after-restart')?.status === 'completed', 20000);
     assert(JSON.stringify(upstream.requests.at(-1).body.input).includes('Follow-up request'));
+    const resumed = getWorkspaceAgenticRun(workspaceRoot, 'ipc-after-restart');
+    assert.deepEqual(resumed.events.find(event => event.type === 'todo_snapshot')?.output.todos, todos);
+    const lastInput = upstream.requests.at(-1).body.input.filter(item => item.role === 'user').at(-1);
+    assert(lastInput.content.some(part => part.text?.includes(JSON.stringify(todos))));
+    const reopenedScope = { ...draftContext, workspaceId: reopened.id };
+    await invoke('start-run', { ...reopenedScope, runId: 'ipc-resume-again', prompt: '계속' });
+    const again = await waitForRun('ipc-resume-again');
+    assert.equal(again.status, 'completed', again.error);
+    assert.deepEqual(again.events.filter(event => event.type === 'todo_snapshot').map(event => event.output.todos), [todos]);
+    await invoke('start-run', { ...reopenedScope, runId: 'ipc-new-task', prompt: 'Start a separate task' });
+    const newTask = await waitForRun('ipc-new-task');
+    assert.equal(newTask.status, 'completed', newTask.error);
+    assert(!newTask.events.some(event => event.type === 'todo_snapshot'));
     assert.equal(getWorkspaceAgenticRun(workspaceRoot, 'ipc-after-restart').events.find((event) => event.type === 'codex_thread')?.output.threadId,
       completed.events.find((event) => event.type === 'codex_thread')?.output.threadId, 'the native thread must resume from the workspace');
     await invoke('start-run', { workspaceId: reopened.id, threadId: 'goal-thread', runId: 'ipc-goal-cleared', prompt: '/goal clear', model: 'oss-test' });

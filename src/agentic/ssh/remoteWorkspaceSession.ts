@@ -17,6 +17,8 @@ function asErrorCode(err, fallback = 'ssh_connection_failed') {
 
 function isConnectionLoss(err) {
   const value = asErrorCode(err, '').toLowerCase();
+  // SFTP reports SSH_FX_NO_CONNECTION and SSH_FX_CONNECTION_LOST as numeric status codes.
+  if (value === '6' || value === '7') return true;
   return /ssh_connection|econn|epipe|socket|channel.*closed|no response|connection.*lost|connection.*reset/.test(value);
 }
 
@@ -196,9 +198,13 @@ class RemoteWorkspaceSession extends EventEmitter {
         if (handle !== this.handle || this.state !== 'connected') throw new Error('ssh_connection_lost');
         return await operation(handle);
       } catch (err) {
-        if (attempt >= attempts || !isConnectionLoss(err) || signal?.aborted) throw err;
-        await this.closeHandle('read_retry');
-        this.setState('disconnected', { error: err, reason: 'read_retry' });
+        if (attempt >= attempts || !isConnectionLoss(err) || signal?.aborted || this.state === 'closed' || this.state === 'closing') throw err;
+        if (handle === this.handle) {
+          await this.closeHandle('read_retry');
+          if (this.state === 'connected' && !this.handle) {
+            this.setState('disconnected', { error: err, reason: 'read_retry' });
+          }
+        }
       } finally {
         this.releaseOperation();
       }

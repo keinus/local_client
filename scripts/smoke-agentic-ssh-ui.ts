@@ -14,6 +14,10 @@ async function main() {
   let renders = 0;
   let reconnectRequest = null;
   const api = {
+    async manageAgenticSshMcp({ workspaceId, action }) {
+      assert.equal(workspaceId, 'ws_recent');
+      return { rows: [{ id: 'serena', version: 'test', running: action === 'status' }] };
+    },
     async listAgenticSshTargets() {
       return { targets: [{ id: 'dev', label: 'devbox', hostLabel: 'dev.internal', username: 'deploy', port: 22, transport: 'proxy_command' }] };
     },
@@ -29,7 +33,7 @@ async function main() {
   const sheet = createAgenticSshConnectionSheet({
     state,
     getAppApi: () => api,
-    workspace: { applyAgenticWorkspaceSelection() {}, selectAgenticWorkspace() {} },
+    workspace: { workspaceHasActiveRun: () => false, applyAgenticWorkspaceSelection() {}, selectAgenticWorkspace() {} },
     refreshApprovals: async () => {},
     refreshRuns: async () => {},
     refreshGit: async () => {},
@@ -83,6 +87,11 @@ async function main() {
   html = sheet.renderHtml();
   assert.match(html, /agenticSshRemotePath/);
   assert.match(html, /이 폴더를 workspace로 열기/);
+  state.agenticWorkspaceId = 'ws_recent';
+  await sheet.workspaceAction('mcp');
+  assert.match(sheet.renderHtml(), /serena · test · 실행 중/);
+  await sheet.handleAction({ getAttribute: name => name === 'data-agentic-ssh-action' ? 'mcp-stop' : 'serena' });
+  assert.match(sheet.renderHtml(), /serena · test · 중지됨/);
   assert.ok(renders >= 3, 'SSH flow events should request rerendering');
   console.log(JSON.stringify({ ok: true, renders }));
 }

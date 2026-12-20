@@ -94,7 +94,7 @@ function createChatComposerView({ state, composerState, restoreThreadScroll }) {
     const maxHeight = workspacePromptMaxHeight();
     if (!prompt) return;
     if (typeof prompt.resizeTo === 'function') {
-      prompt.resizeTo(maxHeight, 45, state.chatComposerExpanded);
+      prompt.resizeTo(maxHeight, 40, state.chatComposerExpanded);
       composerLayoutSignature = workspaceComposerLayoutSignature();
       return;
     }
@@ -112,7 +112,7 @@ function createChatComposerView({ state, composerState, restoreThreadScroll }) {
     }
     prompt.style.height = 'auto';
     const scrollHeight = Number(prompt.scrollHeight || 0);
-    const nextHeight = state.chatComposerExpanded ? maxHeight : Math.max(45, Math.min(scrollHeight, maxHeight));
+    const nextHeight = state.chatComposerExpanded ? maxHeight : Math.max(40, Math.min(scrollHeight, maxHeight));
     prompt.style.height = `${nextHeight}px`;
     prompt.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
     prompt.scrollTop = savedScroll;

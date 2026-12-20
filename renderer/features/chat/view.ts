@@ -712,6 +712,16 @@ function createChatView({
     if (panel) {
       panel.hidden = !state.chatAttachmentPanelOpen || !attachments.length;
       syncAttachmentItems(panel, attachments);
+      if (!panel.hidden) {
+        const layout = panel.closest('.workspace-chat-layout');
+        const anchor = panel.offsetParent;
+        if (layout && anchor) {
+          const room = anchor.getBoundingClientRect().top - layout.getBoundingClientRect().top - 16;
+          panel.style.bottom = room < 140 ? 'auto' : '';
+          panel.style.top = room < 140 ? '0' : '';
+          panel.style.maxHeight = room < 140 ? '' : `min(320px, 60vh, ${room}px)`;
+        }
+      }
     }
   }
 

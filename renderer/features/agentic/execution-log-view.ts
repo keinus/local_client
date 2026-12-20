@@ -115,8 +115,7 @@ function createAgenticExecutionLogView({ state, getAppApi, esc, escAttr }) {
   function logStatus(ctx) {
     if (ctx.rows.size) {
       const more = ctx.nextCursor == null ? '' : ' · 다음 기록 있음';
-      const failures = [...ctx.rows.values()].filter(entry => entry.row.status === 'failed').length;
-      return `불러온 호출 ${ctx.rows.size}개 · 실패 ${failures}개${more}`;
+      return `불러온 호출 ${ctx.rows.size}개${more}`;
     }
     if (ctx.live) return '첫 요청이 기록되기를 기다리는 중입니다.';
     if (ctx.native) {

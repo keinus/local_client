@@ -1,5 +1,5 @@
 /* eslint-disable no-console */
-const { createHarness, waitFor, click, input, key, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
+const { createHarness, waitFor, click, openAgenticCenterView, input, key, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
 
 async function main() {
   const h = await createHarness('agentic-project-layout');
@@ -103,7 +103,7 @@ async function main() {
     await click(c, '#agenticTaskInboxToggle');
     await key(c, 'Escape');
     for (const tab of ['document', 'changes', 'verification', 'logs', 'conversation']) {
-      await click(c, '#agenticCenterTab-' + tab);
+      await openAgenticCenterView(c, tab);
       assert(await c.evaluate(`document.querySelector('[data-agentic-center-panel="${tab}"]').hidden===false`), 'Tab did not activate: ' + tab);
     }
     assert(await c.evaluate(`!window.__removedTranscript && window.__retainedMessages===document.getElementById('agenticMessages') && window.__retainedPrompt===document.getElementById('agenticTaskPrompt') && window.__retainedPrompt.value==='입력 중인 후속 작업'`), 'A chrome update detached the transcript or replaced the draft');
@@ -113,10 +113,16 @@ async function main() {
     await seed({ ...fixture, workspaceDisplayName: '', workspaceRootLabel: 'E:\\another-project\\local_client' });
     assert(await c.evaluate(`document.querySelector('[data-agentic-project-name]').textContent==='local_client' && document.querySelector('[data-agentic-project-path]').textContent===${JSON.stringify('E:\\another-project\\local_client')}`), 'Same-name projects must show their distinct full paths');
     await seed({ ...fixture, workspaceDisplayName: '원격 작업', workspaceRootLabel: '/srv/apps/local_client', workspaceKind: 'ssh', workspaceTargetLabel: 'dev@build-host' });
-    assert(await c.evaluate(`document.querySelector('.agentic-project-location').textContent.includes('dev@build-host') && document.querySelector('[data-agentic-project-path]').textContent==='/srv/apps/local_client' && document.querySelectorAll('[data-agentic-workspace-actions="canvas"] [data-agentic-ssh-workspace-action]').length===3`), 'Remote workspace identity/actions were lost');
+    assert(await c.evaluate(`document.querySelector('.agentic-project-location').textContent.includes('dev@build-host') && document.querySelector('[data-agentic-project-path]').textContent==='/srv/apps/local_client'
+      && ['reconnect', 'disconnect', 'mcp', 'logs'].every(action => document.querySelector('[data-agentic-workspace-actions="canvas"] [data-agentic-ssh-workspace-action="' + action + '"]'))`), 'Remote workspace identity/actions were lost');
     checks.push('Same-name folders on different drives and SSH projects remain distinguishable');
 
     await seed({ ...fixture, running: true, activeRunId: 'project-stream-run', selectedRunId: 'project-stream-run', runs: [{ ...fixture.runs[0], runId: 'project-stream-run', status: 'running', finalText: '', agenticEvents: [] }] });
+    assert(await c.evaluate(`Boolean(document.querySelector('#agenticTaskInbox [aria-label="프로젝트 추가"]:enabled'))
+      && Boolean(document.querySelector('#agenticProjectMenu [data-agentic-workspace-picker]:enabled'))`),
+    'Project selection must remain available during another run');
+    assert(await c.evaluate(`document.querySelector('[data-agentic-live-placeholder]')?.getBoundingClientRect().height === 30`),
+      'Waiting for the first token should take one line');
     await c.evaluate(`window.__agenticSmokeRender.appendEvent({type:'text_delta',step:1,text:'한 줄의 출력'});true`);
     await waitFor(c, 'document.querySelector("[data-agentic-live-output]")');
     await c.evaluate(`window.__streamBox=document.getElementById('agenticMessages');window.__streamHost=document.querySelector('[data-agentic-live-output]');true`);

@@ -146,6 +146,7 @@ function codexThreadConfig(options, workspaceCrowbett = null) {
     config.mcp_servers = {};
     for (const configured of mcp.servers || []) {
       if (!configured.enabled || !configured.command) continue;
+      if (options.workspaceContext?.kind === 'ssh' && ['crowbett', 'serena'].includes(configured.id)) continue;
       const server = configured.id === CROWBETT_MCP_ID ? workspaceCrowbett : resolveMcpServerPaths(configured);
       if (!server) continue;
       config.mcp_servers[server.id] = {

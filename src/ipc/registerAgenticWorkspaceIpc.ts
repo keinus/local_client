@@ -296,6 +296,23 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     return { ok: true, connection: sshConnections.status(asString(p, 'workspaceId', '', 160).trim()) };
   });
 
+  ipcMain.handle('agentic:manage-ssh-mcp', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
+    if (workspace?.kind !== 'ssh') throw new Error('ssh_workspace_required');
+    const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: true });
+    const { manageRemoteMcp } = require('../agentic/ssh/remoteMcpManager');
+    const rows = await manageRemoteMcp(backend, p.action, p.id, async version => {
+      const result = await dialog.showMessageBox({
+        type: 'warning', buttons: ['취소', '패키지 제거'], defaultId: 0, cancelId: 0,
+        message: `${workspace.targetLabel || workspace.id}에서 ${p.id} ${version} 패키지를 제거할까요?`,
+        detail: '다른 프로젝트에서도 사용하는 실행 파일입니다. 분석 캐시는 유지됩니다. SSH 사용을 켜 두면 다음 작업에서 다시 설치를 요청합니다.'
+      });
+      return result.response === 1;
+    });
+    return { ok: true, rows };
+  });
+
   ipcMain.handle('agentic:get-ssh-connection-log', async (_event, payload) => {
     const p = asObject(payload);
     return {

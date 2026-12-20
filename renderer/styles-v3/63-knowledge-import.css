@@ -1525,7 +1525,7 @@ application's existing surface/color tokens. */
     min-height: 208px;
   }
 
-  #view-knowledge .wiki-reader-content,
+  #view-knowledge .wiki-reader-content { width: min(760px, calc(100% - 32px)); }
   #view-knowledge .wiki-document-canvas .knowledge-editor-form {
     width: min(100%, calc(100% - 32px));
   }
@@ -2463,7 +2463,7 @@ application's existing surface/color tokens. */
 .wiki-composer-dialog .wiki-composer-body-label { display: flex; width: 100%; min-height: 0; }
 .wiki-authoring-dialog .wiki-composer-body textarea {
   flex: 1; min-height: 0; resize: none; padding: 5px 2px; border: 0;
-  background: transparent; font: 13px/1.7 var(--v3-font-ui);
+  background: transparent; font: 15px/1.6 var(--v3-font-ui);
 }
 .wiki-authoring-dialog :is(input, textarea)::placeholder { color: var(--muted-foreground); }
 .wiki-authoring-dialog :is(input, textarea, button, summary):focus-visible,
@@ -2472,10 +2472,6 @@ application's existing surface/color tokens. */
 }
 .wiki-authoring-dialog :is(input, textarea)[aria-invalid=true] { box-shadow: inset 0 -1px var(--destructive); }
 .wiki-composer-preview { width: 100%; min-height: 0; border: 1px solid var(--border); border-radius: 6px; padding: 16px; overflow-wrap: anywhere; }
-.wiki-authoring-dialog .markdown-document { font-size: 14px; line-height: 1.7; }
-.wiki-authoring-dialog .markdown-document h1 { font-size: 1.42em; }
-.wiki-authoring-dialog .markdown-document h2 { font-size: 1.26em; }
-.wiki-authoring-dialog .markdown-document h3 { font-size: 1.12em; }
 .wiki-composer-tools { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--background); }
 .wiki-composer-tools-heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border-bottom: 1px solid var(--border); }
 .wiki-composer-tools-heading h3 { font-size: 14px; }

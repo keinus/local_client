@@ -421,6 +421,10 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     }
     try {
       scope.signal.throwIfAborted();
+      if (controls.readOnly) {
+        await readCurrent();
+        return fallback;
+      }
       const requestedCutoff = controls.cutoff ?? options.workspaceMemoryCutoff;
       try {
         slot = slotFor(options);
@@ -492,7 +496,8 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     state?.close();
   }
 
-  return { activate, completed, prepare, release, shutdown };
+  const readCurrent = (options, controls) => prepare(options, { ...controls, readOnly: true });
+  return { activate, completed, prepare, readCurrent, release, shutdown };
 }
 
 module.exports = { createWorkspaceMemoryService };

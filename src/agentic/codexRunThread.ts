@@ -5,7 +5,7 @@ const { prepareCrowbettMcp } = require('./crowbettMcp');
 const { codexRuntimeKey } = require('./codexRuntimePool');
 const { spawnCodexProcess, withCodexStartupLock } = require('./codexProcess');
 const { createCodexClient } = require('./codexClient');
-const { discoverCodexContextWindow } = require('./codexContext');
+const { discoverCodexContextWindow, writeCodexContextCatalog } = require('./codexContext');
 const { openCodexAgenticGateway } = require('../codexResponsesGateway');
 const { userInput, textInput } = require('./codexRunInput');
 
@@ -25,12 +25,14 @@ async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal,
   const key = codexRuntimeKey({ processOptions, runtime, threadConfig, approvalPolicy, localCwd, skillRoots, experimentalApi: true })
     + (clearGoal ? ':goal-clear' : '');
   const start = (callbacks, lifetime) => withCodexStartupLock(codexHome, async () => {
-    let nativeClient, gateway;
+    let nativeClient, gateway, catalog;
     const stop = () => { void nativeClient?.close().catch(() => {}); };
     lifetime.addEventListener('abort', stop, { once: true });
     const close = async () => {
       lifetime.removeEventListener('abort', stop);
-      try { await nativeClient?.close(); } finally { await gateway?.close(); }
+      try { await nativeClient?.close(); } finally {
+        await Promise.all([gateway?.close(), catalog && fs.promises.rm(catalog, { force: true })]);
+      }
     };
     try {
       lifetime.throwIfAborted();
@@ -39,9 +41,13 @@ async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal,
         const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
         selectedRuntime = { ...runtime, contextWindowTokens };
         gateway = await openCodexAgenticGateway(selectedRuntime, lifetime, callbacks.getProviderDiagnosticReporter,
-          { getWorkspaceMemoryReference: callbacks.getWorkspaceMemoryReference });
+          { getWorkspaceMemoryReference: callbacks.getWorkspaceMemoryReference, getNetworkRecovery: callbacks.getNetworkRecovery });
       }
       const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, codexHome);
+      if (gateway) {
+        catalog = await writeCodexContextCatalog(codexHome, selectedRuntime);
+        if (catalog) actualOptions.args.push('-c', 'model_catalog_json=' + JSON.stringify(catalog));
+      }
       nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
         : createCodexClient(spawnCodexProcess(actualOptions), callbacks);
       lifetime.throwIfAborted();

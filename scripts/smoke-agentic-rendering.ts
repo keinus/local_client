@@ -2419,8 +2419,8 @@ function buildFocusedWorkspaceExpression(width) {
           diffDock: rect(document.querySelector('[data-agentic-diff-dock]')),
           answer: rect(document.querySelector('.agentic-answer-viewer')),
           runCanvas: rect(runCanvas),
-          railLeft: runCanvas.getBoundingClientRect().left + Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 810) / 2),
-          railRight: runCanvas.getBoundingClientRect().right - Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 810) / 2),
+          railLeft: runCanvas.getBoundingClientRect().left + Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 760) / 2),
+          railRight: runCanvas.getBoundingClientRect().right - Math.max(16, Math.min(innerWidth * .03, runCanvas.clientWidth * .06, 44), (runCanvas.clientWidth - 760) / 2),
           messages: rect(messages),
           messagesPaddingInline: Math.round(
             Number.parseFloat(messagesStyle?.paddingLeft || '0') +
@@ -2446,6 +2446,8 @@ function buildFocusedWorkspaceExpression(width) {
           markdownRenderer: rect(markdownRenderer),
           narrativePaddingInline: Number.parseFloat(stepStyle?.paddingLeft || '0') + Number.parseFloat(stepStyle?.paddingRight || '0'),
           narrativeDocument: rect(markdownRenderer?.querySelector('.markdown-document')),
+          copyFooter: rect(markdownRenderer?.querySelector(':scope > .message-footer')),
+          copyGap: Number.parseFloat(getComputedStyle(markdownRenderer).columnGap) || 0,
           composer: rect(composer),
           canvasContainerType: runCanvas ? getComputedStyle(runCanvas).containerType : ''
         };
@@ -2572,12 +2574,18 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(geometry.canvasContainerType === 'inline-size', `Agentic canvas is not an inline-size container at ${width}px: ${geometry.canvasContainerType}`);
   assert(messagesContentWidth > 0, `Agentic messages have no content width at ${width}px: ${JSON.stringify(geometry)}`);
   assert(JSON.stringify((geometry.transcriptSteps || []).map((group) => group.step)) === JSON.stringify(['1', '2']), `Agentic transcript should preserve step groups at ${width}px: ${JSON.stringify(geometry.transcriptSteps)}`);
-  assert(Number(geometry.transcriptStepGap || 0) >= 18, `Agentic step spacing is too tight at ${width}px: ${JSON.stringify(geometry)}`);
+  assert(Number(geometry.transcriptStepGap) === 7, `Agentic step spacing should be 7px at ${width}px: ${JSON.stringify(geometry)}`);
   assert((geometry.transcriptStepGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(geometry.transcriptStepGap || 0)) <= 1), `Agentic step spacing is inconsistent at ${width}px: ${JSON.stringify(geometry)}`);
   assert(Math.abs(transcriptWidth - expectedTranscriptWidth) <= 2, `Agentic transcript did not fill its responsive content width at ${width}px: ${JSON.stringify(geometry)}`);
   const narrativeWidth = transcriptWidth - Number(geometry.narrativePaddingInline || 0);
   assert(Math.abs(Number(geometry.markdownRenderer?.width || 0) - narrativeWidth) <= 2, `Agent narrative copy did not fill its step content box at ${width}px: ${JSON.stringify(geometry)}`);
-  assert(Math.abs(Number(geometry.narrativeDocument?.width || 0) - narrativeWidth) <= 2, `Agentic prose did not fill its readable width at ${width}px: ${JSON.stringify(geometry)}`);
+  const copyWidth = geometry.copyFooter?.width || 0;
+  assert(copyWidth >= 30 && geometry.copyFooter.right <= geometry.markdownRenderer.right + 1,
+    `Agentic copy action must fit inside the output at ${width}px`);
+  assert(Math.abs(geometry.narrativeDocument.right + geometry.copyGap - geometry.copyFooter.left) <= 2,
+    `Agentic prose must not overlap the copy action at ${width}px`);
+  assert(Math.abs(geometry.narrativeDocument.width + geometry.copyGap + copyWidth - narrativeWidth) <= 2,
+    `Agentic prose and copy action did not fill the row at ${width}px: ${JSON.stringify(geometry)}`);
   assert(composerWidth > 0 && Math.abs(composerWidth - expectedTranscriptWidth) <= 2, `Agentic composer must fill its central grid at ${width}px: ${JSON.stringify(geometry)}`);
   for (const element of [geometry.transcript, geometry.composer]) assert(Math.abs(element.left - geometry.railLeft) <= 2 && Math.abs(element.right - geometry.railRight) <= 2, `Agentic prose and composer should share the same grid at ${width}px: ${JSON.stringify(geometry)}`);
   assert(snapshot?.initial?.runHeaderTitleFullyVisible === true, `run title clipped at ${width}px`);
@@ -2625,7 +2633,7 @@ function assertFocusedWorkspaceSnapshot(snapshot, width) {
   assert(snapshot?.logsPanelVisible === true && Number(snapshot?.logRowCount || 0) > 0, `command log view failed at ${width}px`);
   assert(snapshot?.changes?.todoPresent === true, `work plan disappeared in changes view at ${width}px`);
   if (width >= 1300 && landscape) {
-    const idealReview = Math.min(540, Math.max(364, width * .29));
+    const idealReview = Math.min(480, Math.max(364, width * .245));
     const rightEdge = geometry.diffDock?.width ? geometry.diffDock.left : geometry.shell.right;
     assert(snapshot.initial.workInspectorVisible && Math.abs(geometry.inspector.width - idealReview) <= 1
       && Math.abs(geometry.inspector.left - geometry.runCanvas.right) <= 1 && Math.abs(geometry.inspector.right - rightEdge) <= 1,
@@ -3838,7 +3846,7 @@ async function main() {
       assert(String(result.commandUiSnapshot?.misraDraft || '').startsWith('/misra '), `MISRA menu item should write /misra draft, got ${result.commandUiSnapshot?.misraDraft}`);
       assert(String(result.commandUiSnapshot?.goalDraft || '').startsWith('/goal '), 'Goal menu item should write /goal draft');
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
-      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 48, `Agentic short prompt should keep the compact editor minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
+      assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight) === 40, `Agentic short prompt should keep the compact editor minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.mediumHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0), `Agentic prompt should grow with multiline input, got short=${result.agenticPromptAutoGrowSnapshot?.shortHeight} medium=${result.agenticPromptAutoGrowSnapshot?.mediumHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) > 0 && Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) <= 120, `Agentic compact prompt should use the responsive 120px cap, got ${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.cappedHeight || 0) <= Number(result.agenticPromptAutoGrowSnapshot?.maxHeight || 0) + 1, `Agentic prompt should stop growing at its cap, got height=${result.agenticPromptAutoGrowSnapshot?.cappedHeight} max=${result.agenticPromptAutoGrowSnapshot?.maxHeight}`);
@@ -3857,7 +3865,7 @@ async function main() {
         'all three reasoning steps must remain in order without duplication');
       const phoneTurns = result.messageViewportWidth < 720;
       const turnGap = phoneTurns ? 1.1 * result.messageFontSize : 18;
-      const turnInset = phoneTurns ? result.messageFontSize : 30;
+      const turnInset = phoneTurns ? result.messageFontSize : 18;
       assert(Math.abs(Number.parseFloat(result.messageGap) - turnGap) <= .1, `Agentic conversation turn gap should be ${turnGap}px, got ${result.messageGap}`);
       assert(Math.abs(Number.parseFloat(result.messagePaddingTop) - turnInset) <= .1, `Agentic conversation top padding should be ${turnInset}px, got ${result.messagePaddingTop}`);
       assert(String(result.messageMetaMarginBottom || '') === '0px', `User timestamp should sit below the message without extra margin, got ${result.messageMetaMarginBottom}`);
@@ -3872,7 +3880,7 @@ async function main() {
       assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
       assert(result.activityGroups === 1, `expected one folded step activity group, got ${result.activityGroups}`);
       assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
-      assert(String(result.activityText || '').includes('활동 1개'), 'activity group should count the call once');
+      assert(String(result.activityText || '').includes('1건') && !/실패 \d+건/.test(result.activityText), 'activity group should count the call once');
       assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
       assert(result.activityDetailsBackground === result.activityPalette.surface, `step activity container should use the dark surface, got ${result.activityDetailsBackground}`);
       assert((result.activityItemBackgrounds || []).length === 4, `expected four themed step activity items, got ${JSON.stringify(result.activityItemBackgrounds)}`);
@@ -3908,7 +3916,7 @@ async function main() {
       assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
       assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
       assert(JSON.stringify((result.spacingSnapshot?.stepGroups || []).map((group) => group.step)) === JSON.stringify(['1', '1', '2', '3']), `Agentic transcript should lay out the activity card between messages, got ${JSON.stringify(result.spacingSnapshot?.stepGroups)}`);
-      assert(Number(result.spacingSnapshot?.stepGroupGap || 0) >= 18, `Agentic steps should have a readable vertical gap, got ${result.spacingSnapshot?.stepGroupGap}`);
+      assert(Number(result.spacingSnapshot?.stepGroupGap) === 7, `Agentic steps should have a readable vertical gap, got ${result.spacingSnapshot?.stepGroupGap}`);
       assert((result.spacingSnapshot?.stepGroupGaps || []).every((gap) => Math.abs(Number(gap || 0) - Number(result.spacingSnapshot?.stepGroupGap || 0)) <= 1), `Agentic step gaps should be consistent, got ${JSON.stringify(result.spacingSnapshot?.stepGroupGaps)}`);
       assert(result.singleNewlineSnapshot?.paragraphCount === 1, `single-newline markdown should stay in one paragraph, got ${result.singleNewlineSnapshot?.paragraphCount}`);
       assert(result.singleNewlineSnapshot?.brCount === 2, `single-newline markdown should render exactly two line breaks, got ${result.singleNewlineSnapshot?.brCount}`);

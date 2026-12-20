@@ -64,6 +64,8 @@ function saveCodexSession(file, row) {
   writeSessionJson(file, { threadId: row.threadId, turnId: row.turnId || '',
     ...(row.firstTurnState ? { firstTurnState: row.firstTurnState } : {}),
     ...(row.pendingUserInput ? { pendingUserInput: row.pendingUserInput } : {}),
+    ...(row.sshMcpKey ? { sshMcpKey: row.sshMcpKey } : {}),
+    ...(row.ragSearchTool ? { ragSearchTool: true } : {}),
     ...(row.kbRegistrationTool ? { kbRegistrationTool: true } : {}), updatedAt: new Date().toISOString() });
 }
 
@@ -175,14 +177,14 @@ async function stageWorkspaceCodexSession(files, paths) {
   };
 }
 
-function createCodexRunSession({ file, workspaceSession, run, firstTurn, hasKbTool, previousUserInput, runId, emit }) {
+function createCodexRunSession({ file, workspaceSession, run, firstTurn, hasKbTool, hasRagTool, sshMcpKey = '', previousUserInput, runId, emit }) {
   let pendingUserInput = previousUserInput;
   let state;
   let submittingReply = false;
   function persist() {
     firstTurn.persist();
     state = { threadId: run.threadId, turnId: run.turnId, firstTurnState: firstTurn.state,
-      kbRegistrationTool: hasKbTool, pendingUserInput };
+      kbRegistrationTool: hasKbTool, ragSearchTool: hasRagTool, ...(sshMcpKey ? { sshMcpKey } : {}), pendingUserInput };
     if (!workspaceSession) saveCodexSession(file, state);
   }
   return {

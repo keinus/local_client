@@ -64,6 +64,10 @@ export function applyResponsiveLayout(container, width) {
   const availableWidth = width || container.clientWidth || container.getBoundingClientRect().width || 0;
   const layout = pickResponsiveLayout(availableWidth);
   container.dataset.layout = layout.name;
+  if (container.id === 'chatMessages') {
+    layout.proseSize = '15px';
+    layout.proseLineHeight = '1.6';
+  }
   if (container.closest('.workspace-focus-canvas, .agentic-run-canvas')) {
     layout.assistantMaxWidth = '100%';
     layout.userMaxWidth = 'min(88%, 580px)';

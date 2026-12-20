@@ -39,7 +39,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `rag.docTopKDefault` | `25` |
 | `rag.finalContextChunkCount` | `25` |
 | `rag.graphContextMaxTokens` | `1200` |
-| `rag.mcpSearchEnabled` | `false` |
+| `rag.mcpSearchEnabled` | `true` |
 | `rag.mcpSearchMaxServers` | `4` |
 | `rag.mcpSearchMaxHits` | `8` |
 | `rag.mcpSearchMaxLibrariesPerServer` | `3` |
@@ -98,7 +98,7 @@ Agentic은 Codex app-server를 사용합니다. 아래의 기존 agentic.runtime
 | `agentic.skills.maxSkillBytes` | `200000` |
 | `agentic.skills.allowedSubdirs` | `["references","templates","scripts","assets"]` |
 | `agentic.skills.bootstrapSkillNames` | `[]` |
-| `agentic.mcp.enabled` | `false` |
+| `agentic.mcp.enabled` | `true` |
 | `agentic.mcp.maxRevealedTools` | `12` |
 | `agentic.mcp.maxSchemaTokens` | `6000` |
 | `agentic.mcp.discoveryTimeoutMs` | `5000` |

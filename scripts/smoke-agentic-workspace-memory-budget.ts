@@ -11,6 +11,42 @@ const { startCodexResponseServer, replyCodexText } = require('./fixtures/codex-r
 const part = text => ({ type: 'input_text', text });
 const user = (...content) => ({ role: 'user', content });
 
+async function testRemoteMemory(provider, root) {
+  const { fakeRemote } = require('./smoke-agentic-ssh-workspace-backend');
+  const { createSshWorkspaceBackend } = require('../src/agentic/ssh/sshWorkspaceBackend');
+  const { openAgenticWorkspaceHistory } = require('../src/agentic/workspaceHistory');
+  const { createWorkspaceMemoryService } = require('../src/agentic/workspaceMemoryService');
+  const remote = fakeRemote();
+  const workspaceId = 'ssh-budget';
+  const workspaceRoot = '/srv/project';
+  const backend = createSshWorkspaceBackend({ root: workspaceRoot, workspaceId, session: remote.session });
+  const workspaceHistory = await openAgenticWorkspaceHistory({ id: workspaceId, root: workspaceRoot, kind: 'ssh' }, backend);
+  const dataRoot = path.join(root, 'ssh-data');
+  const workspaceMemory = createWorkspaceMemoryService(dataRoot);
+  const service = createCodexRunService({ recordEvent() {} });
+  try {
+    const run = async (id, note, window = 65536) => {
+      remote.nodes.set(workspaceRoot + '/memory.md', { type: 'file', uid: 0, gid: 0, mode: 0o100600, content: Buffer.from(note) });
+      const result = await service.execute({ dataRoot, workspaceHistory, workspaceMemory, workspaceStorageRoot: workspaceRoot,
+        workspaceFiles: workspaceHistory.files, threadId: 'same-thread', runId: id,
+        workspaceContext: { kind: 'ssh', workspaceId, workspaceRoot, backend },
+        runtime: { model: 'oss-test', baseUrl: provider.baseUrl, contextWindowTokens: window },
+        messages: [{ role: 'user', content: id }], signal: AbortSignal.timeout(30000) });
+      const input = JSON.stringify(provider.requests.at(-1).body.input);
+      assert(input.includes(id));
+      return { input, events: result.events };
+    };
+    assert((await run('remote-first', 'REMOTE_NOTE_ONE')).input.includes('REMOTE_NOTE_ONE'));
+    const updated = await run('remote-next', 'REMOTE_NOTE_TWO');
+    assert(updated.input.includes('REMOTE_NOTE_TWO') && !updated.input.includes('REMOTE_NOTE_ONE'));
+    const long = await run('remote-long', '# Notes\nREMOTE_NOTE_LONG ' + '한글😀 '.repeat(2000));
+    assert(long.input.includes('REMOTE_NOTE_LONG') && !long.input.includes('REMOTE_NOTE_TWO'));
+    assert(long.input.includes('…') && !long.input.includes('한글😀 '.repeat(2000)));
+    const tight = await run('remote-tight', 'REMOTE_NOTE_TIGHT', 1000);
+    assert(tight.events.some(event => event.type === 'workspace_memory' && event.output.reason === 'budget'));
+  } finally { workspaceMemory.shutdown(); }
+}
+
 async function testNative(provider, root) {
   const workspaceRoot = path.join(root, 'workspace');
   fs.mkdirSync(workspaceRoot);
@@ -84,6 +120,7 @@ async function main() {
   try {
     await testNative(provider, root);
     await testGateway(provider);
+    await testRemoteMemory(provider, root);
     console.log('SMOKE PASS: actual provider budget preserves Agentic user input, images and native history');
   } finally {
     await shutdownCodexRuns();

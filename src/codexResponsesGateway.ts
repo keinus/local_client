@@ -54,6 +54,27 @@ function omitMalformedToolHistory(payload) {
     !((item?.type === 'function_call' || item?.type === 'function_call_output') && malformed.has(item.call_id))) };
 }
 
+function reduceCompactionInput(input, lastAttempt) {
+  if (!Array.isArray(input)) return null;
+  // Keep the summary prompt, the latest user request and instruction messages.
+  const prompt = input.length - 1;
+  let user = prompt - 1;
+  while (user >= 0 && input[user]?.role !== 'user') user--;
+  const history = input.filter((item, index) => index !== prompt && index !== user &&
+    item?.role !== 'developer' && item?.role !== 'system');
+  if (!history.length) return null;
+  const sizes = history.map(item => JSON.stringify(item).length);
+  let remaining = sizes.reduce((sum, size) => sum + size, 0) * (lastAttempt ? 1 : 0.25);
+  const removed = new Set();
+  const calls = new Set();
+  for (let i = 0; i < history.length && remaining > 0; i++) {
+    removed.add(history[i]);
+    if (history[i]?.call_id) calls.add(history[i].call_id);
+    remaining -= sizes[i];
+  }
+  return input.filter(item => !removed.has(item) && !calls.has(item?.call_id));
+}
+
 function estimateResponsesTokens(payload) {
   let imageTokens = 0;
   const json = JSON.stringify(payload, (_key, value) => {
@@ -72,13 +93,20 @@ function fitWorkspaceMemory(payload, runtime, reference) {
   let index = input.length - 1;
   while (index >= 0 && input[index]?.role !== 'user') index--;
   const message = input[index];
-  const part = Array.isArray(message?.content) && message.content.at(-1);
-  // Codex puts the extra input in the same message after the user's own parts.
-  // A single pasted JSON object or a matching value in older history is user data.
-  if (!part || message.content.length < 2 || part.type !== 'input_text' || part.text !== reference.text) return payload;
-  const matches = message.content.filter(item => item?.type === 'input_text' && item.text === reference.text).length;
-  if (matches !== reference.matchingParts) return payload;
-  const content = message.content.slice(0, -1);
+  const parts = message?.content;
+  if (!Array.isArray(parts)) {
+    if (reference.transient) reference.onOmitted();
+    return payload;
+  }
+  // SSH snapshots are added only on the wire. For native references, remove
+  // only the known app-added part, never an identical user-authored value.
+  const part = reference.transient ? { type: 'input_text', text: reference.text } : parts.at(-1);
+  if (!reference.transient) {
+    if (parts.length < 2 || part?.type !== 'input_text' || part.text !== reference.text) return payload;
+    const matches = parts.filter(item => item?.type === 'input_text' && item.text === reference.text).length;
+    if (matches !== reference.matchingParts) return payload;
+  }
+  const content = reference.transient ? parts.slice() : parts.slice(0, -1);
   input[index] = { ...message, content };
   const withoutMemory = { ...payload, input };
   const model = payload.model || runtime.model;
@@ -93,15 +121,15 @@ function fitWorkspaceMemory(payload, runtime, reference) {
     const candidate = { ...part, text };
     const over = estimateTextTokens(JSON.stringify(candidate)) - remaining;
     if (over <= 0) {
-      if (text === reference.text) return payload;
       content.push(candidate);
-      break;
+      return withoutMemory;
     }
     const maxTokens = estimateTextTokens(text) - over;
     if (maxTokens <= 0) break;
     try { text = reference.fit(maxTokens); } catch { break; }
     if (typeof text !== 'string' || estimateTextTokens(text) > maxTokens) break;
   }
+  reference.onOmitted?.();
   return withoutMemory;
 }
 
@@ -125,7 +153,7 @@ async function openCodexGenerationGateway(runtime, body, signal, workspaceMemory
 function openCodexAgenticGateway(runtime = {}, signal, getProviderDiagnosticReporter?, options: any = {}) {
   return openCodexResponsesGateway(runtime, signal, { agentic: true, getProviderDiagnosticReporter,
     allowedFunctionTools: options.allowedFunctionTools, onModelRequest: options.onModelRequest,
-    getWorkspaceMemoryReference: options.getWorkspaceMemoryReference });
+    getWorkspaceMemoryReference: options.getWorkspaceMemoryReference, getNetworkRecovery: options.getNetworkRecovery });
 }
 
 function diagnosticId(value) {
@@ -133,7 +161,7 @@ function diagnosticId(value) {
 }
 
 async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agentic = false, getProviderDiagnosticReporter = undefined,
-  allowedFunctionTools = undefined, onModelRequest = undefined, getWorkspaceMemoryReference = undefined }) {
+  allowedFunctionTools = undefined, onModelRequest = undefined, getWorkspaceMemoryReference = undefined, getNetworkRecovery = undefined }) {
   const baseUrl = codexProviderBaseUrl(runtime);
   const token = crypto.randomBytes(32).toString('hex');
   const apiKey = runtime.token || runtime.apiKey;
@@ -157,6 +185,7 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
     const metadata = agentic ? parseJsonSafe(String(req.headers['x-codex-turn-metadata'] || '')) : null;
     const threadId = req.headers.thread_id || metadata?.thread_id;
     const reportDiagnostic = getProviderDiagnosticReporter?.(threadId);
+    const recover = responseRoute && getNetworkRecovery?.();
     const compact = req.url.endsWith('/compact') || metadata?.request_kind === 'compaction';
     const reference = responseRoute && !compact && getWorkspaceMemoryReference?.(threadId, metadata?.turn_id);
     const startedAt = performance.now();
@@ -194,17 +223,20 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
         phase = 'upstream_headers';
         upstreamResponse = undefined;
         upstreamAborted = false;
-        return new Promise<any>((resolve, reject) => {
+        const data = outbound ? JSON.stringify(outbound) : undefined;
+        // Once headers arrive, only Codex can resume a partially delivered stream.
+        const request = (attemptSignal) => new Promise<any>((resolve, reject) => {
           const upstream = (target.protocol === 'https:' ? https : http).request(target,
-            { method: req.method, signal: requestSignal, headers }, (reply) => {
+            { method: req.method, signal: attemptSignal, headers }, (reply) => {
               upstreamResponse = reply;
               phase = String(reply.headers['content-type']).includes('text/event-stream') ? 'upstream_stream' : 'upstream_body';
               reply.once('aborted', () => { upstreamAborted = !requestSignal.aborted; });
               resolve(reply);
             });
           upstream.once('error', reject);
-          upstream.end(outbound ? JSON.stringify(outbound) : undefined);
+          upstream.end(data);
         });
+        return recover ? recover(requestSignal, request) : request(requestSignal);
       };
       let flat = useFlatTools && payload ? flattenCodexNamespaces(payload) : null;
       let response = await send(flat?.body ?? payload);
@@ -221,21 +253,23 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
           }
         }
       }
-      const status = response.statusCode || 502;
-      const type = response.headers['content-type'] || 'application/json';
-      if (metadata?.request_kind === 'compaction' && payload?.stream === true && [400, 413, 422].includes(status)) {
-        buffered ??= await readBody(response);
-        const rejected = readContextRejection(buffered);
-        if (rejected) {
-          // Native local compaction can drop its oldest input and retry on this typed error.
-          const event = { type: 'response.failed', response: { status: 'failed',
-            error: { code: 'context_length_exceeded', message: rejected.message } } };
-          reportFailure('upstream_http', 'context_length_exceeded', 200);
-          res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-            .end('event: response.failed\ndata: ' + JSON.stringify(event) + '\n\n');
-          return;
+      if (metadata?.request_kind === 'compaction' && payload?.stream === true) {
+        // A typed SSE overflow makes Codex remove just one history item per round trip.
+        const body = flat?.body ?? payload;
+        let input = body.input;
+        const maxRetries = 4;
+        for (let retry = 1; retry <= maxRetries && [400, 413, 422].includes(response.statusCode); retry++) {
+          buffered ??= await readBody(response);
+          if (!readContextRejection(buffered)) break;
+          input = reduceCompactionInput(input, retry === maxRetries);
+          if (!input) break;
+          reportFailure('upstream_http', 'context_length_exceeded', response.statusCode);
+          response = await send({ ...body, input });
+          buffered = undefined;
         }
       }
+      const status = response.statusCode || 502;
+      const type = response.headers['content-type'] || 'application/json';
       const responseHeaders = { 'Content-Type': type };
       for (const key of ['retry-after', 'x-codex-turn-state', 'x-request-id', 'content-encoding']) {
         if (response.headers[key]) responseHeaders[key] = response.headers[key];

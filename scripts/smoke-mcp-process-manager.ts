@@ -435,9 +435,10 @@ async function main() {
   const docsA = server('docs_a', { env: { API_TOKEN: 'SECRET_FIXTURE_VALUE' } });
   const docsB = server('docs_b');
 
-  await registry.configure(agenticConfig(docsA, docsB));
+  await registry.configure(agenticConfig(docsA, docsB, server('crowbett')));
   assert(registry.status().servers.every((row) => row.serverVersion === null), 'cold servers should have no reported version');
   await Promise.all([registry.warm(), registry.warm()]);
+  assert(fake.discoveries.get('crowbett') === 1, 'enabled Crowbett must connect at startup without a manual test');
   assert(registry.status().servers.every((row) => row.serverVersion?.version === '1.0.0'), 'warm status should retain discovered server versions');
   await registry.callTool('docs_a', 'search_docs', { query: 'one' });
   await registry.callTool('docs_a', 'search_docs', { query: 'two' });

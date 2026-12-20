@@ -368,7 +368,7 @@ function createAdminConfigForm({
 
     setValue('adminPersonalSystemPrompt', cfg.chat?.personalSystemPrompt ?? '');
     setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
-    setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? false);
+    setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
     setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 25);
     setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
     setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);

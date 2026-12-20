@@ -42,7 +42,7 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id.trim())) {
         return `${where}의 ID는 영문, 숫자, 하이픈, 밑줄로 1~64자를 입력하세요.`;
       }
-      const flag = ['enabled', 'autoApproveReadOnly', 'auto_approve_read_only', 'ragSearchEnabled', 'rag_search_enabled', 'bundled']
+      const flag = ['enabled', 'sshEnabled', 'autoApproveReadOnly', 'auto_approve_read_only', 'ragSearchEnabled', 'rag_search_enabled', 'bundled']
         .find(key => server[key] != null && typeof server[key] !== 'boolean');
       if (flag) return `${where}의 ${flag}에는 true 또는 false를 입력하세요.`;
       const textField = ['title', 'label', 'type', 'transport', 'command', 'cwd', 'workingDirectory', 'working_directory']
@@ -108,6 +108,13 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     el.classList.toggle('hidden', !warning);
   }
 
+  function pendingMcpLabel(server) {
+    if (server.available || server.lastError || server.error) return '';
+    if (server.state === 'idle') return '대기 중';
+    if (server.state === 'starting') return '연결 중';
+    return '';
+  }
+
   function adminAgenticMcpStatusHtml() {
     const status = state.adminAgenticMcpStatus || {};
     const servers = Array.isArray(status.servers) ? status.servers : [];
@@ -126,9 +133,9 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
               <div class="admin-row-copy">
                 <strong>${esc(server.title || server.id || '')}</strong>
                 <small>
-                  ${esc(adminMcpVersionLine({ status: server }))} · ${esc(server.warm ? '준비됨' : '대기 중')}<br>
+                  ${esc(adminMcpVersionLine({ status: server }))} · ${esc(pendingMcpLabel(server) || (server.available ? '사용 가능' : '사용 불가'))}<br>
                   검색 ${esc(Number(server.lastDiscoveryMs || 0))}ms · 호출 ${esc(Number(server.lastCallMs || 0))}ms · 재시작 ${esc(Number(server.restartCount || 0))}회<br>
-                  ${esc(server.available ? '사용 가능' : '사용 불가')} · 도구 ${esc(server.tools || 0)} · 리소스 ${esc(server.resources || 0)} · 템플릿 ${esc(server.resourceTemplates || 0)} · 프롬프트 ${esc(server.prompts || 0)}
+                  도구 ${esc(server.tools || 0)} · 리소스 ${esc(server.resources || 0)} · 템플릿 ${esc(server.resourceTemplates || 0)} · 프롬프트 ${esc(server.prompts || 0)}
                   ${server.lastError || server.error ? `<br>${esc(server.lastError || server.error)}` : ''}
                   ${server.stderr ? `<br>${esc(server.stderr)}` : ''}
                 </small>
@@ -205,6 +212,8 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
     if (!enabled || row.enabled !== true) return { text: '꺼짐', tone: 'neutral' };
     if (!row.status) return { text: '확인 필요', tone: 'warning' };
     if (row.status.available === true) return { text: '연결됨', tone: 'good' };
+    const pending = pendingMcpLabel(row.status);
+    if (pending) return { text: pending, tone: 'neutral' };
     return { text: '오류', tone: 'danger' };
   }
 
@@ -324,6 +333,10 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
           <div class="admin-row-copy"><strong>서버 사용</strong><small>변경하면 즉시 적용됩니다.</small></div>
           <button type="button" id="adminMcpToggleServerBtn" class="secondary" data-admin-mcp-action="toggle-server" data-admin-mcp-server-id="${id}" data-admin-mcp-enabled="${row.enabled !== true}">${row.enabled === true ? '끄기' : '켜기'}</button>
         </div>
+        ${['crowbett', 'serena'].includes(row.id) ? `<div class="admin-resource-row">
+          <div class="admin-row-copy"><strong>SSH 프로젝트에서 사용</strong><small>서버 사용이 켜져 있으면 첫 작업 승인 후 Linux x64 서버의 ~/.privatearchive/에 설치하고 실행합니다.</small></div>
+          <button type="button" class="secondary" data-admin-mcp-action="toggle-server" data-admin-mcp-ssh="true" data-admin-mcp-server-id="${id}" data-admin-mcp-enabled="${!row.sshEnabled}">${row.sshEnabled ? 'SSH 끄기' : 'SSH 켜기'}</button>
+        </div>` : ''}
         <div class="admin-resource-row">
           <div class="admin-row-copy"><strong>채팅 검색에 포함</strong><small>${ragSearchEnabled ? '이 서버를 채팅 근거 검색에 사용합니다.' : '이 서버를 채팅 근거 검색에서 제외합니다.'}</small></div>
           <button type="button" id="adminMcpToggleRagSearchBtn" class="secondary" data-admin-mcp-action="toggle-rag-search" data-admin-mcp-server-id="${id}" data-admin-mcp-rag-search-enabled="${!ragSearchEnabled}">${ragSearchEnabled ? '포함 해제' : '포함하기'}</button>

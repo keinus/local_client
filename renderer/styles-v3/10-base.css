@@ -152,6 +152,14 @@ select {
   min-height: var(--v3-control-height);
 }
 
+input:where([type='checkbox'], [type='radio']) {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  vertical-align: middle;
+}
+
 textarea {
   min-height: 76px;
   resize: vertical;

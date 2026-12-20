@@ -52,8 +52,6 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
   function agenticRunPresentation(run, nowMs = Date.now(), relatedRuns = undefined) {
     const activity = agenticCurrentActivity(run, relatedRuns);
     const active = ['running', 'waiting_approval'].includes(String(activity.status || ''));
-    const events = agenticRunEventList(run);
-    const failedCommands = events.length ? runCommands(run, events).filter(row => row.status === 'failed').length : run?.failedCommandCount;
     const status = String(activity.status || 'idle');
     const conversationStatus = activity.source === 'codex_user_input_requested' ? 'needs_reply' : status;
     return {
@@ -62,7 +60,6 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       conversationLabel: conversationLabels[conversationStatus] || String(activity.runLabel || '대기'),
       activitySource: String(activity.source || ''),
       statusLabel: String(activity.runLabel || '대기'),
-      failedCommandLabel: failedCommands > 0 ? `명령 실패 ${formatNumber(failedCommands)}건` : '',
       tone: String(activity.tone || 'subtle'),
       activityLabel: String(activity.activityLabel || '대기 중'),
       elapsedLabel: runElapsedLabel(run, active ? Number(nowMs) : runLastUpdatedAt(run)),
@@ -184,12 +181,12 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
                 ${context.pendingApprovals > 0 && presentation.status === 'waiting_approval'
                   ? `<button type="button" class="agentic-run-approval-link" data-agentic-show-approvals aria-label="승인 요청 ${formatNumber(context.pendingApprovals)}건 보기">${statusLabel}</button>`
                   : statusLabel}
-                <span class="pill danger" data-agentic-header-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel)}</span>
                 <span data-agentic-current-activity data-agentic-activity-source="${escAttr(presentation.activitySource)}"${presentation.activityLabel === presentation.statusLabel ? ' hidden' : ''}>${esc(presentation.activityLabel)}</span>
               </span>
               ${presentation.live ? `<time data-agentic-elapsed>${esc(presentation.elapsedLabel)}</time>` : ''}
             </div>
           </div>
+          ${context.toolsHtml || ''}
           <div class="agentic-run-toolbar">
             <button id="agenticTaskInboxToggle" type="button" class="secondary slim-btn agentic-history-trigger" data-agentic-task-inbox-toggle aria-controls="agenticTaskInbox" aria-expanded="${context.historyExpanded === true}" title="대화 목록"${context.projectHeader ? '' : ' hidden'}>대화 목록</button>
             <button id="agenticInspectorToggle" type="button" class="secondary slim-btn agentic-drawer-trigger" data-agentic-inspector-toggle aria-controls="agenticWorkInspector" aria-expanded="${context.inspectorExpanded === true}" title="작업 검토" ${run ? '' : 'hidden'}>작업 검토</button>
@@ -211,7 +208,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
       ['logs', '실행 기록', 'agenticLogsPanel']
     ].filter(([view]) => context.hasRun !== false || view === 'conversation' || view === 'changes');
     return `
-      <div class="agentic-center-bar">
+      <div class="agentic-center-bar"${context.sharedReview ? ' hidden' : ''}>
         <div class="agentic-center-tabs" data-agentic-center-tabs role="tablist" aria-label="작업 공간 보기">
           ${centerViews.map(([view, label, panelId]) => `
             <button id="agenticCenterTab-${view}" type="button" role="tab"
@@ -219,7 +216,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
               aria-selected="${selected === view}" tabindex="${selected === view ? '0' : '-1'}">${esc(label)}</button>
           `).join('')}
         </div>
-        ${context.hasRun !== false && context.toolsHtml && selected === 'conversation' ? `<div class="agentic-center-tools">${context.toolsHtml}</div>` : ''}
+        ${context.toolsHtml || ''}
         ${context.pendingApprovals ? `<div class="agentic-approval-shortcut"><span role="status">승인 요청 ${formatNumber(context.pendingApprovals)}건</span><button type="button" class="secondary slim-btn" data-agentic-show-approvals>요청 보기</button></div>` : ''}
       </div>
     `;
@@ -279,6 +276,7 @@ function createAgenticRunWorkspaceView(dependencies: any = {}) {
     const tabLabel = rows.length ? `검증 ${formatNumber(rows.length)}` : '검증';
     if (native) {
       const counts = Object.entries(commandLabels).flatMap(([status, name]) => {
+        if (status === 'failed') return commands.some(row => row.status === status) ? ['실패 있음'] : [];
         const count = commands.filter(row => row.status === status).length;
         return count ? [`${name} ${formatNumber(count)}건`] : [];
       });

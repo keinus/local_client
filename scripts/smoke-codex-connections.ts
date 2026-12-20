@@ -52,7 +52,10 @@ async function main() {
     const failure = /PROVIDER_FAILURE_(headers|stream|eof|http)/.exec(latest)?.[1];
     if (failure) {
       failures.set(failure, (failures.get(failure) || 0) + 1);
-      if (failure === 'headers') return res.destroy();
+      if (failure === 'headers') {
+        if (failures.get(failure) === 1) return res.destroy();
+        return replyCodexText(res, 'RECOVERED_AFTER_RESET');
+      }
       if (failure === 'http') {
         res.writeHead(422, { 'Content-Type': 'application/json', 'x-request-id': 'fixture-http-id' });
         return res.end(JSON.stringify({ error: { message: 'FIXTURE_RESPONSE_BODY', code: 'fixture_error' } }));
@@ -133,9 +136,18 @@ async function main() {
       assert.doesNotMatch(logs.join('\n'), /FIXTURE_RESPONSE_BODY|PROVIDER_FAILURE_|fixture-token-v2/);
       return records;
     }
-    const headers = await checkProviderFailure('headers', /502.*ECONNRESET/, 3);
-    assert(headers.some(row => row.phase === 'upstream_headers' && row.code === 'ECONNRESET' && row.httpStatus === 502
-      && Number.isFinite(row.elapsedMs)));
+    // A pre-header reset is retried inside the gateway before Codex sees a response.
+    const retryLogs: string[] = [];
+    const recoveredHeaders = await service.execute({ ...options, runId: 'diagnostics-headers',
+      onLog: line => retryLogs.push(line), messages: [{ role: 'user', content: 'PROVIDER_FAILURE_headers' }] });
+    assert.equal(recoveredHeaders.finalText, 'RECOVERED_AFTER_RESET');
+    assert.equal(failures.get('headers'), 2);
+    assert.deepEqual(provider.requests.at(-1).body, provider.requests.at(-2).body);
+    const prefix = 'agentic_codex_provider ';
+    const retries = retryLogs.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+    assert.deepEqual(retries.filter(row => row.phase === 'network_retry'),
+      [{ runId: 'diagnostics-headers', phase: 'network_retry', code: 'ECONNRESET', maxWaitMs: 180000 }]);
+    assert.doesNotMatch(retryLogs.join('\n'), /PROVIDER_FAILURE_|fixture-token-v2/);
     const stream = await checkProviderFailure('stream', /stream.*(?:closed|disconnected)/i, 3);
     assert(stream.some(row => row.phase === 'upstream_stream' && ['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(row.code)
       && row.upstreamStatus === 200 && row.upstreamRequestId === 'fixture-stream-id'));

@@ -54,6 +54,16 @@ async function click(client, selector) {
   await sleep(100);
 }
 
+async function openAgenticCenterView(client, view) {
+  if (await client.evaluate("document.querySelector('.agentic-center-bar').hidden")) {
+    const review = view === 'document' ? 'activity' : view;
+    await click(client, `[data-agentic-review-tab="${review}"]`);
+    await click(client, `.agentic-review-header [data-agentic-center-view="${view}"]`);
+  } else {
+    await click(client, '#agenticCenterTab-' + view);
+  }
+}
+
 async function input(client, selector, text) {
   await click(client, selector);
   await waitFor(client, `document.activeElement?.matches(${JSON.stringify(selector)})`, 5000);
@@ -189,4 +199,4 @@ async function createHarness(name, { inspectMain = false, modelRows = [{ id: 'gp
   };
 }
 
-module.exports = { createHarness, waitFor, click, input, key, viewport, assert, sleep };
+module.exports = { createHarness, waitFor, click, openAgenticCenterView, input, key, viewport, assert, sleep };

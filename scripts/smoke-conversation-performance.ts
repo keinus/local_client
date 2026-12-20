@@ -373,8 +373,8 @@ async function main() {
         const messageText = host => (host.querySelector('.markdown-document') || host).textContent.trim();
         await paint();
         check(cards().length === 2, 'The commands before and after the first message must form two activity cards');
-        check(summary(cards()[0]).includes('활동 1개') && summary(cards()[0]).includes('완료'), 'Initial calls must be counted once and marked complete');
-        check(summary(cards()[1]).includes('활동 11개') && summary(cards()[1]).includes('실행 중'), 'A slow call must keep its card running after other calls complete');
+        check(summary(cards()[0]).includes('터미널 1건') && summary(cards()[0]).includes('완료'), 'Initial calls must be counted once and marked complete');
+        check(summary(cards()[1]).includes('터미널 11건') && summary(cards()[1]).includes('실행 중'), 'A slow call must keep its card running after other calls complete');
         check(cards().every(card => !card.querySelector('details').open && !card.querySelector('pre')), 'Activity must start folded with lazy details');
         check(!transcript().querySelector('[data-agentic-segment-kind="step_header"]'), 'Individual tool step headers must be absent from the conversation');
         const firstMessage = transcript().querySelector('[data-agentic-segment-markdown="assistant"]');
@@ -416,9 +416,9 @@ async function main() {
         check(cards()[1].querySelector('details').open && cards()[1].innerText.includes('late failure') &&
           cards()[1].querySelector('[data-agentic-segment-kind="tool_stream"] pre') &&
           [...cards()[1].querySelectorAll('[data-agentic-segment-kind="tool_stream"] pre')].some(row => row.textContent === firstChunk + 'second chunk') &&
-          summary(cards()[1]).includes('실패 1건') && summary(cards()[1]).includes('완료'),
-          'A late failure must update the open original card and count once');
-        check(!cards()[2].querySelector('details').open && summary(cards()[2]).includes('실패 0건') &&
+          summary(cards()[1]).includes('실패 있음') && summary(cards()[1]).includes('완료'),
+          'A late failure must update the original card without a failure count');
+        check(!cards()[2].querySelector('details').open && !summary(cards()[2]).includes('실패') &&
           summary(cards()[2]).includes('실행 중') && !cards()[2].textContent.includes('late failure'), 'The newer activity card must keep its own status');
         const messages = [...transcript().querySelectorAll('[data-agentic-segment-markdown="assistant"]')];
         const renderedMessages = messages.map(messageText).join('|');
@@ -454,14 +454,14 @@ async function main() {
         check(reject && !reject.closest('details') && reject.getBoundingClientRect().height > 0 &&
           document.querySelector('#agenticMessages [data-agentic-decision="approve"]'), 'Both approval controls must be usable outside the folded card');
         check(!cards()[2].querySelector('details').open && summary(cards()[2]).includes('승인 대기') &&
-          summary(cards()[2]).includes('실패 0건'), 'Waiting for approval is a pending state without a tool failure');
+          !summary(cards()[2]).includes('실패'), 'Waiting for approval is a pending state without a tool failure');
         check(document.documentElement.scrollWidth <= innerWidth, 'Activity and approval must fit the compact workspace');
         reject.click();
         await paint();
         check(decisions[0]?.approvalId === approval.id && decisions[0].approved === false, 'The inline rejection button must send its decision');
         receive({ type: 'approval_resolved', output: { approval_id: approval.id, approved: false } });
         await paint();
-        check(summary(cards()[2]).includes('실패 0건') && summary(cards()[2]).includes('거절'), 'A resolved rejection must clear the pending state');
+        check(!summary(cards()[2]).includes('실패') && summary(cards()[2]).includes('거절'), 'A resolved rejection must clear the pending state');
         receive(finish(13, 'needs-approval', { ok: false, status: 'declined' }));
         activeApproval = { ...approval, id: 'codex_grouped_accept' };
         receive(start(14, 'approved-command'));

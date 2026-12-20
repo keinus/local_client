@@ -1,6 +1,6 @@
 {
   "name": "private-archive-desktop",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "private": true,
   "description": "Private Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -26,6 +26,8 @@
     "build:computer-use": "node_modules\\electron\\dist\\data\\mcp\\windows-mcp\\Scripts\\python.exe -I scripts/build-computer-use.py",
     "build:mcp:serena": "npm run build:node && node build/scripts/build-serena-mcp.js",
     "smoke:mcp:serena": "npm run build:node && node build/scripts/smoke-serena-mcp-package.js",
+    "build:mcp:ssh": "bash scripts/build-ssh-mcp.sh",
+    "smoke:mcp:ssh": "npm run build:node && node build/scripts/smoke-ssh-mcp.js",
     "build:mcp:crowbett": "npm run build:node && node build/scripts/build-crowbett-mcp.js",
     "smoke:mcp:crowbett": "npm run build:node && node build/scripts/smoke-crowbett-mcp-package.js",
     "smoke:agentic-crowbett": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-crowbett-mcp-package.js --agentic",
@@ -350,6 +352,7 @@
     "icon": "renderer/assets/app-icon.png",
     "files": [
       "build/**/*",
+      "resources/codex-models/*",
       "resources/computer-use/server.py",
       "resources/computer-use/runtime.json",
       "!build/scripts/**",
@@ -375,6 +378,16 @@
       "node_modules/sharp/**",
       "node_modules/**/onnxruntime-node/bin/**",
       "node_modules/@vscode/ripgrep-*/bin/**"
+    ],
+    "extraFiles": [
+      {
+        "from": "dist/ssh-mcp",
+        "to": "ssh-mcp",
+        "filter": [
+          "*-linux-x64.tar.gz",
+          "*-linux-x64.tar.gz.sha256"
+        ]
+      }
     ],
     "extraResources": [
       {

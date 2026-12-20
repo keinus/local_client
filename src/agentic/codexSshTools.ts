@@ -41,6 +41,7 @@ function createCodexSshTools(context, signal, confirmExecution) {
   if (!policy.readRoots.length) throw new Error('codex_read_roots_empty');
   const canRunShell = policy.executeMode !== 'deny' && policy.writeMode !== 'deny';
 
+  const remoteCalls = new Map();
   async function call(name, args, approve) {
     const start = Math.max(0, Math.min(10000, Math.floor(Number(args.offset) || 0)));
     switch (name) {
@@ -102,12 +103,18 @@ function createCodexSshTools(context, signal, confirmExecution) {
   }
 
   return {
+    remoteCalls,
     specs: sshTools.filter(({ name }) => (name !== 'ssh_write_file' || policy.writeMode !== 'deny')
       && (name !== 'ssh_run_command' || canRunShell)),
     async execute(name, args, approve) {
       try {
         signal.throwIfAborted();
         if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('ssh_tool_invalid_arguments');
+        if (remoteCalls.has(name)) {
+          const response = await remoteCalls.get(name)(args, approve);
+          return { success: !response.isError, contentItems: [{ type: 'inputText',
+            text: JSON.stringify(response.content || []).slice(0, 48000) }] };
+        }
         const result = await call(name, args, approve);
         return toolResult(result.ok !== false, result);
       } catch (error) {

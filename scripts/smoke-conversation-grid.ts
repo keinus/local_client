@@ -1,5 +1,5 @@
 /* eslint-disable no-console */
-const { createHarness, waitFor, click, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
+const { createHarness, waitFor, click, openAgenticCenterView, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
 const { fixture: agenticFixture } = require('./fixtures/agentic-usability');
 const { fixture: chatFixture } = require('./fixtures/chat-usability');
 
@@ -17,7 +17,7 @@ async function main() {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
       const style=getComputedStyle(owner), w=owner.clientWidth;
-      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(innerWidth * .03, w * .06, 44), (w - 810) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 880) / 2);
+      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(innerWidth * .03, w * .06, 44), (w - 760) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 760) / 2);
       const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
       return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
         rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
@@ -79,6 +79,9 @@ async function main() {
         check(centerButtons.every(button => Math.abs(button.height - 32) <= 1), `Agentic center tools ${theme} ${width}: ` + JSON.stringify(centerButtons));
         if (width >= 1300) {
           if (await c.evaluate("document.getElementById('agenticWorkInspector').inert")) await click(c, '#agenticInspectorToggle');
+          check(await c.evaluate("document.querySelector('.agentic-center-bar').hidden && !!document.querySelector('.agentic-context-bar .conversation-find-open')"),
+            'Docked review should share its tabs with the conversation and retain search');
+          await click(c, '[data-agentic-review-tab="changes"]');
           const fileContrast = await contrast('.agentic-review-file-name', '.agentic-work-inspector');
           check(fileContrast >= 4.5, `Agentic ${theme} ${width} inspector filename contrast: ${fileContrast}`);
         }
@@ -89,8 +92,8 @@ async function main() {
           ['verification', '#agenticVerificationPanel .agentic-verification-view > header'],
           ['logs', '.agentic-command-log-scroll > [data-agentic-execution-log]']
         ]) {
-          await click(c, '#agenticCenterTab-' + tab);
-          check(await c.evaluate(`Math.abs(document.querySelector('.agentic-center-bar').getBoundingClientRect().height-${centerBarHeight})<=1`), `Agentic tab bar height changed on ${tab} ${theme} ${width}`);
+          await openAgenticCenterView(c, tab);
+          check(await c.evaluate(`Math.abs(document.querySelector('.agentic-center-bar').getBoundingClientRect().height-${centerBarHeight || 37})<=1`), `Agentic tab bar height changed on ${tab} ${theme} ${width}`);
           // The execution log has its own shell; use the visible legacy log if it has no records.
           const selector = tab === 'logs' ? '.agentic-command-log-scroll > .agentic-legacy-log' : content;
           if (tab === 'changes') {

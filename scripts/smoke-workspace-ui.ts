@@ -783,9 +783,9 @@ async function main() {
     assert(desktop.globalMenuDetailVisible === false, 'Chat should keep global menu detail hidden');
     assert(desktop.globalOverviewVisible === false, 'Chat should keep global overview hidden');
     assert(desktop.globalMenuButtonPreserved === true, 'top-level navigation rebuilt the global menu DOM');
-    assert(desktop.chatCanvasBackground === 'rgb(23, 26, 32)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
-    assert(desktop.chatRailBackground === 'rgb(18, 21, 27)', `Chat rail color changed: ${desktop.chatRailBackground}`);
-    assert(desktop.chatHeaderBorder === 'rgb(48, 53, 64)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
+    assert(desktop.chatCanvasBackground === 'rgb(0, 0, 0)', `Chat canvas color changed: ${desktop.chatCanvasBackground}`);
+    assert(desktop.chatRailBackground === 'rgb(24, 24, 24)', `Chat rail color changed: ${desktop.chatRailBackground}`);
+    assert(desktop.chatHeaderBorder === 'rgb(60, 60, 60)', `Chat command bar border changed: ${desktop.chatHeaderBorder}`);
     assert(desktop.composerBackground !== 'rgb(255, 255, 255)', 'Chat composer returned to a light surface');
     assert(desktop.promptFocusOutlineWidth === '2px', `Chat prompt focus outline changed: ${desktop.promptFocusOutlineWidth}`);
     assert(desktop.conversationRailWidth === 246,
@@ -836,10 +836,10 @@ async function main() {
     assert(desktop.citationMessageKey === 'answer-two', `workspace citation lost answer ownership: ${desktop.citationMessageKey}`);
     assert(desktop.citationScopedToSecondAnswer === true, 'duplicate D1 citation selected the wrong answer source strip');
     assert(String(desktop.citationSuccessText || '').includes('Second answer source'), 'MCP citation success path did not open the selected answer source');
-    assert(desktop.citationModalCardBackground === 'rgb(30, 34, 43)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
-    assert(desktop.citationModalBodyBackground === 'rgb(28, 32, 41)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
+    assert(desktop.citationModalCardBackground === 'rgb(30, 30, 30)', `citation modal card should use the dark surface, got ${desktop.citationModalCardBackground}`);
+    assert(desktop.citationModalBodyBackground === 'rgb(34, 34, 34)', `citation document body should use the dark soft surface, got ${desktop.citationModalBodyBackground}`);
     assert((desktop.citationMetaBackgrounds || []).length > 0, 'citation metadata should render at least one themed row');
-    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(28, 32, 41)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
+    assert((desktop.citationMetaBackgrounds || []).every((color) => color === 'rgb(34, 34, 34)'), `citation metadata rows should use the dark soft surface, got ${JSON.stringify(desktop.citationMetaBackgrounds)}`);
     assert(/D2.*(찾을 수 없|열기 실패)/.test(String(desktop.missingFeedback || '')), `missing Wiki citation feedback changed: ${desktop.missingFeedback}`);
     assert(desktop.desktopRailOpenerVisibleWhenCollapsed === true, 'collapsed desktop conversation rail has no restore control');
     assert(desktop.desktopRailCollapsedAria === 'false', 'collapsed desktop rail trigger should report collapsed state');

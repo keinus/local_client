@@ -76,7 +76,7 @@ function main() {
   const headerStart = styles.indexOf('#view-knowledge .knowledge-shell-header {');
   const headerEnd = styles.indexOf('}', headerStart);
   const header = styles.slice(headerStart, headerEnd);
-  assert(header.includes('min-height: 46px;') && header.includes('height: auto;'), 'compact command bar must grow when its controls wrap');
+  assert(header.includes('min-height: var(--workspace-header-height);') && header.includes('height: auto;'), 'compact command bar must grow when its controls wrap');
   assert(!view.includes('<summary aria-label="Knowledge 관리">관리</summary>'), 'command bar must not expose the redundant management group');
   const loadDocument = functionSource(controller, 'loadWikiDocDetail', 'refreshSelectedWikiDocDetail');
   const loadingState = loadDocument.indexOf('state.wikiDocLoadingPath = pathValue;');

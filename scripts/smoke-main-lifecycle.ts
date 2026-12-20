@@ -44,6 +44,15 @@ function loadMainTestHooks() {
 
 async function main() {
   const hooks = loadMainTestHooks();
+  const mcp = { enabled: true, servers: [{ id: 'local', enabled: true }] };
+  const config = { agentic: { mcp }, rag: { mcpSearchEnabled: false } };
+  const deferred = () => hooks.startMcpHost(config, (_, options) => options.deferStart);
+  assert(deferred() === false, 'active MCP servers must start even without Chat RAG search');
+  mcp.enabled = false;
+  assert(deferred() === true, 'disabled MCP must not start');
+  mcp.enabled = true;
+  mcp.servers[0].enabled = false;
+  assert(deferred() === true, 'disabled servers must not start a host');
   assert(typeof hooks?.createBeforeQuitHandler === 'function', 'before-quit lifecycle test hook missing');
   assert(typeof hooks?.initialWindowBounds === 'function', 'window bounds test hook missing');
   assert(typeof hooks?.loadRendererFile === 'function', 'renderer load test hook missing');

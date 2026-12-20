@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { fetchModelCatalog } = require('../modelCatalog');
 const { computeThresholds } = require('../contextWindow/thresholds');
 const { resolveOutputReserveTokens } = require('../contextWindow/requestPreflight');
@@ -21,6 +24,32 @@ async function discoverCodexContextWindow(runtime, signal) {
   const live = contextTokens(catalog?.models.find(row => row.id === model)?.contextWindow);
   const reported = live || cached;
   return configured && reported ? Math.min(configured, reported) : configured || reported;
+}
+
+// Mirror the bundled models-manager defaults. Codex clamps model_context_window
+// to the catalog maximum (272k for unknown models) before applying its percentage.
+async function writeCodexContextCatalog(home, runtime) {
+  const window = contextTokens(runtime.contextWindowTokens);
+  if (!window) return null;
+  const model = runtime.model;
+  const root = path.resolve(__dirname, '../../../resources/codex-models');
+  const { models } = require(path.join(root, 'models.json'));
+  const suffix = model.replace(/^[a-zA-Z0-9_-]+\/([^/]+)$/, '$1');
+  const byPrefix = (id) => models.filter(row => id.startsWith(row.slug))
+    .sort((a, b) => b.slug.length - a.slug.length)[0];
+  const template = byPrefix(model) || byPrefix(suffix) || {
+    display_name: model, supported_reasoning_levels: [], shell_type: 'shell_command',
+    visibility: 'none', supported_in_api: true, priority: 99,
+    model_messages: { instructions_template: await fs.promises.readFile(path.join(root, 'prompt.md'), 'utf8') },
+    supports_reasoning_summary_parameter: true, default_reasoning_summary: 'auto',
+    support_verbosity: false, truncation_policy: { mode: 'bytes', limit: 10000 },
+    supports_image_detail_original: false, experimental_supported_tools: []
+  };
+  const entry = { ...template, slug: model, context_window: window, max_context_window: window,
+    effective_context_window_percent: 100 };
+  const file = path.join(home, 'model-catalog-' + randomUUID() + '.json');
+  await fs.promises.writeFile(file, JSON.stringify({ models: [entry] }), { flag: 'wx', mode: 0o600 });
+  return file;
 }
 
 function codexContextConfig(runtime) {
@@ -50,4 +79,4 @@ function recoveryContextWindow(runtime, error) {
   return contextTokens(Math.floor((current || DEFAULT_CONTEXT_WINDOW_TOKENS) * 0.8));
 }
 
-module.exports = { discoverCodexContextWindow, codexContextConfig, readContextRejection, recoveryContextWindow };
+module.exports = { discoverCodexContextWindow, writeCodexContextCatalog, codexContextConfig, readContextRejection, recoveryContextWindow };

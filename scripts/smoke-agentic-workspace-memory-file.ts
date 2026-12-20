@@ -117,6 +117,23 @@ async function testLocal(api, root) {
   assert.deepEqual(missing, { text: '', hash: null, exists: false });
   assert.deepEqual(fs.readdirSync(root), []);
   assert.equal(await writable(context), 'allow');
+  if (process.platform === 'win32') {
+    const link = fs.linkSync;
+    try {
+      fs.linkSync = () => { throw Object.assign(new Error('hard links disabled'), { code: 'EPERM' }); };
+      await write(context, missing, 'approved');
+      assert.equal(fs.readFileSync(target, 'utf8'), 'approved');
+      fs.unlinkSync(target);
+      fs.linkSync = () => {
+        fs.writeFileSync(target, 'concurrent edit', { flag: 'wx' });
+        throw Object.assign(new Error('hard links disabled'), { code: 'EPERM' });
+      };
+      await assert.rejects(write(context, missing, 'do not overwrite'), stale);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'concurrent edit');
+      fs.unlinkSync(target);
+      assert.deepEqual(fs.readdirSync(root), []);
+    } finally { fs.linkSync = link; }
+  }
   const created = await Promise.allSettled([write(context, missing, 'first'), write(context, missing, 'second')]);
   assert.equal(created.filter(row => row.status === 'fulfilled').length, 1);
   const rejected = created.find(row => row.status === 'rejected');

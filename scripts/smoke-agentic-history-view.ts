@@ -117,9 +117,12 @@ async function checkArchivedHistory() {
     let indexGate = new Promise<void>(resolve => { releaseIndex = resolve; });
     let detailGate = Promise.resolve();
     let indexRequests = 0;
+    let listRequests = 0;
+    let detailRequests = 0;
     let failIndex = true;
     const api = {
       async listAgenticRuns(p) {
+        listRequests++;
         if (p.historyIndex) {
           indexRequests++;
           await indexGate;
@@ -127,9 +130,10 @@ async function checkArchivedHistory() {
         }
         return invoke('list-runs', p);
       },
-      async getAgenticRun(p) { await detailGate; return invoke('get-run', p); }
+      async getAgenticRun(p) { detailRequests++; await detailGate; return invoke('get-run', p); }
     };
     const workspace = createAgenticWorkspace({ state, composerState: composer, getAppApi: () => api, render() {},
+      async refreshGit() {}, async refreshApprovals() {},
       resetOutputScrollState() {}, agenticEventIpcSequence: () => 0,
       transcript: { agenticRunIdValue: run => run?.runId || '', agenticRunThreadId: run => run?.threadId || '',
         agenticRunWorkspaceId: run => run?.workspaceId || '', mergeAgenticRunPreservingLocal: run => run },
@@ -140,6 +144,8 @@ async function checkArchivedHistory() {
       runPresentation: run => ({ status: run.status, statusLabel: run.status === 'failed' ? '실패' : '완료' }) });
     await workspace.refreshAgenticRuns({ autoSelect: false });
     assert.equal(state.agenticRuns.length, 100);
+    assert(state.agenticRuns.every(run => run.summaryOnly && !('events' in run) && !('finalText' in run)));
+    assert.equal(detailRequests, 0);
     assert.doesNotMatch(view.renderAgenticHistoryList(), /오래된 고유 제목/);
     assert.match(view.renderAgenticHistoryList(), /data-agentic-history-more/);
     workspace.searchHistory('미완성');
@@ -184,7 +190,7 @@ async function checkArchivedHistory() {
     assert.equal(state.agenticTaskDraft, '이전 스레드에 남겨 둔 초안');
     assert.equal(state.agenticRuns.find(run => run.runId === 'older-turn')?.finalText, '앞선 대화의 맥락',
       'opening an old result must restore nearby full turns from the same archived conversation');
-    workspace.selectRun('saved-100');
+    await workspace.selectRun('saved-100');
     await workspace.refreshAgenticRuns();
     workspace.searchHistory('고유 제목');
     await new Promise(resolve => setImmediate(resolve));
@@ -243,6 +249,27 @@ async function checkArchivedHistory() {
     assert.equal(state.agenticSelectedRunId, 'saved-100');
     assert.equal(state.agenticRuns.filter(run => run.threadId === 'thread-100').length, 13,
       'reopening the workspace must restore all turns of its open conversation');
+    await workspace.projectAction(other.id, 'toggle');
+    assert.doesNotMatch(view.renderAgenticHistoryList(), /data-project-run="outside"/);
+    await workspace.projectAction(other.id, 'toggle');
+    assert.match(view.renderAgenticHistoryList(), /data-project-run="outside"/);
+    await workspace.projectAction(other.id, 'open', 'outside');
+    assert.equal(state.agenticWorkspaceId, other.id);
+    assert.equal(state.agenticSelectedRunId, 'outside');
+    assert.equal(state.agenticWorkspaceRootLabel, otherRoot);
+    const beforeNew = detailRequests;
+    await workspace.projectAction(archive.id, 'new');
+    assert.equal(detailRequests, beforeNew);
+    composer.setText('보존할 초안');
+    const beforeList = listRequests;
+    const sidebar = state.agenticRuns;
+    assert.equal(workspace.startNewAgenticConversation(), true);
+    assert.equal(listRequests, beforeList);
+    assert.equal(detailRequests, beforeNew);
+    assert.equal(state.agenticRuns, sidebar);
+    assert.equal(state.agenticWorkspaceId, archive.id);
+    assert.equal(state.agenticSelectedRunId, '');
+    assert.equal(state.agenticThreadId, state.agenticEmptyThreadId);
   } finally {
     await lifecycle?.beginShutdown('smoke_complete');
     electron.restore();
@@ -305,7 +332,9 @@ async function main() {
   assert.match(overlay, /aria-current="true"/, 'selected history row missing');
   assert.match(overlay, /data-agentic-workspace-actions="history"/, 'history workspace action group missing');
   assert.equal((overlay.match(/data-agentic-workspace-action=/g) || []).length, 2, 'workspace open actions should be directly visible');
-  assert.equal((overlay.match(/data-agentic-workspace-picker/g) || []).length, 1, 'workspace picker should be directly visible');
+  assert.equal((overlay.match(/data-agentic-workspace-picker/g) || []).length, 2, 'drawer must offer project addition alongside the project menu');
+  assert.match(overlay, /<\/details>\s*<button[^>]*data-agentic-workspace-picker[^>]*aria-label="프로젝트 추가"/,
+    'adding a project must not require expanding the current folder details');
   assert.doesNotMatch(overlay, />더보기</, 'workspace actions should not be hidden behind a more menu');
   assert.match(overlay, /탐색기에서 열기/, 'Explorer workspace action missing');
   assert.match(overlay, /VS Code에서 열기/, 'VS Code workspace action missing');

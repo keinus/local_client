@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { createHarness, waitFor, click, input, key, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
+const { createHarness, waitFor, click, openAgenticCenterView, input, key, viewport, assert, sleep } = require('./chat-usability-smoke-utils');
 const { fixture, longDraft } = require('./fixtures/agentic-usability');
 
 async function main() {
@@ -33,6 +33,20 @@ async function main() {
       const height = await c.evaluate("document.querySelector('.agentic-center-bar').getBoundingClientRect().height");
       assert(height >= 36 && height <= 46, 'Empty conversation tab height: ' + height);
     }
+    const codeAnswer = '[controller.ts](renderer/controller.ts#L26)\n\n```ts\nconst result = true;\n```';
+    await seed({ activeRunId: 'code', selectedRunId: 'code', runs: [{ runId: 'code', status: 'completed', finalText: codeAnswer }] });
+    await waitFor(c, "Boolean(document.querySelector('#agenticMessages .markdown-code-actions'))");
+    assert(await c.evaluate(`(() => {
+      const doc = document.querySelector('#agenticMessages .markdown-document');
+      const link = doc.querySelector('.markdown-file-link');
+      const toolbar = doc.querySelector('.markdown-code-actions');
+      return link?.getAttribute('href') === 'renderer/controller.ts#L26' && link.textContent.includes('26행')
+        && toolbar.textContent.includes('코드 복사') && !doc.querySelector('.markdown-code-footer')
+        && getComputedStyle(doc.querySelector('.markdown-pre code')).lineHeight === '20px';
+    })()`), 'Agentic file links must preserve the target and code actions belong above the code');
+    await click(c, '#agenticMessages .markdown-code-actions button[aria-pressed]');
+    assert(await c.evaluate("!!document.querySelector('#agenticMessages .markdown-code-shell.is-wrapped')"), 'Wrap code action failed');
+    checks.push('File link line, code toolbar, wrap action');
     await seed();
     await click(c, '#agenticCenterTab-document');
     assert(await c.evaluate("document.querySelector('#agenticDocumentPanel').innerText.includes('3/3 완료') && document.querySelectorAll('[data-agentic-document-file]').length === 3"), 'Plan progress and file links');
@@ -60,10 +74,10 @@ async function main() {
         await sleep(450);
         await waitFor(c, `(() => {const rows=document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]');const result=rows[rows.length-1];return Math.abs(result.getBoundingClientRect().top-document.getElementById('agenticMessages').getBoundingClientRect().top)<=2;})()`);
         const m = await metrics();
-        const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,width:e.getBoundingClientRect().width};})()`);
-        const expectedInset = Math.max(16, Math.min(w * .03, m.stage.width * .06, 44), (m.stage.width - 810) / 2);
+        const reading = await c.evaluate(`(() => {const e=[...document.querySelectorAll('.agentic-live-output .markdown-document > p')].pop();return {size:getComputedStyle(e).fontSize,line:getComputedStyle(e).lineHeight,width:e.getBoundingClientRect().width};})()`);
+        const expectedInset = Math.max(16, Math.min(w * .03, m.stage.width * .06, 44), (m.stage.width - 760) / 2);
         const expectedWidth = m.stage.width - 2 * expectedInset;
-        assert(reading.size === '16px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
+        assert(reading.size === '15px' && reading.line === '24px' && reading.width <= expectedWidth + 1 && m.composer.width <= expectedWidth + 1 && !m.overflow,
           `Reading width at ${w}px: ` + JSON.stringify({m,reading}));
         assert(Math.abs(m.composer.width - expectedWidth) <= 1 && Math.abs(reading.width - expectedWidth) <= 2
           && Math.abs(m.composer.left - m.stage.left - expectedInset) <= 1,
@@ -72,7 +86,7 @@ async function main() {
         await h.capture(`reading-${theme}-${w}`);
       }
     }
-    checks.push('Both themes: 16px body and aligned prose/composer with an 810px width limit and no page overflow');
+    checks.push('Both themes: 15px/24px body and aligned prose/composer with a 760px width limit and no page overflow');
     await viewport(c,1280,720);
     const initialWidth = (await metrics()).prompt.width;
     await input(c,'#agenticTaskPrompt','x'.repeat(1500));
@@ -93,7 +107,7 @@ async function main() {
     await h.capture('writing-four-attachments');
     await c.evaluate(`(()=>{const p=document.getElementById('agenticTaskPrompt');window.__sameAgenticPrompt=p;p.setSelectionRange(8,26,'backward');p.scrollTop=50;p.dispatchEvent(new Event('select'));return true;})()`);
     const before = await metrics();
-    await click(c,'#agenticCenterTab-verification');
+    await openAgenticCenterView(c, 'verification');
     await click(c,'#agenticCenterTab-conversation');
     const after = await metrics();
     assert(await c.evaluate('window.__sameAgenticPrompt===document.getElementById("agenticTaskPrompt")'), 'Tab switch replaced the input node');
@@ -159,7 +173,7 @@ async function main() {
     await key(c,'ArrowLeft');
     await key(c,'End');
     await c.send('Input.insertText',{text:'보존할 입력'});
-    await click(c,'#agenticCenterTab-verification');
+    await openAgenticCenterView(c, 'verification');
     await click(c,'#agenticCenterTab-conversation');
     await click(c,'#agenticTaskPrompt');
     await key(c,'z',2);
@@ -189,7 +203,7 @@ async function main() {
     const registry = path.resolve(__dirname, '../src/agentic/workspaceRegistry.js');
     const workspace = await h.mainClient.evaluate(`process.mainModule.require(${JSON.stringify(registry)}).ensureAgenticWorkspace(${JSON.stringify(h.isolated.dataRoot)}, ${JSON.stringify(gitRoot)})`);
     await seed({ ...fixture, workspaceId: workspace.id, workspaceRootLabel: workspace.root, workspaceDisplayName: workspace.displayName });
-    await click(c,'#agenticCenterTab-changes');
+    await openAgenticCenterView(c, 'changes');
     const reviewRoot = "document.getElementById('agenticChangesPanel')?.shadowRoot";
     await waitFor(c, `Boolean(${reviewRoot}?.querySelector('.file-main'))`);
     await waitFor(c, `Boolean(${reviewRoot}.querySelector('.code-cell.add'))`);

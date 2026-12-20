@@ -749,6 +749,7 @@ function createAgenticRunController(dependencies: any = {}) {
     const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const pendingRun = {
       runId: pendingRunId,
+      ...(continuation ? { continuationPlan: transcript.latestAgenticTodoOutput(activeRun) } : {}),
       ...(computer ? { computerLabel: computer.title + ' · ' + computer.app } : {}),
       threadId,
       thread_id: threadId,
@@ -1044,7 +1045,9 @@ function createAgenticRunController(dependencies: any = {}) {
         const output = agentic.output && typeof agentic.output === 'object' ? agentic.output : {};
         const currentRun = knownRun;
         const status = String(output.status || (output.ok === false ? 'failed' : 'completed')).trim();
-        const finalText = String(output.finalText ?? (currentRun?.finalText || currentRun?.liveOutput || ''));
+        // On cancellation the transcript already holds the partial messages. liveOutput also includes tool logs.
+        const cancelled = status === 'cancelled' || status === 'canceled';
+        const finalText = String(output.finalText ?? (currentRun?.finalText || (cancelled ? '' : currentRun?.liveOutput) || ''));
         const terminalError = String(output.error || agentic.message || '').trim();
         const error = terminalError || String(currentRun?.error || '').trim();
         updateAgenticRun(runId, {

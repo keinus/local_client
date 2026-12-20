@@ -68,7 +68,8 @@ function checkPreloadBridge(handlers) {
   for (const method of Object.keys(bridge)) {
     if (!Object.hasOwn(events, method)) bridge[method]({});
   }
-  strictAssert.equal(invoked.length, 184);
+  strictAssert.equal(invoked.length, 185);
+  strictAssert.ok(invoked.includes('agentic:manage-ssh-mcp'));
   strictAssert.deepEqual(invoked.sort(), [...handlers.keys()].sort());
   return Object.keys(events).length;
 }

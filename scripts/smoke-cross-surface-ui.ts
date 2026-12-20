@@ -68,18 +68,18 @@ const VIEWPORTS = Object.freeze([
 
 const THEMES = Object.freeze({
   dark: {
-    rootBackground: 'rgb(23, 26, 32)',
+    rootBackground: 'rgb(0, 0, 0)',
     rootColor: 'rgb(232, 235, 242)',
-    navBackground: 'rgb(18, 21, 27)',
+    navBackground: 'rgb(24, 24, 24)',
     accent: '#91b5ff',
     accentStrong: '#b9d0ff',
-    surfaces: ['rgb(23, 26, 32)', 'rgb(30, 34, 43)', 'rgb(28, 32, 41)', 'rgb(18, 21, 27)'],
-    border: 'rgb(48, 53, 64)',
+    surfaces: ['rgb(0, 0, 0)', 'rgb(30, 30, 30)', 'rgb(34, 34, 34)', 'rgb(24, 24, 24)'],
+    border: 'rgb(60, 60, 60)',
     focus: 'rgb(185, 208, 255)',
     primaryFocus: 'rgb(145, 181, 255)',
-    tableHeader: 'rgb(28, 32, 41)',
+    tableHeader: 'rgb(34, 34, 34)',
     tableLabel: 'rgb(166, 175, 192)',
-    tableBody: ['rgb(30, 34, 43)', 'rgba(0, 0, 0, 0)']
+    tableBody: ['rgb(30, 30, 30)', 'rgba(0, 0, 0, 0)']
   },
   light: {
     rootBackground: 'rgb(255, 255, 255)',
@@ -99,13 +99,13 @@ const THEMES = Object.freeze({
 
 const AGENTIC_THEMES = Object.freeze({
   dark: {
-    rootBackground: 'rgb(25, 26, 32)',
+    rootBackground: 'rgb(0, 0, 0)',
     rootColor: 'rgb(241, 242, 247)',
-    navBackground: 'rgb(18, 19, 24)',
+    navBackground: 'rgb(24, 24, 24)',
     accent: '#a6b6ff',
     accentStrong: '#c4cfff',
-    surfaces: ['rgb(25, 26, 32)', 'rgb(34, 36, 45)', 'rgb(22, 23, 29)', 'rgb(18, 19, 24)'],
-    border: 'rgb(48, 50, 61)',
+    surfaces: ['rgb(0, 0, 0)', 'rgb(30, 30, 30)', 'rgb(20, 20, 20)', 'rgb(24, 24, 24)'],
+    border: 'rgb(60, 60, 60)',
     focus: 'rgb(196, 207, 255)'
   },
   light: {

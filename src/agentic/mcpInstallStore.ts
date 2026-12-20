@@ -516,7 +516,7 @@ function setMcpEnabledConfig(config, enabled) {
   return next;
 }
 
-function setMcpServerEnabledConfig(config, serverId, enabled) {
+function setMcpServerEnabledConfig(config, serverId, enabled, ssh = false) {
   const id = String(serverId || '').trim();
   if (!id) throw new Error('mcp_server_id_required');
   const next = normalizedMcpConfig(config);
@@ -524,6 +524,10 @@ function setMcpServerEnabledConfig(config, serverId, enabled) {
   next.agentic.mcp.servers = asArray(next.agentic.mcp.servers).map((server) => {
     if (String(server?.id || server?.name || '').trim() !== id) return server;
     found = true;
+    if (ssh) {
+      if (!['crowbett', 'serena'].includes(id)) throw new Error('ssh_mcp_unknown');
+      return { ...server, sshEnabled: enabled === true };
+    }
     return { ...server, enabled: enabled === true };
   });
   if (!found) throw new Error(`mcp_server_not_found:${id}`);

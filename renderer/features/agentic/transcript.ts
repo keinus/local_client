@@ -1,3 +1,4 @@
+const { agenticTodosFromOutput, latestTodoOutput } = require('../../../src/agentic/todoPlan');
 const { parseSkillCommand, normalizeSkillCommand } = require('../../../src/agentic/skillCommand');
 const { completionForRun, completionPresentation } = require('../../../src/agentic/completionStatus');
 const { mergeRunStatus } = require('../../../src/agentic/runStatus');
@@ -891,7 +892,9 @@ function createAgenticTranscript(dependencies: any = {}) {
         });
       }
     }
-    const runError = String(run?.error || '').trim();
+    const cancelled = ['cancelled', 'canceled'].includes(run?.status);
+    const rawError = String(run?.error || '').trim();
+    const runError = cancelled && rawError === 'agentic_run_cancelled' ? '' : rawError;
     const errorAlreadyRendered = runError && segments.some((segment) => (
       String(segment?.kind || '') === 'error' && String(segment?.text || '').includes(runError)
     ));
@@ -914,7 +917,7 @@ function createAgenticTranscript(dependencies: any = {}) {
       });
     }
     if (segments.every((segment) => segment.kind === 'image_artifact')) {
-      const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '');
+      const fallback = String(run?.liveOutput || run?.live_output || run?.finalText || run?.answer || run?.result || runError);
       if (fallback.trim()) {
         segments.unshift({
           id: agenticTranscriptSegmentId(runId, 0, 'assistant_text', 'fallback'),
@@ -1041,6 +1044,7 @@ function createAgenticTranscript(dependencies: any = {}) {
             policy: '프로젝트 메모리 접근 정책을 불러오지 못했습니다.',
             acl: 'memory.md의 기존 접근 권한을 유지할 수 없어 갱신을 중단했습니다.',
             file_too_large: 'memory.md가 64 KiB를 초과했습니다.',
+            budget: '입력 한도 안에 담을 수 있는 memory.md 내용이 없어 이번 요청에서 제외했습니다.',
             invalid: '프로젝트 메모리 파일이나 요약 응답의 형식이 올바르지 않습니다.',
             conflict: '갱신 중에 memory.md가 변경됐습니다.',
             read: '프로젝트의 memory.md를 읽지 못했습니다.',
@@ -1258,18 +1262,6 @@ function createAgenticTranscript(dependencies: any = {}) {
     return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
   }
 
-  function agenticTodosFromOutput(output) {
-    const data = output && typeof output === 'object' ? output : {};
-    const todos = Array.isArray(data.todos)
-      ? data.todos
-      : Array.isArray(data.result?.todos)
-        ? data.result.todos
-        : data.todo
-          ? [data.todo]
-          : [];
-    return todos.filter((todo) => todo && typeof todo === 'object');
-  }
-
   function agenticTodoEvidenceText(todo) {
     return String(todo?.evidence || todo?.completionEvidence || todo?.completion_evidence || '').trim();
   }
@@ -1451,28 +1443,8 @@ function createAgenticTranscript(dependencies: any = {}) {
     return clipConversationText(String(raw || '').replace(/\s+/g, ' ').trim(), 220);
   }
 
-  function hasAgenticTodoPlan(output) {
-    return Array.isArray(output.todos) || Array.isArray(output.result?.todos) || agenticTodosFromOutput(output).length > 0;
-  }
-
   function latestAgenticTodoOutput(run) {
-    const events = agenticRunEventList(run);
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-      const type = String(event.type || event.event || '').trim();
-      if (type !== 'todo_snapshot') continue;
-      const output = event.output && typeof event.output === 'object' ? event.output : {};
-      if (hasAgenticTodoPlan(output)) return output;
-    }
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-      const type = String(event.type || event.event || '').trim();
-      const tool = String(event.tool || event.name || '').trim();
-      if (type !== 'tool_result' || tool !== 'todo') continue;
-      const output = event.output && typeof event.output === 'object' ? event.output : {};
-      if (hasAgenticTodoPlan(output)) return output;
-    }
-    return null;
+    return latestTodoOutput(agenticRunEventList(run)) ?? run?.continuationPlan ?? null;
   }
 
   function agenticTerminalProgress(status) {

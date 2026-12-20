@@ -147,7 +147,7 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'vectorSyncMode'), 'legacy vector sync mode must not exist in defaults');
   assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
   assert(defaults.agentic.skills.bootstrapSkillNames.length === 0, 'bootstrap skills should not be injected by default');
-  assert(defaults.agentic.mcp.enabled === false, 'MCP should default to disabled');
+  assert(defaults.agentic.mcp.enabled && defaults.rag.enabledDefault && defaults.agentic.rag.enabled, 'MCP and RAG should default to enabled');
   assert(Array.isArray(defaults.agentic.mcp.servers) && defaults.agentic.mcp.servers.length === 0, 'MCP servers should default to empty');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'Open WebUI chat path should not exist in default apiPaths');
@@ -340,8 +340,13 @@ function main() {
   persisted.rag.contextCompactionMaxDocs = 12;
   fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
   const migrated = loadRuntimeConfig(migratedRoot);
-  assert(!migrated.rag.mcpSearchEnabled && !migrated.rag.contextCompactionEnabled
-    && !migrated.rag.longContextSynthesisEnabled, 'migration to Tiny should keep RAG local');
+  assert(migrated.rag.mcpSearchEnabled && !migrated.rag.contextCompactionEnabled
+    && !migrated.rag.longContextSynthesisEnabled, 'migration to Tiny should preserve MCP search');
+  migrated.rag.mcpSearchEnabled = false;
+  migrated.agentic.mcp.enabled = false;
+  saveRuntimeConfig(migratedRoot, migrated);
+  const disabled = loadRuntimeConfig(migratedRoot);
+  assert(!disabled.rag.mcpSearchEnabled && !disabled.agentic.mcp.enabled, 'explicit MCP opt-outs should persist');
   assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
@@ -454,7 +459,7 @@ function main() {
   const promptBudgetCustom = normalizeRagSettings({ upstreamMaxBytes: 300000 });
   assert(promptBudgetCustom.upstreamMaxBytes === 300000, 'rag upstream max bytes should keep Admin value below max');
   const mcpRagDefaults = normalizeRagSettings({});
-  assert(mcpRagDefaults.mcpSearchEnabled === false, 'external MCP search should be disabled for RAG by default');
+  assert(mcpRagDefaults.mcpSearchEnabled === true, 'MCP search should be enabled for RAG by default');
   assert(mcpRagDefaults.mcpSearchMaxServers === 4, 'MCP RAG should keep a bounded server fan-out');
   assert(mcpRagDefaults.mcpSearchMaxHits === 8, 'MCP RAG should keep a bounded evidence quota');
   const mcpRagClamped = normalizeRagSettings({

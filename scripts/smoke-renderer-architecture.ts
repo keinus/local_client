@@ -733,6 +733,7 @@ const phase6FactoryContracts = [
     relativePath: 'renderer/features/agentic/workspace.ts',
     factoryName: 'createAgenticWorkspace',
     members: [
+      'projectAction', 'backgroundEvent',
       'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
       'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun', 'workspaceHasActiveRun',
       'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun', 'agenticTodoPanelRun',

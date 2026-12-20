@@ -179,7 +179,7 @@ async function main() {
     await screenshot(client, 'conversation-1440');
     const widthBefore = await client.evaluate("document.querySelector('.workspace-main-canvas').getBoundingClientRect().width");
     assert(widthBefore >= 1100, `main canvas too narrow: ${widthBefore}`);
-    assert(await client.evaluate("Math.abs(document.getElementById('workspaceConversationRail').getBoundingClientRect().width-Math.max(246,Math.min(265,innerWidth*.138)))<1 && !document.getElementById('workspaceConversationRail').inert"), 'Desktop history was not docked');
+    assert(await client.evaluate("Math.abs(document.getElementById('workspaceConversationRail').getBoundingClientRect().width-Math.max(248,Math.min(302,innerWidth*.183)))<1 && !document.getElementById('workspaceConversationRail').inert"), 'Desktop history was not docked');
     assert(await client.evaluate("!document.querySelector('#newThreadBtn').getClientRects().length && !document.querySelector('#openConversationRailBtn').getClientRects().length && document.querySelector('#newConversationBtn').getClientRects().length && document.querySelector('#attachChatImageBtn').offsetWidth>=32"), 'duplicate history actions or small file attachment target');
     await click(client, '#toggleConversationRailBtn');
     assert(await client.evaluate("document.getElementById('workspaceConversationRail').inert"), 'Collapsed history is not inert');

@@ -16,7 +16,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
     if (!needle) return runs;
     return runs.filter((run) => {
       const presentation = runPresentation(run, undefined, runs);
-      const haystack = [runTitle(run), presentation.conversationLabel, presentation.statusLabel, presentation.failedCommandLabel].join(' ').toLocaleLowerCase('ko-KR');
+      const haystack = [runTitle(run), presentation.conversationLabel, presentation.statusLabel].join(' ').toLocaleLowerCase('ko-KR');
       return haystack.includes(needle);
     });
   }
@@ -71,12 +71,13 @@ function createAgenticHistoryView(dependencies: any = {}) {
         ${remote ? `<span class="pill agentic-ssh-state" data-state="${escAttr(connectionState)}">SSH · Linux · ${esc(connectionLabel)}</span>
         <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="reconnect">재연결</button>
         <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="disconnect">연결 끊기</button>
+        <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="mcp">원격 MCP</button>
         <button type="button"${itemRole} class="secondary slim-btn" data-agentic-ssh-workspace-action="logs">로그</button>` : `<button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-action="explorer"
           aria-label="탐색기에서 열기" title="탐색기에서 열기"${unavailableDescription}${disabled}>탐색기에서 열기</button>`}
         <button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-action="vscode"
           aria-label="VS Code에서 열기" title="VS Code에서 열기"${unavailableDescription}${disabled}>VS Code에서 열기</button>
         <button type="button"${itemRole} class="secondary slim-btn" data-agentic-workspace-picker
-          aria-label="프로젝트 변경" title="프로젝트 폴더 변경"${state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 ? ' disabled' : ''}>프로젝트 변경</button>
+          aria-label="프로젝트 변경" title="프로젝트 폴더 변경"${Number(state.agenticAttachmentPendingCount || 0) > 0 ? ' disabled' : ''}>프로젝트 변경</button>
         ${hasWorkspace ? '' : `<p id="${descriptionId}" class="sr-only">먼저 workspace를 선택하세요.</p>`}
       </div>
     `;
@@ -115,6 +116,49 @@ function createAgenticHistoryView(dependencies: any = {}) {
   }
 
   function renderAgenticHistoryList() {
+    const projects = state.agenticProjects;
+    if (!projects?.size) return renderCurrentHistory();
+    const rows = [];
+    if (!projects.has(state.agenticWorkspaceId)) rows.push(renderCurrentHistory());
+    for (const [id, project] of projects) {
+      const current = id === state.agenticWorkspaceId;
+      const { displayName, rootLabel } = project.record;
+      const name = displayName || rootLabel;
+      const runs = current ? state.agenticRuns || [] : project.runs || [];
+      const approvals = current ? state.agenticApprovals : project.approvals;
+      const waitingIds = new Set((approvals || []).map(row => row.runId || row.run_id).filter(Boolean));
+      const waiting = waitingIds.size || runs.some(run => run.status === 'waiting_approval');
+      const running = runs.filter(run => run.status === 'running').length;
+      const badge = waiting ? '승인 대기' : running ? `실행 ${running}` : '';
+      const attr = `type="button" data-project-id="${escAttr(id)}"`;
+      let body = '';
+      if (project.expanded) {
+        if (current) body = renderCurrentHistory();
+        else if (project.error) body = '<p class="empty-note">대화를 불러오지 못했습니다.</p>';
+        else if (!project.runs) body = '<p class="empty-note">불러오는 중…</p>';
+        else body = groupHistoryConversations(runs).map(({ first, latest }) => {
+          const title = runTitle(first);
+          const status = waitingIds.has(runIdValue(latest)) ? 'waiting_approval' : latest.status;
+          return `<button ${attr} class="agentic-run-item" data-agentic-project-action="open" data-project-run="${escAttr(runIdValue(latest))}"
+            data-agentic-history-status="${escAttr(status)}" title="${escAttr(title)}">
+            <span class="agentic-history-dot" aria-hidden="true"></span><span class="agentic-run-item-main"><strong>${esc(title)}</strong></span>
+            ${status === 'waiting_approval' || status === 'running' ? `<span class="agentic-history-detail">${status === 'running' ? '실행 중' : '승인 대기'}</span>` : ''}
+          </button>`;
+        }).join('') || '<p class="empty-note">아직 대화가 없습니다.</p>';
+      }
+      rows.push(`<section class="agentic-project-group">
+        <div class="agentic-project-row${current ? ' is-current' : ''}">
+          <button ${attr} data-agentic-project-action="toggle" aria-expanded="${project.expanded}" aria-label="${escAttr(name)} 대화 목록">›</button>
+          <button ${attr} data-agentic-project-action="open" title="${escAttr(rootLabel)}"><span>${esc(name)}</span>${badge ? `<small>${badge}</small>` : ''}</button>
+          <button ${attr} data-agentic-project-action="new" title="새 대화" aria-label="${escAttr(name)} 새 대화">＋</button>
+        </div>
+        ${body ? `<div class="agentic-project-threads">${body}</div>` : ''}
+      </section>`);
+    }
+    return `<div class="agentic-project-tree">${rows.join('')}</div>`;
+  }
+
+  function renderCurrentHistory() {
     const drafts = [...(composerState?.listDrafts() || [])];
     const recent = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
     const index = state.agenticHistoryIndex;
@@ -196,7 +240,10 @@ function createAgenticHistoryView(dependencies: any = {}) {
       const label = presentation.conversationLabel || presentation.statusLabel;
       const outcome = status === 'completed' ? presentation.activityLabel || presentation.statusLabel
         : status === 'rejected' ? presentation.statusLabel : '';
-      const detail = outcome && outcome !== label && outcome !== '작업 완료' ? outcome : '';
+      const detail = outcome !== label && presentation.tone !== 'good' &&
+        !['작업 완료', '완료 판정 미확인'].includes(outcome) ? outcome : '';
+      const hasDraft = drafts.some(draft => draft.threadId === threadId);
+      const showMeta = status !== 'completed' || detail || hasDraft;
       const model = run.model || runs.find(turn => turn.model)?.model || '모델 미상';
       const timestamp = runStart(run) || undefined;
       const date = new Date(timestamp);
@@ -208,14 +255,15 @@ function createAgenticHistoryView(dependencies: any = {}) {
         : date.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
       groups.get(group).push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}"
-          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model + ' · ' + label)}">
+          data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model + ' · ' + (outcome || label))}">
           <span class="agentic-history-dot" aria-hidden="true"></span>
           <span class="agentic-run-item-main"><strong>${esc(title)}</strong>
             ${Number.isFinite(day) ? `<time datetime="${date.toISOString()}" title="${escAttr(runTimeLabel(timestamp))}">${esc(shortTime)}</time>` : ''}</span>
-          <span class="${status === 'completed' ? 'sr-only' : 'agentic-history-detail'}" data-agentic-history-label>${esc(label)}</span>
-          ${detail ? `<span class="agentic-history-detail" title="${escAttr(detail)}">${esc(detail)}</span>` : ''}
-          <span class="agentic-history-detail" data-agentic-history-command-failure${presentation.failedCommandLabel ? '' : ' hidden'}>${esc(presentation.failedCommandLabel || '')}</span>
-          ${drafts.some((draft) => draft.threadId === threadId) ? '<span class="agentic-history-detail">초안 있음</span>' : ''}
+          <span class="${showMeta ? 'agentic-run-item-meta' : 'sr-only'}">
+            <span class="${status === 'completed' ? 'sr-only' : 'agentic-history-detail'}" data-agentic-history-label>${esc(label)}</span>
+            ${detail ? `<span class="agentic-history-detail" title="${escAttr(detail)}">${esc(detail)}</span>` : ''}
+            ${hasDraft ? '<span class="agentic-history-detail">초안 있음</span>' : ''}
+          </span>
         </button>
       `);
     }
@@ -240,7 +288,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <strong>Agentic</strong>
           <button type="button" class="secondary slim-btn" data-agentic-history-close aria-label="대화 목록 닫기" title="대화 목록 닫기"><span class="control-icon icon-close" aria-hidden="true"></span></button>
         </header>
-        ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}</div>` : ''}
+        ${workspaceControl ? `<div class="agentic-history-workspace">${workspaceControl}
+          <button type="button" data-agentic-workspace-picker title="프로젝트 추가" aria-label="프로젝트 추가">＋</button></div>` : ''}
         <div class="agentic-task-inbox-head">
           <div class="agentic-task-inbox-actions">
             <button type="button" class="primary slim-btn" id="newAgenticConversationBtn" aria-keyshortcuts="Control+I"${context.hasWorkspace ? '' : ' disabled'}>새 대화</button>
@@ -250,7 +299,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="sr-only">현재 프로젝트의 대화 제목 또는 상태 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="대화 검색" data-agentic-task-search aria-keyshortcuts="Control+K" />
         </label>
-        ${context.docked ? `<div class="agentic-rail-project" title="${escAttr(identity.path)}"><span>${esc(identity.name)}</span></div>` : ''}
+        ${context.docked ? `<div class="agentic-rail-project"><span>${state.agenticWorkspaceKind === 'ssh' ? esc(identity.name) + ' · SSH' : '프로젝트'}</span>
+          <button type="button" data-agentic-workspace-picker title="프로젝트 추가" aria-label="프로젝트 추가">＋</button></div>` : ''}
         <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="대화">${renderAgenticHistoryList()}</nav>
       </aside>
     `;

@@ -40,8 +40,17 @@ async function main() {
       return { ok: true, exitCode: 0, stdout: 'note.txt\nresult.txt\n', stderr: '' };
     }
   };
+  let checkMcp = false;
+  const symbolTool = 'ssh_serena_find_symbol';
   let followUp: 'native' | 'new-policy';
   const provider = await startCodexResponseServer(({ body, res }) => {
+    if (checkMcp) {
+      assert(body.tools.some(row => row.name === symbolTool));
+      const output = body.input.find(item => item.type === 'function_call_output' && item.call_id === 'symbol');
+      if (!output) return replyCodexCall(res, symbolTool, { name_path_pattern: 'fixture' }, 'symbol');
+      assert.match(JSON.stringify(output), /fixture.py/);
+      return replyCodexText(res, 'Found symbol.');
+    }
     if (followUp) {
       if (followUp === 'native') {
         assert(JSON.stringify(body.input).includes('Remote work completed.'), 'the new profile must load the remote native conversation');
@@ -169,7 +178,30 @@ async function main() {
       assert(JSON.stringify(provider.requests.at(-1).body.input).includes('FIRST_TURN_RECOVERY'),
         'a saved user prompt from a failed start must not suppress first-turn project memory');
     }
-    console.log('PASS: SSH tools, approvals, and workspace-only history resume on a fresh profile');
+    checkMcp = true;
+    let approved = false;
+    const withMcp = createCodexRunService({ prepareRemoteMcp: async ({ approve }) => {
+      assert(await approve('serena', 'test'));
+      return { specs: [{ type: 'function', name: symbolTool, description: 'Find symbol',
+        inputSchema: { type: 'object', properties: { name_path_pattern: { type: 'string' } }, required: ['name_path_pattern'] } }],
+        calls: new Map([[symbolTool, async args => {
+          assert.equal(args.name_path_pattern, 'fixture');
+          return { content: [{ type: 'text', text: 'fixture.py' }] };
+        }]]) };
+    } });
+    const mcpResult = await withMcp.execute({ ...retryOptions, runId: 'remote-mcp', messages: [
+      { role: 'user', content: 'Find fixture' }
+    ], signal: AbortSignal.timeout(30000), onEvent: event => {
+      const approval = event.output?.approval;
+      if (approval) {
+        assert.match(approval.arguments.command, /privatearchive.*serena/);
+        decideCodexApproval(dataRoot, approval.id, true);
+        approved = true;
+      }
+    } });
+    assert(approved);
+    assert.equal(mcpResult.finalText, 'Found symbol.');
+    console.log('PASS: SSH tools, remote MCP, approvals, and workspace-only history resume on a fresh profile');
   } finally {
     await shutdownCodexRuns();
     await provider.close();

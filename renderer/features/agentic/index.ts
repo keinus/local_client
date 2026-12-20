@@ -147,7 +147,11 @@ function createAgenticFeature(dependencies: any = {}) {
       : 'conversation';
     state.agenticCenterView = normalized;
     view.render({ preserveMessages: true });
-    if (focus) queueMicrotask(() => document.getElementById(`agenticCenterTab-${normalized}`)?.focus());
+    if (focus) queueMicrotask(() => {
+      const tab = document.getElementById(`agenticCenterTab-${normalized}`);
+      const target = tab?.closest('[hidden]') ? document.querySelector<HTMLElement>('[data-agentic-run-header]') : tab;
+      target?.focus();
+    });
   }
 
   function openGitDiff(path, scope) {
@@ -351,6 +355,7 @@ function createAgenticFeature(dependencies: any = {}) {
     capturePrompt: view.capturePrompt,
     finishComposition: view.finishComposition,
     selectRun: workspace.selectRun,
+    projectAction: workspace.projectAction,
     searchHistory: workspace.searchHistory,
     showMoreHistory: workspace.showMoreHistory,
     retryHistory: workspace.retryHistory,
@@ -415,7 +420,10 @@ function createAgenticFeature(dependencies: any = {}) {
     revealFindMatches: transcriptView.revealFindMatches,
     onModelsChanged: view.onModelsChanged,
     eventLabel: transcript.agenticEventLabel,
-    handleRunEvent: controller.handleRunEvent,
+    handleRunEvent(envelope) {
+      workspace.backgroundEvent(envelope);
+      controller.handleRunEvent(envelope);
+    },
     restoreWorkspaceSelection: workspace.restoreAgenticWorkspaceSelection,
     installSmokeHook: smokeHook.installSmokeHook
   };

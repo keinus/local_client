@@ -76,7 +76,15 @@ function main() {
   assert(agenticAdminText.includes('adminAgenticMcpJson'), 'Admin MCP tab should keep advanced MCP JSON editor');
   assert(agenticAdminText.includes('adminAgenticMcpSecretWarning'), 'Admin Agentic Tools should warn for secret-like MCP env keys');
   assert(agenticAdminText.includes('Prefer envFromHost'), 'Admin MCP secret warning should recommend envFromHost');
-  assert(agenticAdminText.includes("server.warm ? '준비됨' : '대기 중'"), 'Admin MCP status should distinguish warm and cold servers');
+  const { createAdminMcpPage } = loadRendererModule(repoRoot, 'renderer/features/admin/pages/mcp.ts');
+  for (const [state, label] of [['idle', '대기 중'], ['starting', '연결 중'], ['ready', '사용 가능'], ['failed', '사용 불가']]) {
+    const server = { id: 'diagnostics', state, available: state === 'ready' };
+    const html = createAdminMcpPage({
+      state: { adminAgenticMcpStatus: { enabled: true, servers: [server] } },
+      getCurrentConfig: () => ({})
+    }).adminMcpManagementHtml();
+    assert(html.includes('· ' + label + '<br>'), 'Admin MCP runtime label mismatch for ' + state);
+  }
   assert(agenticAdminText.includes('server.lastDiscoveryMs'), 'Admin MCP status should render the latest discovery duration');
   assert(agenticAdminText.includes('server.lastCallMs'), 'Admin MCP status should render the latest call duration');
   assert(agenticAdminText.includes('server.restartCount'), 'Admin MCP status should render restart count');

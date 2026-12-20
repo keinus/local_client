@@ -206,7 +206,7 @@ function main() {
   assert(/function\s+applyAgenticWorkspaceSelection[\s\S]*?state\.agenticRuns\s*=\s*\[\]/.test(agenticWorkspaceSource), 'Agentic workspace switch should clear stale runs before refresh');
   assert(/previousWorkspaceKind\s*===\s*'ssh'[\s\S]*?disconnectAgenticWorkspace/.test(agenticWorkspaceSource), 'Agentic workspace switch should close the previous SSH session');
   assert(!/state\.agenticRuns\s*=\s*\[\]/.test(startNewConversationSource), 'New Agentic conversation must keep global execution history in the sidebar');
-  assert(/refreshAgenticRuns\(\{\s*autoSelect:\s*false\s*\}\)/.test(startNewConversationSource), 'New Agentic conversation should refresh global history without auto-selecting an old run');
+  assert(!/refreshAgenticRuns\(/.test(startNewConversationSource), 'New conversations must reuse sidebar history');
   assert(/state\.agenticModel\s*=\s*defaultAgenticModelId\(\)/.test(startNewConversationSource), 'New Agentic conversation should reset to the configured Agentic-capable default');
   assert(/event\.target\?\.id\s*!==\s*'agenticModelSelect'/.test(bindEventsSource), 'Agentic model selector change handler missing');
   assert(/const\s+agenticModel\s*=\s*resolveAgenticModelSelection\(\)/.test(startRunSource), 'Start with the selected model');
@@ -261,7 +261,11 @@ function main() {
   assert(/consoleStream[\s\S]*Console/.test(transcriptSource), 'Agentic renderer should label terminal stdout/stderr as console streams');
   assert(/model_step/.test(transcriptSource) && /agenticModelStepSummary/.test(transcriptSource), 'Agentic renderer should summarize model_step progress events');
   assert(/'todo_snapshot'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic renderer should remount the left TODO panel when todo_snapshot arrives');
-  assert(/function\s+latestAgenticTodoOutput/.test(transcriptSource) && /type\s*!==\s*'todo_snapshot'/.test(transcriptSource), 'Agentic left TODO panel should prefer todo_snapshot before legacy tool_result fallback');
+  const { latestTodoOutput } = require('../src/agentic/todoPlan');
+  const updated = { todos: [{ content: 'Check', status: 'completed' }] };
+  assert(latestTodoOutput([{ type: 'todo_snapshot', output: { todos: [] } },
+    { type: 'todo_snapshot', output: updated }, { type: 'tool_result', tool: 'todo', output: { todos: [] } }]) === updated,
+    'Agentic left TODO panel should prefer the latest todo_snapshot before legacy tool_result fallback');
   assert(/agenticTodoEvidenceText/.test(transcriptSource) && /완료 근거 없음/.test(agenticViewSource), 'Agentic left TODO panel should show completion evidence and missing-evidence states');
   assert(/type\s*===\s*'step_text_delta'/.test(transcriptSource), 'Agentic renderer should render per-step LLM text delta events');
   assert(/type\s*===\s*'step_start'\)\s*return '';/.test(transcriptSource), 'Agentic step start should not append generic progress to answer text');
@@ -319,7 +323,7 @@ function main() {
   assert(/actions\.applyCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
   assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
-  assert(/toolsHtml:\s*`\$\{renderAgenticCommandBadge\(run\)\}/.test(agenticViewSource), 'Agentic center tools should render the command badge');
+  assert(/const toolsHtml =[\s\S]*?class="agentic-center-tools">\s*\$\{renderAgenticCommandBadge\(run\)\}/.test(agenticViewSource), 'Agentic center tools should render the command badge');
   assert(/renderAgenticCommandBadge\(run,\s*\{\s*compact:\s*true\s*\}\)/.test(runListSource), 'Agentic run history should render compact command badges');
   assert(/data-agentic-output-approval-panel/.test(agenticViewSource), 'Agentic output should include approval pending panel');
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
@@ -392,7 +396,7 @@ function main() {
   assert(/new\s+MutationObserver/.test(bindOutputScrollSource) && /scheduleAgenticLivePostMutation\(\)/.test(bindOutputScrollSource), 'Agentic bottom following should react to transcript DOM growth after render');
   assert((bindOutputScrollSource.match(/new\s+MutationObserver/g) || []).length === 1, 'Agentic output binding should create exactly one mutation observer');
   assert((bindOutputScrollSource.match(/agenticOutputMutationObserver\.observe\(/g) || []).length === 1, 'Agentic output binding should attach exactly one mutation observer');
-  assert(/toolsHtml:[\s\S]*id="agenticJumpToLatestBtn"/.test(agenticViewSource), 'Agentic center tools should expose a latest-output button when the reader is unpinned');
+  assert(/const toolsHtml =[\s\S]*id="agenticJumpToLatestBtn"/.test(agenticViewSource), 'Agentic center tools should expose a latest-output button when the reader is unpinned');
   assert(/function\s+bindAgenticOutputScroll/.test(transcriptViewSource), 'Agentic output should track reader scrolling');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
   assert(/data-agentic-run-id/.test(agenticViewSource), 'run history selection hook missing');

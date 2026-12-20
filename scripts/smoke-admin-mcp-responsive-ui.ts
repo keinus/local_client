@@ -8,6 +8,7 @@ const {
   sleep,
   findFreePort,
   createIsolatedElectronEnv,
+  ELECTRON_UI_SMOKE_FLAGS,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -85,7 +86,7 @@ function buildSnapshotExpression() {
           if (result) return result;
           await wait(70);
         }
-        throw new Error('mcp_timeout:' + label);
+        throw new Error('mcp_timeout:' + label + ' at ' + innerWidth + 'px, menu open: ' + document.querySelector('#adminMcpAddBtn')?.closest('details')?.open);
       }
       async function click(selector) {
         const button = await waitFor(selector, () => {
@@ -101,7 +102,8 @@ function buildSnapshotExpression() {
       const root = document.getElementById('view-admin');
       const section = await waitFor('installed_servers', () => {
         const panel = document.getElementById('adminMcpManagement');
-        return visible(panel) && panel.querySelector('[data-admin-mcp-row="documentation-smoke"]') ? panel : null;
+        return visible(panel) && panel.getAttribute('aria-busy') === 'false'
+          && panel.querySelector('[data-admin-mcp-row="documentation-smoke"]') ? panel : null;
       });
       const rowSelector = '[data-admin-mcp-row="documentation-smoke"]';
       const row = () => section.querySelector(rowSelector);
@@ -149,6 +151,7 @@ function buildSnapshotExpression() {
       return {
         url: location.href, title: document.title, width: innerWidth, height: innerHeight,
         fit: [document.documentElement, root, section].every(el => el.scrollWidth <= el.clientWidth + 1),
+        headerHeight: rect(root.querySelector('.admin-command-bar')).height,
         row: rowRect, titleRect, titleLines: Math.round(titleRect.height / lineHeight), dialog: dialogRect,
         addButtonHeight: rect(add).height, detailsButtonHeight: rect(document.querySelector(detailsButton)).height,
         versionText, detailsSelected, detailsVersions, actionsVisible, namesServer,
@@ -164,6 +167,7 @@ function assertSnapshot(snapshot, viewport) {
   const context = ' at ' + viewport.width + 'px';
   assert(snapshot.url.includes('/renderer/index.html') && snapshot.title === '개인 기록', 'MCP smoke should target the app renderer');
   assert(snapshot.width === viewport.width && snapshot.height === viewport.height, 'viewport mismatch' + context);
+  if (viewport.width > 720) assert(snapshot.headerHeight === 48, 'Admin header height changed' + context);
   assert(snapshot.fit && snapshot.dialog.left >= 0 && snapshot.dialog.right <= viewport.width + 1
     && snapshot.dialog.top >= 0 && snapshot.dialog.bottom <= viewport.height + 1, 'server details overflowed' + context);
   assert(snapshot.detailsSelected === 'Local Documentation MCP Test Server', 'wrong selected server' + context);
@@ -182,7 +186,7 @@ async function main() {
   configureMcpFixture(isolated.dataRoot);
   const port = await findFreePort();
   const electronPath = require('electron');
-  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, ...ELECTRON_UI_SMOKE_FLAGS, '.'], {
     cwd: path.resolve(__dirname, '..', '..'),
     env: isolated.env,
     stdio: 'ignore',

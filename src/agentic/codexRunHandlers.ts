@@ -1,16 +1,22 @@
 const path = require('node:path');
 const { registerCodexApproval, requestCodexToolApproval } = require('./codexApprovals');
 const { kbRegistrationTool } = require('./codexKbRegistration');
+const { ragSearchTool } = require('./codexRunInput');
 const { isPathAllowedByPolicy } = require('./workspacePolicy');
+const { createNetworkRecovery } = require('./codexNetworkRecovery');
 
 function createCodexRunHandlers({ run, options, runId, approvalOwner, context, localCwd, policy, confirmExecution, tools, computer = null,
-  dependencies, signal, emit, projection, lifecycle, firstTurn, session, questions, kbToolTasks, reportProviderDiagnostic }) {
+  dependencies, signal, emit, projection, lifecycle, firstTurn, session, questions, knowledgeTasks, retrieve, reportProviderDiagnostic }) {
   const { remote, sshTools, hasKbTool, kbToolEnabled, kbIntent, reviewTarget, nativePlan } = tools;
   const rejectTurn = error => lifecycle.fail(error);
   const toolCalls = new Set<string>();
   const patchTargets = new Map<string, string[]>();
   return {
     onProviderDiagnostic: reportProviderDiagnostic,
+    withNetworkRecovery: createNetworkRecovery((code, maxWaitMs) => {
+      reportProviderDiagnostic({ phase: 'network_retry', code, maxWaitMs });
+      emit({ type: 'runtime_retry', output: { reason: 'network_unavailable', code, maxWaitMs } });
+    }),
     getWorkspaceMemoryReference: nativeTurnId => (!nativeTurnId || !run.turnId || nativeTurnId === run.turnId) ? firstTurn.reference : undefined,
     onNotification(message) {
       const params = message.params || {};
@@ -73,7 +79,19 @@ function createCodexRunHandlers({ run, options, runId, approvalOwner, context, l
         const approve = (operation, args, toolName?) => requestCodexToolApproval(
           { ...options, runId, approvalOwner, toolName, step: projection.stepForItem(params.callId) },
           { ...args, threadId: run.threadId, itemId: params.callId, remote }, operation, signal, emit);
-        if (params.tool === 'computer_observe' || params.tool === 'computer_act') {
+        if (params.tool === ragSearchTool.name) {
+          const reply = (success, text) => respond({ success, contentItems: [{ type: 'inputText', text }] });
+          if (!tools.hasRagTool || !tools.ragToolEnabled || !run.turnRunning || !run.turnId || params.turnId !== run.turnId) {
+            return reply(false, 'rag_search_unavailable');
+          }
+          const query = typeof params.arguments?.query === 'string' ? params.arguments.query.trim() : '';
+          if (!query) return reply(false, 'rag_search_query_required');
+          const task = retrieve(query).then(
+            data => reply(true, data || '{"reference_data":[]}'),
+            () => reply(false, 'rag_search_failed')
+          ).catch(rejectTurn).finally(() => knowledgeTasks.delete(task));
+          knowledgeTasks.add(task);
+        } else if (params.tool === 'computer_observe' || params.tool === 'computer_act') {
           const current = () => run.turnRunning && run.turnId && params.turnId === run.turnId
             && run.threadId === params.threadId && requestingClient === run.client && !requestingClient.closed;
           if (!computer || nativePlan || remote || !current()) return requestingClient.reject(message.id, 'Computer use unavailable');
@@ -97,8 +115,8 @@ function createCodexRunHandlers({ run, options, runId, approvalOwner, context, l
             return { success: false, value: { error: /^(?:kb|knowledge|wiki|job)_[a-z0-9_]+$/.test(code)
               ? code : code === 'ENOENT' ? 'kb_registration_file_not_found' : 'kb_registration_failed' } };
           }).then(({ success, value }) => respond({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] }))
-            .catch(rejectTurn).finally(() => kbToolTasks.delete(task));
-          kbToolTasks.add(task);
+            .catch(rejectTurn).finally(() => knowledgeTasks.delete(task));
+          knowledgeTasks.add(task);
         } else if (sshTools) {
           void sshTools.execute(params.tool, params.arguments, approve).then(respond).catch(rejectTurn);
         } else run.client.reject(message.id);

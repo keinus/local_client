@@ -630,6 +630,17 @@ function checkAgenticAdminConstruction() {
   }
   state.adminMcpDetailsOpen = true;
   state.adminAgenticMcpSelectedServerId = 'server-a';
+  const startupServer = { id: 'server-b', available: false, state: 'idle', lastError: '', tools: 0, serverVersion: null };
+  state.adminAgenticMcpStatus.servers.push(startupServer);
+  const idleHtml = mcpPage.adminMcpManagementHtml();
+  assert(idleHtml.includes('admin-overview-badge neutral">대기 중</span>') && !idleHtml.includes('사용 불가'), 'Deferred MCP should wait for first use without reporting a failure');
+  startupServer.state = 'starting';
+  assert(mcpPage.adminMcpManagementHtml().includes('admin-overview-badge neutral">연결 중</span>'), 'MCP discovery should show a pending connection');
+  startupServer.state = 'failed';
+  startupServer.lastError = 'connection failed';
+  const failedHtml = mcpPage.adminMcpManagementHtml();
+  assert(failedHtml.includes('admin-overview-badge danger">오류</span>') && failedHtml.includes('connection failed'), 'MCP discovery failures should remain visible');
+  state.adminAgenticMcpStatus.servers.pop();
   const mcpHtml = mcpPage.adminMcpManagementHtml();
   assert(mcpHtml.includes('data-admin-mcp-action="toggle-rag-search"'), 'Admin MCP details should expose a Chat RAG inclusion toggle');
   assert(mcpHtml.includes('서버 버전 1.2.3 · 패키지 버전 1.0.0'), 'MCP rows should distinguish runtime and package versions');
@@ -1721,6 +1732,15 @@ async function checkAdminControllerConstruction() {
     }
   }), 'Admin manual MCP payload changed');
   assert(state.adminAgenticMcpBusy === false, 'Admin manual MCP busy cleanup changed');
+
+  let sshTogglePayload = null;
+  api.setAgenticMcpServerEnabled = async payload => {
+    sshTogglePayload = payload;
+    return { installations: { installations: [] } };
+  };
+  await controller.setAdminAgenticMcpServerEnabled('serena', true, true);
+  assert(sshTogglePayload.serverId === 'serena' && sshTogglePayload.ssh && sshTogglePayload.enabled,
+    'SSH MCP toggle must not change local enablement');
 
   let ragSearchTogglePayload = null;
   api.setAgenticMcpServerRagSearchEnabled = async (payload) => {

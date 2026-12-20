@@ -22,6 +22,7 @@ const {
   closeWikiSearchProjectionHost
 } = require('./src/wikiSearchProjectionHost');
 const { createMcpProcessHost } = require('./src/mcpProcessHost');
+const { isMcpEnabled } = require('./src/agentic/mcpManager');
 
 let chatService;
 let ipcLifecycle: any = null;
@@ -706,6 +707,10 @@ function createWindow(dataRoot, logger) {
   });
 }
 
+function startMcpHost(config, configureMcpHost) {
+  return configureMcpHost(config.agentic || {}, { deferStart: !isMcpEnabled(config.agentic) });
+}
+
 if (singleInstanceLockAcquired) app.whenReady().then(async () => {
   const dataRoot = resolveDataRoot();
   let splash;
@@ -753,9 +758,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       });
       return status;
     };
-    void configureMcpHost(config.agentic || {}, {
-      deferStart: !config.rag.mcpSearchEnabled || !config.agentic?.mcp?.enabled
-    }).catch((err) => {
+    void startMcpHost(config, configureMcpHost).catch((err) => {
       logger.info(`mcp configure failed: ${compactError(err)}`);
     });
     const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);
@@ -833,6 +836,7 @@ app.on('before-quit', quitRequestHandler);
 
 module.exports = {
   __test: {
+    startMcpHost,
     createBeforeQuitHandler,
     initialWindowBounds,
     loadRendererFile,

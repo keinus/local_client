@@ -50,6 +50,7 @@ const {
   openAgenticWorkspaceHistory,
   buildWorkspaceConversationMessages
 } = require('./agentic/workspaceHistory');
+const { agenticTodosFromOutput, latestTodoOutput } = require('./agentic/todoPlan');
 const { readWorkspaceExecutionLog } = require('./agentic/executionLog');
 const {
   listManageableSkills,
@@ -701,6 +702,9 @@ function registerIpc({
           // Older local projects may still have conversations in the app database.
         }
       }
+      if (run.rawPrompt === '계속' && !run.attachments?.length && !input.submittedAttachments?.length) {
+        executeOptions.continuationTodos = agenticTodosFromOutput(latestTodoOutput(priorRuns[0]?.events));
+      }
       if (input.computerUse) {
         if (priorRuns.length || hasMore) throw new Error('computer_use_new_thread_required');
         if (!input.computerOwner || input.computerOwner.isDestroyed()) throw new Error('computer_use_owner_missing');
@@ -1166,7 +1170,7 @@ function registerIpc({
   ipcMain.handle('agentic:set-mcp-server-enabled', async (_event, payload) => {
     const p = asObject(payload);
     const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
-    const snapshot = saveMcpRuntimeConfig(setMcpServerEnabledConfig(getAppliedConfig(), serverId, p.enabled === true));
+    const snapshot = saveMcpRuntimeConfig(setMcpServerEnabledConfig(getAppliedConfig(), serverId, p.enabled === true, p.ssh === true));
     return {
       ok: true,
       configSnapshot: snapshot,
@@ -1308,10 +1312,11 @@ function registerIpc({
     const history = await openHistoryById(workspaceId);
     const scopedThreadId = p.threadScoped === true || p.thread_scoped === true ? threadId : '';
     const historyIndex = p.historyIndex === true;
+    const summaries = p.summaries === true && !historyIndex;
     const page = await history.list({
       ...(history.files.remote ? {} : { workspaceId }),
       threadId: scopedThreadId,
-      historyIndex,
+      historyIndex: historyIndex || summaries,
       limit
     });
     const activeSnapshots = desktopAgenticRuns.listSnapshots({
@@ -1320,7 +1325,7 @@ function registerIpc({
     });
     const activeRows = historyIndex ? activeSnapshots.map(workspaceRunSummary) : activeSnapshots;
     const activeById = new Map(activeRows.map((run) => [run.runId, run]));
-    let runs = page.runs.map((run) => activeById.get(run.runId) || run);
+    let runs = page.runs.map((run) => activeById.get(run.runId) || (summaries ? { ...run, summaryOnly: true } : run));
     for (const active of activeRows) {
       if (!runs.some(run => run.runId === active.runId)) runs.unshift(active);
     }
@@ -1330,7 +1335,7 @@ function registerIpc({
     if (!historyIndex) runs = runs.slice(0, limit);
     runs = runs.map(run => {
       if (run.status !== 'running' || activeById.has(run.runId)) return run;
-      return historyIndex ? { ...run, status: 'failed' } : interruptedWorkspaceRun(run, run.updatedAt || run.completedAt);
+      return historyIndex || summaries ? { ...run, status: 'failed' } : interruptedWorkspaceRun(run, run.updatedAt || run.completedAt);
     });
     return { ok: true, hasMore, runs, ...(additionalActiveRuns.length ? { additionalActiveRuns } : {}),
       ...(!historyIndex ? { followUps: desktopAgenticFollowUps.snapshot(workspaceId) } : {}) };

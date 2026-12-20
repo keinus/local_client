@@ -314,6 +314,13 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
       }
       return;
     }
+    const projectButton = target?.closest?.('[data-agentic-project-action]');
+    if (projectButton) {
+      event.preventDefault();
+      const { projectId, agenticProjectAction, projectRun } = projectButton.dataset;
+      void actions.projectAction(projectId, agenticProjectAction, projectRun);
+      return;
+    }
     if (target?.closest?.('[data-agentic-history-more]')) {
       void actions.showMoreHistory();
       return;

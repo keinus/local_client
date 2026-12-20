@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { createHarness, waitFor, click, input, key, viewport, assert } = require('./chat-usability-smoke-utils');
+const { createHarness, waitFor, click, openAgenticCenterView, input, key, viewport, assert } = require('./chat-usability-smoke-utils');
 const { fixture } = require('./fixtures/agentic-usability');
 
 const screens = [
@@ -154,7 +154,7 @@ async function checkIncomingApproval(h, base, workspace, run) {
     running: true, approvals: [], runs: [run, fixture.runs[1]] });
   await input(c, promptSelector, pendingDraft);
   await click(c, `#agenticTaskInbox [data-agentic-run-id="${fixture.runs[1].runId}"]`);
-  await click(c, '#agenticCenterTab-changes');
+  await openAgenticCenterView(c, 'changes');
   const otherDraft = '이 대화에서 검토할 별도 변경';
   await input(c, promptSelector, otherDraft);
   assert(await read(c, `return !q('[data-agentic-show-approvals]') && !q('#agenticChangesPanel').hidden;`),
@@ -216,7 +216,7 @@ async function verifyLayout(c, screen, running = false) {
     assert(m.history && m.inspector && m.history.right <= m.center.left + 1
       && m.center.right <= m.inspector.left + 1, 'History, conversation and inspector must be adjacent: ' + details);
     assert(Math.abs(m.history.width - Math.max(248, Math.min(m.width * .183, 302))) <= 1
-      && Math.abs(m.inspector.width - Math.max(364, Math.min(m.width * .29, 540))) <= 1
+      && Math.abs(m.inspector.width - Math.max(364, Math.min(m.width * .245, 480))) <= 1
       && m.reviewTabs && m.reviewTabs.top - m.inspector.top < 65
       && m.reviewSummary && m.reviewSummary.top >= m.reviewTabs.bottom,
     'The inspector must have a fixed tab row above the selected run summary: ' + details);
@@ -367,7 +367,7 @@ async function checkFile(c, screen, file) {
 }
 
 async function checkGitKeyboard(c) {
-  await click(c, '#agenticCenterTab-changes');
+  await openAgenticCenterView(c, 'changes');
   await until(c, `return Boolean(g('.change-file .file-main'));`);
   const fileControl = path => '[aria-label="' + path + ' 변경 비교"]';
   const first = fileControl(files[0].path), second = fileControl(files[1].path);
@@ -403,7 +403,7 @@ async function checkApproval(h, run, approval) {
   const c = h.client;
   await click(c, '#agenticTaskInboxToggle');
   await click(c, `#agenticTaskInbox [data-agentic-run-id="${fixture.runs[1].runId}"]`);
-  await click(c, '#agenticCenterTab-changes');
+  await openAgenticCenterView(c, 'changes');
   assert(await read(c, `const draft = window.__agenticSmokeRender.snapshot().draft;
     return draft.selectedRunId === args.historyId && draft.activeRunId === args.historyId && !q('[data-agentic-show-approvals]');`,
   { historyId: fixture.runs[1].runId }), 'The selected conversation exposed an approval belonging to a background run');

@@ -1,7 +1,11 @@
 /* eslint-disable no-console */
 const { EventEmitter } = require('node:events');
+const { rejects } = require('node:assert/strict');
 const { RemoteWorkspaceSession } = require('../src/agentic/ssh/remoteWorkspaceSession');
 const { createRemoteWorkspaceSessionManager } = require('../src/agentic/ssh/remoteWorkspaceSessionManager');
+const { createSshWorkspaceBackend } = require('../src/agentic/ssh/sshWorkspaceBackend');
+const { readWorkspaceMemory } = require('../src/agentic/workspaceMemoryFile');
+const { fakeRemote } = require('./smoke-agentic-ssh-workspace-backend');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -61,6 +65,36 @@ async function main() {
   const retried = await retrySession.exec({ command: 'read only', readOnly: true });
   assert(retried.connectionId === 'retry-2' && retryConnects === 2, 'read-only operation should reconnect and retry once');
   await retrySession.disconnect('user');
+
+  for (const code of [6, 7, 3, 4]) {
+    const remote = fakeRemote();
+    const root = '/srv/project';
+    const workspaceId = 'ws_memory_retry';
+    remote.nodes.set(root + '/memory.md', { type: 'file', mode: 0o100600, content: Buffer.from('remote notes') });
+    let attempts = 0;
+    const memorySession = new RemoteWorkspaceSession({ workspaceId, targetId: 'memory', connector: async () => {
+      const handle = fakeHandle('memory-' + ++attempts, []);
+      handle.sftp = { ...remote.sftp };
+      if (attempts === 1) handle.sftp.open = (_path, _flags, cb) => cb(Object.assign(new Error('SFTP failure'), { code }));
+      return handle;
+    } });
+    const backend = createSshWorkspaceBackend({ workspaceId, root, session: memorySession });
+    const read = readWorkspaceMemory({ kind: 'ssh', workspaceId, workspaceRoot: root, backend });
+    if (code === 6 || code === 7) {
+      assert((await read).text === 'remote notes' && attempts === 2, 'SFTP connection loss should retry memory.md once');
+    } else {
+      await rejects(read, { code: code === 3 ? 'path_not_allowed' : 4 });
+      assert(attempts === 1, 'permission and generic file errors must not reconnect');
+    }
+    await memorySession.disconnect('user');
+  }
+
+  const stopped = new RemoteWorkspaceSession({ workspaceId: 'ws_stopped', targetId: 'stopped', connector });
+  await rejects(stopped.withSftp(async () => {
+    await stopped.disconnect('user');
+    throw Object.assign(new Error('Connection lost'), { code: 7 });
+  }, undefined, { readOnly: true }), { code: 7 });
+  assert(stopped.state === 'closed' && stopped.generation === 1, 'a late SFTP failure must not reopen a closed session');
 
   const manager = createRemoteWorkspaceSessionManager();
   const managed = manager.open({ workspaceId: 'ws_managed', targetId: 'target-managed', connector });

@@ -79,7 +79,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   }
 
   async function open(invoker = null) {
-    if (state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    if (Number(state.agenticAttachmentPendingCount || 0) > 0) return;
     reset({ busy: true }, invoker);
     const current = flow();
     render();
@@ -321,6 +321,9 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         }
         await getAppApi().disconnectAgenticWorkspace({ workspaceId });
         state.agenticWorkspaceConnectionState = 'disconnected';
+      } else if (action === 'mcp') {
+        const out = await getAppApi().manageAgenticSshMcp({ workspaceId, action: 'status' });
+        if (workspaceId === state.agenticWorkspaceId) reset({ step: 'mcp', rows: out.rows, workspaceId }, invoker);
       } else if (action === 'logs') {
         const out = await getAppApi().getAgenticSshConnectionLog({ workspaceId });
         reset({ step: 'logs', logs: Array.isArray(out?.entries) ? out.entries : [] }, invoker);
@@ -410,6 +413,24 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     if (action === 'host-trust') return await respondHost(true, false);
     if (action === 'host-replace') return await respondHost(true, true);
     if (action === 'host-cancel') return await respondHost(false, false);
+    if (action === 'mcp-stop' || action === 'mcp-remove') {
+      const current = flow();
+      if (current.busy || current.workspaceId !== state.agenticWorkspaceId) return;
+      if (workspace.workspaceHasActiveRun()) {
+        current.error = '실행 중인 작업을 먼저 중지하세요.';
+        render();
+        return;
+      }
+      current.busy = true;
+      current.error = '';
+      try {
+        const out = await getAppApi().manageAgenticSshMcp({ workspaceId: current.workspaceId,
+          action: action.slice(4), id: button.getAttribute('data-mcp-id') });
+        current.rows = out.rows;
+      } catch (err) { current.error = err.message; }
+      finally { current.busy = false; render(); }
+      return;
+    }
     if (action === 'copy-logs') {
       const text = (flow().logs || []).map((row) => `${row.timestamp} ${row.phase} ${row.status}${row.code ? ` ${row.code}` : ''}`).join('\n');
       await navigator.clipboard?.writeText?.(text);
@@ -478,6 +499,14 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     if (!current.open) return '';
     const body = current.step === 'folders'
       ? renderFolders(current)
+      : current.step === 'mcp'
+        ? `<p>관리자 MCP 설정에서 SSH 사용을 켜면 첫 작업에서 설치 승인을 요청합니다.</p>
+          ${(current.rows || []).map(row => `<div class="agentic-ssh-sheet-footer">
+            <span>${esc(row.id)} · ${esc(row.version)} · ${row.running ? '실행 중' : '중지됨'}</span>
+            ${row.running ? `<button type="button" class="secondary" data-agentic-ssh-action="mcp-stop" data-mcp-id="${esc(row.id)}">중지</button>` : ''}
+            <button type="button" class="secondary" data-agentic-ssh-action="mcp-remove" data-mcp-id="${esc(row.id)}">패키지 제거</button>
+          </div>`).join('') || '<p>이 연결에서 시작한 원격 MCP가 없습니다.</p>'}
+          <p>중지 후 다음 작업에서 재시작하며 Crowbett는 다시 인덱싱합니다.</p>`
       : current.step === 'logs'
         ? `<pre class="agentic-ssh-log">${esc((current.logs || []).map((row) => `${row.timestamp} ${row.phase} ${row.status}${row.code ? ` ${row.code}` : ''}`).join('\n') || '연결 로그가 없습니다.')}</pre><div class="agentic-ssh-sheet-footer"><span>인증 값, key 경로, ProxyCommand 원문은 로그에서 제외됩니다.</span><button type="button" class="secondary" data-agentic-ssh-action="copy-logs">로그 복사</button></div>`
         : current.step === 'connecting'
@@ -485,7 +514,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
           : renderTargets(current);
     return `
         <dialog class="agentic-ssh-sheet" data-agentic-ssh-sheet aria-labelledby="agenticSshSheetTitle">
-          <header><div><h3 id="agenticSshSheetTitle">${current.step === 'targets' ? '워크스페이스 선택' : current.step === 'folders' ? '원격 폴더 선택' : current.step === 'logs' ? '연결 로그' : '원격 워크스페이스 연결'}</h3><p>${current.step === 'targets' ? 'Agentic이 작업할 프로젝트를 선택하세요.' : current.step === 'folders' ? 'Agentic이 작업할 원격 프로젝트 폴더를 선택하세요.' : ''}</p></div><button type="button" class="icon-btn agentic-ssh-close-btn" data-agentic-ssh-action="close" aria-label="닫기">${icon('close')}</button></header>
+          <header><div><h3 id="agenticSshSheetTitle">${current.step === 'targets' ? '워크스페이스 선택' : current.step === 'folders' ? '원격 폴더 선택' : current.step === 'mcp' ? '원격 MCP' : current.step === 'logs' ? '연결 로그' : '원격 워크스페이스 연결'}</h3><p>${current.step === 'targets' ? 'Agentic이 작업할 프로젝트를 선택하세요.' : current.step === 'folders' ? 'Agentic이 작업할 원격 프로젝트 폴더를 선택하세요.' : ''}</p></div><button type="button" class="icon-btn agentic-ssh-close-btn" data-agentic-ssh-action="close" aria-label="닫기">${icon('close')}</button></header>
           ${current.error ? `<p class="agentic-ssh-error notice danger">${esc(current.error)}</p>` : ''}
           ${body}
           ${current.busy && current.step !== 'connecting' ? '<div class="agentic-ssh-busy" aria-live="polite">처리 중…</div>' : ''}

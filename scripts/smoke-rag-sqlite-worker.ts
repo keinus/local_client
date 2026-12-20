@@ -18,7 +18,8 @@ async function run() {
   cfg.wiki.searchSyncMode = 'manual';
   cfg.wiki.queryEmbeddingCacheEnabled = false;
   try {
-    assert.equal(cfg.rag.mcpSearchEnabled, false);
+    assert.equal(cfg.rag.mcpSearchEnabled, true);
+    cfg.rag.mcpSearchEnabled = false;
     const mcp = require('../src/mcpProcessHost').createMcpProcessHost({
       startProcess: () => assert.fail('local RAG must not start MCP')
     });

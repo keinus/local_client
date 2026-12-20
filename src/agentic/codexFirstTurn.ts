@@ -82,23 +82,33 @@ async function createCodexFirstTurn({ paths, previous, conversation, workspaceSe
     memoryOptions = { ...memoryScope, workspaceMemoryCutoff, workspaceMemoryDeadline };
   }
   let reference;
+  const refreshRemote = options.workspaceContext?.kind === 'ssh' && memory?.readCurrent && !clearGoal && !reviewTarget;
 
   async function appendMemory({ input, runtime, developerInstructions, dynamicTools, checkAbort, approve }) {
     try {
-      const markdown = await memory.prepare(memoryOptions, { signal, notify: notifyMemory, approve });
+      const markdown = firstTurnState === 'accepted'
+        ? await memory.readCurrent(memoryScope, { signal, notify: notifyMemory })
+        : await memory.prepare(memoryOptions, { signal, notify: notifyMemory, approve });
       checkAbort();
-      const maxTokens = workspaceMemoryTokenBudget(runtime, input, developerInstructions, dynamicTools);
+      // The gateway measures the actual SSH request including native history and tools.
+      const maxTokens = refreshRemote ? 600 : workspaceMemoryTokenBudget(runtime, input, developerInstructions, dynamicTools);
+      const onOmitted = () => {
+        if (memoryStatus !== 'failed') notifyMemory('failed', 'budget');
+      };
       if (markdown && maxTokens > 0) {
         const { workspaceMemoryInput } = require('./workspaceMemoryFile');
         const fit = remaining => workspaceMemoryInput(markdown, { maxChars: options.agenticConfig?.context?.memoryMaxChars,
           maxTokens: Math.min(maxTokens, remaining), knownToken: runtime.token || runtime.apiKey || '' });
         const text = fit(maxTokens);
-        if (text) {
+        if (text && refreshRemote) {
+          reference = { text, fit, transient: true, onOmitted };
+        } else if (text) {
           input.push(textInput(text));
           const matchingParts = input.filter(part => part.type === 'text' && part.text === text).length;
-          reference = { text, fit, matchingParts };
+          reference = { text, fit, matchingParts, onOmitted };
         }
       }
+      if (markdown?.trim() && !reference) onOmitted();
       if (memoryStatus === 'waiting') notifyMemory('ready');
     } catch {
       checkAbort();
@@ -118,6 +128,7 @@ async function createCodexFirstTurn({ paths, previous, conversation, workspaceSe
     persist: persistFirstTurn,
     get writes() { return firstTurnWrite; },
     prepareMemory(args) {
+      if (refreshRemote && firstTurnState === 'accepted' && !logicalStateUnavailable) return appendMemory(args);
       if (memoryOptions && firstTurnState === 'pending') return appendMemory(args);
       if (memoryOptions && firstTurnState === 'uncertain') notifyMemory('failed', 'workspace_memory_thread_history_unavailable');
     }

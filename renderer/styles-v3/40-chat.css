@@ -1182,9 +1182,9 @@
 /* Chat reading column shares the composer's inner text axis. */
 #view-workspace .workspace-focus-canvas .markdown-table-wrap :is(th, td) { min-width: 5.5em; }
 #view-workspace .workspace-focus-canvas #chatMessages {
-  --chat-prose-size: 14px;
-  --chat-prose-line-height: 1.72;
-  --markdown-prose-max-width: 958px;
+  --chat-prose-size: 15px;
+  --chat-prose-line-height: 1.6;
+  --markdown-prose-max-width: 100%;
   scrollbar-gutter: stable both-edges;
   padding: 12px 24px 20px;
 }
@@ -1199,7 +1199,6 @@
   background: transparent;
 }
 #view-workspace .workspace-focus-canvas #chatMessages > .message:last-child { border-bottom: 0; }
-#view-workspace .workspace-focus-canvas #chatMessages > .message.user { position: relative; padding-block: 10px; }
 #view-workspace .workspace-focus-canvas #chatMessages > .message .message-body { width: 100%; max-width: none; margin-inline: 0; font-size: var(--chat-prose-size); }
 #view-workspace .workspace-focus-canvas #chatMessages > .message :is(.message-meta, .chat-source-strip, .message-footer),
 #view-workspace .workspace-focus-canvas #chatMessages > .message .message-body > * {
@@ -1207,7 +1206,7 @@
   max-width: 100%;
   margin-inline: auto;
 }
-#view-workspace .workspace-focus-canvas #chatMessages > .message .message-body > :is(.mermaid-shell, .markdown-code-shell.is-wide) { width: 100%; }
+#view-workspace .workspace-focus-canvas #chatMessages > .message .message-body > .markdown-code-shell.is-wide { width: 100%; }
 #view-workspace .workspace-focus-canvas .message-meta { gap: 10px; margin-bottom: 8px; font-size: 13px; }
 #view-workspace .workspace-focus-canvas .message.user .message-meta { margin-bottom: 6px; }
 #view-workspace .workspace-focus-canvas .message-meta::before {
@@ -1216,21 +1215,28 @@
 }
 #view-workspace .workspace-focus-canvas .message.user .message-meta::before { mask-image: url('assets/icons/lucide/circle-user-round.svg'); }
 #view-workspace .workspace-focus-canvas .message-role { min-height: 24px; padding: 0; border-radius: 0; background: transparent; color: var(--v3-accent-strong); font-size: 14px; font-weight: 650; }
-#view-workspace .workspace-focus-canvas .message-body :is(h1, h2, h3) { margin-block: 24px 12px; line-height: 1.4; }
-#view-workspace .workspace-focus-canvas .message-body h1 { font-size: 17px; }
-#view-workspace .workspace-focus-canvas .message-body h2 { font-size: 16px; }
-#view-workspace .workspace-focus-canvas .message-body h3 { font-size: 15px; }
-#view-workspace .workspace-focus-canvas .message-body > :first-child { margin-top: 0; }
-#view-workspace .workspace-focus-canvas .message-body > :last-child { margin-bottom: 0; }
 #view-workspace .workspace-focus-canvas .message-body li + li { margin-top: 5px; }
 #view-workspace .workspace-focus-canvas .message-body ol { list-style-type: decimal; padding-left: 1.5em; }
 #view-workspace .workspace-focus-canvas #chatMessages > .message.user .message-footer {
-  position: absolute; width: auto; top: 7px; right: max(0px, calc((100% - var(--markdown-prose-max-width)) / 2)); margin: 0; opacity: 0;
+  width: auto; margin: 6px 0 0; flex: none;
+}
+@media (hover: hover) {
+  #view-workspace .workspace-focus-canvas #chatMessages > .message.user .message-footer { opacity: 0; }
+}
+#view-workspace .workspace-focus-canvas .message-copy-footer[aria-label='본문 복사'] {
+  display: inline-grid; place-content: center; min-width: 30px; padding: 4px; font-size: 0;
+}
+#view-workspace .workspace-focus-canvas .message-copy-footer[aria-label='본문 복사']::before {
+  content: ''; width: 15px; height: 15px; background: currentColor;
+  mask: url('assets/icons/lucide/copy.svg') center / contain no-repeat;
+}
+#view-workspace .workspace-focus-canvas .message-think-summary {
+  min-height: 28px; padding: 2px 8px; cursor: pointer;
 }
 #view-workspace .workspace-focus-canvas #chatMessages > .message.user:is(:hover, :focus-within) .message-footer { opacity: 1; }
 
 #view-workspace .workspace-focus-canvas .chat-source-strip {
-  margin-top: 16px;
+  margin-top: 8px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1251,7 +1257,7 @@
   font-size: 13px;
   font-weight: 500;
 }
-#view-workspace .workspace-focus-canvas .message-footer { gap: 10px; }
+#view-workspace .workspace-focus-canvas .message-footer { gap: 6px; margin-top: 4px; }
 #view-workspace .workspace-focus-canvas .chat-save-wiki-action { order: 1; }
 
 #view-workspace .workspace-focus-canvas .composer-shell {
@@ -1524,7 +1530,7 @@
 #view-workspace .workspace-focus-canvas .workspace-context-section h4 { margin: 0; font-size: 14px; }
 #view-workspace .workspace-focus-canvas .workspace-runtime-help { margin: 0; color: var(--v3-text-soft); line-height: 1.6; font-size: 13px; }
 #view-workspace .workspace-focus-canvas .chat-advanced-settings { border-top: 1px solid var(--v3-line); padding: 16px 0 0; margin-bottom: 16px; }
-#view-workspace .workspace-focus-canvas .chat-advanced-settings > summary { font-size: 14px; cursor: pointer; padding-bottom: 4px; }
+#view-workspace .workspace-focus-canvas .chat-advanced-settings > summary { font-size: 14px; cursor: pointer; padding-block: 2px; }
 #view-workspace .workspace-focus-canvas .chat-advanced-settings > summary span { color: var(--v3-text-soft); font-size: 12px; margin-left: 8px; }
 #view-workspace .workspace-focus-canvas .chat-advanced-settings legend { padding-top: 18px; font-size: 14px; font-weight: 600; }
 #view-workspace .workspace-focus-canvas .workspace-context-section .workspace-model-maintenance { display: grid; grid-template-columns: 1fr; gap: 10px; }
@@ -1591,7 +1597,7 @@
 #view-workspace .chat-notice-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-workspace #chatSystemMessage button { flex: 0 0 auto; min-height: 28px; padding: 2px 6px; font: inherit; background: transparent; color: inherit; }
 #view-workspace .chat-notice-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
-#view-workspace .workspace-focus-canvas #expandChatComposerBtn { flex: 0 0 auto; min-width: 64px; min-height: 40px; padding: 6px 10px; font-size: 12px; }
+#view-workspace .workspace-focus-canvas #expandChatComposerBtn { flex: 0 0 auto; min-width: 64px; justify-content: center; padding: 6px 10px; font-size: 12px; }
 #view-workspace .workspace-focus-canvas[data-composer-expanded='true'] :is(#workspaceConversationPanel, #workspaceSourcesPanel) { visibility: hidden; }
 #view-workspace .workspace-focus-canvas[data-composer-expanded='true'] .chat-composer-area { position: absolute; inset: 12px 24px; width: auto; max-width: 1000px; margin: 0 auto; display: flex; flex-direction: column; }
 #view-workspace .workspace-focus-canvas[data-composer-expanded='true'] .composer-shell { flex: 1; min-height: 0; }

@@ -58,6 +58,7 @@ function normalizeMcpServer(value: any = {}, index = 0) {
     envFromHost: normalizeStringArray(raw.envFromHost || raw.env_from_host, [], 100),
     allowTools: normalizeStringArray(raw.allowTools || raw.allow_tools, [], 200),
     denyTools: normalizeStringArray(raw.denyTools || raw.deny_tools, [], 200),
+    ...(['crowbett', 'serena'].includes(id) && raw.sshEnabled === true ? { sshEnabled: true } : {}),
     autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true,
     ragSearchEnabled: raw.ragSearchEnabled !== false && raw.rag_search_enabled !== false,
     ...(id === PLAYWRIGHT_MCP_ID && raw.bundled === true ? { bundled: true } : {}),
@@ -75,7 +76,7 @@ function normalizeMcpSettings(input: any = {}) {
   const servers = (bundled ? candidates.filter((server) => server !== bundled) : candidates).slice(0, 50);
   if (bundled) servers.push(bundled);
   return {
-    enabled: raw.enabled === true,
+    enabled: raw.enabled === undefined || raw.enabled === true,
     maxRevealedTools: clampNumber(raw.maxRevealedTools ?? raw.max_revealed_tools, 12, 1, 50),
     maxSchemaTokens: clampNumber(raw.maxSchemaTokens ?? raw.max_schema_tokens, 6000, 256, 60000),
     discoveryTimeoutMs: clampNumber(raw.discoveryTimeoutMs || raw.discovery_timeout_ms, 5000, 1000, 60000),
@@ -148,7 +149,7 @@ function defaultAgenticSettings() {
       bootstrapSkillNames: []
     },
     mcp: {
-      enabled: false,
+      enabled: true,
       maxRevealedTools: 12,
       maxSchemaTokens: 6000,
       discoveryTimeoutMs: 5000,

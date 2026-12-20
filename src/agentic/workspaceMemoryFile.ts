@@ -129,6 +129,26 @@ function workspaceMemoryInput(text: string, { maxChars = 12000, maxTokens = 600,
   for (let index = 0; index < longest; index++) {
     active.forEach(([, entries], i) => { if (index < entries.length) include(entries[index], i); });
   }
+  // A single long paragraph can exceed the entire budget. Clip only sanitized
+  // text, on code point boundaries, and count the heading and JSON escaping.
+  active.forEach(([, entries], i) => {
+    const line = entries.find(value => !seen.has(value) && (!selected[i].length
+      || value.length > maxChars || estimateTextTokens(value) > tokens));
+    if (!line) return;
+    const chars = Array.from(line);
+    let low = 0;
+    let high = Math.min(chars.length - 1, maxChars);
+    const prefix = n => chars.slice(0, n).join('') + '…';
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      selected[i].push(prefix(mid));
+      const candidate = serialize();
+      selected[i].pop();
+      if (candidate.length <= maxChars && estimateTextTokens(candidate) <= tokens) low = mid;
+      else high = mid - 1;
+    }
+    if (low) include(prefix(low), i);
+  });
   return encoded;
 }
 
@@ -307,9 +327,36 @@ function checkSnapshot(before, fresh) {
   if (before.exists !== fresh.exists || before.hash !== fresh.hash) throw failure('stale_file');
 }
 
+function windowsPowerShell() {
+  return path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+async function publishNewMemory(temp: string, target: string, signal?: AbortSignal) {
+  try {
+    fs.linkSync(temp, target);
+    return;
+  } catch (error) {
+    if (error.code === 'EEXIST') throw failure('stale_file');
+    if (process.platform !== 'win32' || !['EPERM', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error;
+  }
+  // File.Move within the same directory fails if another writer created memory.md.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'try { [IO.File]::Move($env:AGENTIC_MEMORY_TEMP, $env:AGENTIC_MEMORY_TARGET) }',
+    'catch { if ([IO.File]::Exists($env:AGENTIC_MEMORY_TARGET)) { exit 17 }; throw }'
+  ].join('\n');
+  try {
+    await runFile(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true, signal, env: { ...process.env, AGENTIC_MEMORY_TEMP: temp, AGENTIC_MEMORY_TARGET: target }
+    });
+  } catch (error) {
+    if (error.code === 17) throw failure('stale_file');
+    throw error;
+  }
+}
+
 async function copyLocalPermissions(source: string, temp: string, signal?: AbortSignal) {
   if (process.platform === 'win32') {
-    const exe = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "$sections = [Security.AccessControl.AccessControlSections]'Access,Owner,Group'",
@@ -321,7 +368,7 @@ async function copyLocalPermissions(source: string, temp: string, signal?: Abort
       '}',
       "if ([IO.File]::GetAccessControl($env:AGENTIC_MEMORY_TEMP, $sections).GetSecurityDescriptorSddlForm($sections) -cne $acl) { throw 'workspace_memory_permissions_changed' }"
     ].join('\n');
-    await runFile(exe, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    await runFile(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true, signal, env: { ...process.env, AGENTIC_MEMORY_SOURCE: source, AGENTIC_MEMORY_TEMP: temp }
     });
   } else if (process.platform === 'linux') {
@@ -387,11 +434,7 @@ async function writeWorkspaceMemory(context, before, nextText: string, signal?: 
       if (current.orphan && sameFile(current.stat, fs.lstatSync(current.orphan, { throwIfNoEntry: false }))) {
         fs.unlinkSync(current.orphan);
       }
-    }
-    else {
-      try { fs.linkSync(temp, current.target); }
-      catch (error) { if (error.code === 'EEXIST') throw failure('stale_file'); throw error; }
-    }
+    } else await publishNewMemory(temp, current.target, signal);
   } finally {
     if (!closed) fs.closeSync(fd);
     if (sameFile(owned, fs.lstatSync(temp, { throwIfNoEntry: false }))) fs.unlinkSync(temp);

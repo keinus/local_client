@@ -61,13 +61,19 @@ async function main() {
         await waitFor(client,"document.getElementById('chatMessages').scrollTop<=1 && document.querySelector('.message.user').getBoundingClientRect().height<=80",5000);
         const result = await client.evaluate(snapshotExpression);
         measurements.push({ theme, width, height, ...result });
-        const expectedWidth = Math.min(880, result.answer.width - 2 * result.inset);
+        const expectedWidth = Math.min(760, result.answer.width - 2 * result.inset);
         assert(Math.abs(result.prose.x-result.composer.x) <= 1 && Math.abs(result.composer.x-result.answer.x-(result.answer.width-expectedWidth)/2) <= 1, 'Reading/composer axis mismatch: ' + JSON.stringify(result));
         assert(Math.abs(result.composer.width - expectedWidth) <= 1
           && result.prose.width >= expectedWidth - 40 && result.prose.width <= expectedWidth && !result.bodyOverflow,
         `Reading/composer width at ${width}px: ${result.prose.width}/${result.composer.width}, expected ${expectedWidth}px without overflow`);
-        const typography = await client.evaluate(`({size:getComputedStyle(document.querySelector('.message.assistant .message-body > p')).fontSize,userHeight:document.querySelector('.message.user').getBoundingClientRect().height})`);
-        assert(typography.size === '14px' && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
+        const typography = await client.evaluate(`(() => {
+          const prose = getComputedStyle(document.querySelector('.message.assistant .message-body > p'));
+          return {
+            size: prose.fontSize, line: prose.lineHeight, box: document.querySelector('.composer-shell').offsetHeight,
+            userHeight: document.querySelector('.message.user').getBoundingClientRect().height
+          };
+        })()`);
+        assert(typography.size === '15px' && typography.line === '24px' && typography.box === 98 && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
         await h.capture('reading-' + theme + '-' + width);
       }
       const palette = await client.evaluate(`(() => {
@@ -79,7 +85,7 @@ async function main() {
       assert(new Set(palette.map((row) => row.color)).size >= 3 && palette.every((row) => row.contrast >= 4.5), 'Code palette: ' + JSON.stringify(palette));
       measurements.push({ theme, palette });
     }
-    checks.push('Both themes: 14px body and prose/composer aligned to the central grid, compact question, syntax contrast');
+    checks.push('Both themes: 15px/24px body and prose/composer aligned to the central grid, compact question, syntax contrast');
     await click(client, '[data-theme-choice="dark"]');
     await viewport(client,1440,900);
     await client.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__copiedCode=text;}}});true;");
@@ -89,7 +95,11 @@ async function main() {
     await click(client, codeRoot + ' [aria-pressed]:first-of-type');
     assert(await client.evaluate("document.querySelector('.markdown-code-shell').classList.contains('is-wrapped')"), 'Wrap did not activate');
     await click(client, codeRoot + ' [aria-pressed]:nth-of-type(2)');
-    assert(await client.evaluate("document.querySelector('.markdown-code-shell').classList.contains('is-wide')"), 'Wide code did not activate');
+    assert(await client.evaluate(`(() => {
+      const code = document.querySelector('.markdown-code-shell.is-wide');
+      const prose = document.querySelector('.message.assistant .message-body > p');
+      return code?.offsetWidth > prose.offsetWidth && prose.offsetWidth === 760;
+    })()`), 'Wide code must expand independently of the reading column');
     await viewport(client,900,900);
     assert(await client.evaluate("document.querySelector('.markdown-code-shell').classList.contains('is-wrapped')"), 'Code state lost on layout tier change');
     assert(await client.evaluate("!document.querySelectorAll('.markdown-code-shell')[1].classList.contains('is-wrapped')"), 'Code state leaked to another block');

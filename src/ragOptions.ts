@@ -18,7 +18,7 @@ function defaultRagSettings() {
     docTopKDefault: 25,
     finalContextChunkCount: 25,
     graphContextMaxTokens: 1200,
-    mcpSearchEnabled: false,
+    mcpSearchEnabled: true,
     mcpSearchMaxServers: 4,
     mcpSearchMaxHits: 8,
     mcpSearchMaxLibrariesPerServer: 3,

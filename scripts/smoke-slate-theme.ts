@@ -85,14 +85,14 @@ function checkSharedTheme() {
   const conversations = read('renderer/styles-v3/95-conversations.css');
   const theme = read('renderer/features/shell/theme.ts');
   const expectedTokens = {
-    '--background': '#171a20',
+    '--background': '#000000',
     '--foreground': '#e8ebf2',
-    '--card': '#1e222b',
+    '--card': '#1e1e1e',
     '--primary': '#91b5ff',
     '--primary-foreground': '#112244',
-    '--border': '#303540',
-    '--input': '#414651',
-    '--sidebar': '#12151b',
+    '--border': '#3c3c3c',
+    '--input': '#555555',
+    '--sidebar': '#181818',
     '--sidebar-foreground': 'var(--foreground)',
     '--v3-bg': 'var(--background)',
     '--v3-surface': 'var(--card)',

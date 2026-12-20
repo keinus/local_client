@@ -158,10 +158,9 @@ function mergeConfig(defaults, raw) {
   forceWikiDatabaseFileMode(merged);
   migrateUpstreamTimeout(merged, raw);
   delete merged.provider;
-  // Older profiles saved external RAG features as enabled by default.
+  // Older profiles saved context processing features as enabled by default.
   // Migrate once with the Tiny model. Explicit later choices remain configurable.
   if (raw?.wiki?.embeddingModel && raw.wiki.embeddingModel !== DEFAULT_LOCAL_EMBEDDING_MODEL) {
-    merged.rag.mcpSearchEnabled = false;
     merged.rag.contextCompactionEnabled = false;
     merged.rag.longContextSynthesisEnabled = false;
   }

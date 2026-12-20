@@ -394,7 +394,8 @@ function bindAdminEvents({
         renderAdminMcpUi();
       }
       if (action === 'toggle-server') {
-        void writeMcpConfig(setAdminAgenticMcpServerEnabled, serverId, mcpButton.dataset.adminMcpEnabled === 'true');
+        void writeMcpConfig(setAdminAgenticMcpServerEnabled, serverId, mcpButton.dataset.adminMcpEnabled === 'true',
+          mcpButton.dataset.adminMcpSsh === 'true');
       }
       if (action === 'toggle-rag-search') {
         void writeMcpConfig(setAdminAgenticMcpServerRagSearchEnabled,

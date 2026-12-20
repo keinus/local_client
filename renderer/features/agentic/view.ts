@@ -614,21 +614,23 @@ function createAgenticView(dependencies: any = {}) {
     </button>`;
   }
 
-  function renderAgenticReview(run, hasWorkspace, open, mode, verification) {
+  function renderAgenticReview(run, hasWorkspace, open, mode, verification, sharedReview) {
     const changed = changedFileCount();
     const tabs = [['changes', changed ? `변경 ${formatNumber(changed)}` : '변경'], ['verification', verification.tabLabel],
       ['logs', '실행 기록'], ['activity', '요청·계획']]
-      .filter(([tab]) => tab !== state.agenticCenterView);
+      .filter(([tab]) => (tab === 'activity' ? 'document' : tab) !== state.agenticCenterView);
     const api = getAppApi?.();
     if (api?.wikiListDocs && api?.wikiGetDoc) tabs.push(['wiki', 'Wiki 원문']);
     const selected = tabs.some(([tab]) => tab === (state.agenticReviewTab || 'changes'))
-      ? state.agenticReviewTab || 'changes' : 'activity';
+      ? state.agenticReviewTab || 'changes' : state.agenticCenterView === 'document' ? 'changes' : 'activity';
+    const fullView = selected === 'activity' ? 'document' : selected;
     const inlinePreview = agenticDiffPlacement(mode) === 'inline';
     return `
       <aside id="agenticWorkInspector" class="panel agentic-work-inspector${state.agenticWorkInspectorOpen ? ' is-open' : ''}"
         data-agentic-work-inspector aria-labelledby="agenticReviewTitle" ${open ? '' : 'inert'}>
         <header class="agentic-review-header">
           <h2 id="agenticReviewTitle">${selected === 'wiki' ? '원문 대조' : '작업 검토'}</h2>
+          ${sharedReview && selected !== 'wiki' ? `<button type="button" class="secondary slim-btn" data-agentic-center-view="${fullView}">크게 보기</button>` : ''}
           <button type="button" class="secondary slim-btn" data-agentic-inspector-toggle aria-label="작업 검토 닫기">닫기</button>
         </header>
         <div class="agentic-review-tabs" role="group" aria-label="작업 검토 보기">
@@ -697,16 +699,9 @@ function createAgenticView(dependencies: any = {}) {
       const markup = runWorkspaceView.renderAgenticVerificationView(run, verification);
       for (const panel of document.querySelectorAll('#view-agentic [data-agentic-verification-view]')) syncPanelMarkup(panel, markup);
     }
-    for (const badge of document.querySelectorAll<HTMLElement>('[data-agentic-header-command-failure]')) {
-      if (badge.textContent !== presentation.failedCommandLabel) {
-        badge.hidden = !presentation.failedCommandLabel;
-        badge.textContent = presentation.failedCommandLabel;
-      }
-    }
     const historyRow = document.querySelector<HTMLElement>('[data-agentic-history-list] [aria-current="true"][data-agentic-run-id]');
     if (historyRow && historyRow.dataset.agenticRunId === agenticRunIdValue(run) &&
-        (historyRow.dataset.agenticHistoryStatus !== presentation.conversationStatus ||
-        historyRow.querySelector('[data-agentic-history-command-failure]')?.textContent !== presentation.failedCommandLabel)) {
+        historyRow.dataset.agenticHistoryStatus !== presentation.conversationStatus) {
       renderAgenticHistoryListMount();
     }
     const commandLog = document.querySelector('[data-agentic-command-log]');
@@ -1079,6 +1074,15 @@ function createAgenticView(dependencies: any = {}) {
     const selectedIsActive = run && activeRun && agenticRunIdValue(run) === agenticRunIdValue(activeRun);
     const headerApprovals = selectedIsActive && runWorkspaceView.agenticRunPresentation(run).status === 'waiting_approval' ? pendingApprovals : 0;
     const verification = runWorkspaceView.agenticVerificationSummary(run);
+    const shortcutApprovals = headerApprovals ? 0 : pendingApprovals;
+    const sharedReview = inspectorExpanded && agenticReviewDocked() && centerView === 'conversation' && !shortcutApprovals;
+    const toolsHtml = run && centerView === 'conversation' ? `
+      <div class="agentic-center-tools">
+        ${renderAgenticCommandBadge(run)}
+        ${!['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result title="결과로 이동">결과로 이동</button>' : ''}
+        <button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" title="최신으로 이동" hidden>최신으로 이동</button>
+        ${conversationFindToolbarHtml('agentic')}
+      </div>` : '';
 
     if (!preservedMessages) unmountAgenticMessages();
     const html = `
@@ -1093,11 +1097,11 @@ function createAgenticView(dependencies: any = {}) {
           ${runWorkspaceView.renderAgenticRunHeader({
             run, runTitle: run ? agenticRunTitle(run) : '',
             projectHeader: historyView.renderAgenticProjectHeader(hasWorkspace), pendingApprovals: headerApprovals,
-            historyExpanded, inspectorExpanded
+            historyExpanded, inspectorExpanded, toolsHtml: sharedReview ? toolsHtml : ''
           })}
         </div>
 
-        ${renderAgenticReview(run, hasWorkspace, inspectorExpanded, mode, verification)}
+        ${renderAgenticReview(run, hasWorkspace, inspectorExpanded, mode, verification, sharedReview)}
         <aside class="agentic-diff-dock" data-agentic-diff-dock aria-label="변경 미리보기"${showDiffDock ? '' : ' hidden'}>
           ${showDiffDock ? renderAgenticDiffPreview(hasWorkspace) : ''}
         </aside>
@@ -1105,11 +1109,11 @@ function createAgenticView(dependencies: any = {}) {
         <main class="panel agentic-run-canvas">
           ${runWorkspaceView.renderAgenticCenterTabs({
             hasRun: Boolean(run),
-            pendingApprovals: headerApprovals ? 0 : pendingApprovals,
+            sharedReview, pendingApprovals: shortcutApprovals,
             changedFiles: changedFileCount(),
             activityCount: agenticRunEventList(run).length,
             verification,
-            toolsHtml: `${renderAgenticCommandBadge(run)}${run && !['running', 'waiting_approval'].includes(runStatus) ? '<button type="button" class="secondary slim-btn" data-agentic-jump-result title="결과로 이동">결과로 이동</button>' : ''}<button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" title="최신으로 이동" hidden>최신으로 이동</button>${conversationFindToolbarHtml('agentic')}`
+            toolsHtml: sharedReview ? '' : toolsHtml
           })}
           <div class="agentic-center-stage">
             <section id="agenticDocumentPanel" role="tabpanel" aria-labelledby="agenticCenterTab-document" data-agentic-center-panel="document" ${centerView === 'document' ? '' : 'hidden'}>${runWorkspaceView.renderAgenticWorkDocument(run)}</section>

@@ -441,6 +441,9 @@ async function collectReaderEvidence(client) {
       theme: document.documentElement.dataset.theme,
       surface: document.querySelector('.knowledge-stage-body')?.dataset.knowledgeSurface || '',
       reader: rect('.wiki-reader-content'),
+      headerHeight: rect('.knowledge-shell-header').height,
+      proseSize: getComputedStyle(document.querySelector('.wiki-page-markdown-section .markdown-document')).fontSize,
+      proseLine: getComputedStyle(document.querySelector('.wiki-page-markdown-section .markdown-document')).lineHeight,
       readerMain: rect('.wiki-page-main'),
       utilityRail: rect('.knowledge-utility-rail'),
       title: document.querySelector('.wiki-page-title-block h2')?.textContent?.trim() || '',
@@ -632,6 +635,10 @@ async function run(port, kbRestoreZipPath) {
     }
     await sleep(120);
     const readerLight = await collectReaderEvidence(client);
+    for (const reader of [readerDark, readerLight]) {
+      assert(reader.headerHeight === 48 && reader.reader.width <= 760 && reader.proseSize === '15px' && reader.proseLine === '24px',
+        `Wiki reading layout changed: ${JSON.stringify(reader)}`);
+    }
     assert(readerLight.theme === 'light', `light theme did not apply:${readerLight.theme}`);
     captures.push(await capture(client, 'knowledge-reader-light-1586x992.png'));
     await evaluate(client, `document.querySelector('[data-knowledge-back-catalog]')?.click(); true;`, 'return_light_catalog');

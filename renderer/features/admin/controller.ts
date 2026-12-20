@@ -307,13 +307,13 @@ function createAdminController({
     );
   }
 
-  async function setAdminAgenticMcpServerEnabled(serverId, enabled) {
+  async function setAdminAgenticMcpServerEnabled(serverId, enabled, ssh = false) {
     if (typeof getAppApi()?.setAgenticMcpServerEnabled !== 'function') return;
     const id = String(serverId || '').trim();
     if (!id) return;
     state.adminAgenticMcpSelectedServerId = id;
     await applyAdminMcpToggle(
-      () => getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true }),
+      () => getAppApi().setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true, ...(ssh ? { ssh: true } : {}) }),
       'agentic_mcp_server_toggle_failed'
     );
   }

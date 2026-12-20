@@ -421,8 +421,8 @@ async function main() {
   assert(chatStylesText.includes('--conversation-history-width: clamp(248px, 18.3vw, 302px)'), 'Chat and Agentic should share a bounded desktop conversation rail');
   assert(/#view-workspace \.workspace-context-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/.test(chatStylesText), 'Context controls should use a compact two-column grid');
   assert(/#view-workspace \.workspace-chat-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\) auto;/.test(chatStylesText), 'Focused Canvas should prioritize the transcript over the composer');
-  assert(chatStylesText.includes('--chat-prose-size: 14px'), 'Chat prose should retain its readable base size');
-  assert(chatStylesText.includes('--chat-prose-line-height: 1.72'), 'Chat prose should retain readable line spacing');
+  assert(chatStylesText.includes('--chat-prose-size: 15px'), 'Chat prose should retain its readable base size');
+  assert(chatStylesText.includes('--chat-prose-line-height: 1.6;'), 'Chat prose should retain readable line spacing');
   assert(markdownLayoutText.includes("setProperty('--markdown-prose-max-width'"), 'workspace Markdown prose should receive the shared responsive reading width');
   assert(/@media \(max-width:\s*1024px\)[\s\S]*#view-workspace \.workspace-focused-shell \.workspace-conversation-rail,[\s\S]*position:\s*fixed;/.test(responsiveStylesText), 'compact layouts should convert the conversation rail to an overlay');
   assert(bindKnowledgeEventsSource.includes("event.target.matches?.('[data-wiki-search-input]')")
