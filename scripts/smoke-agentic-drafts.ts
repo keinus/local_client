@@ -8,11 +8,11 @@ const root = path.resolve(__dirname, '..', '..');
 const { createAgenticComposerState } = loadRendererModule(root, 'renderer/features/agentic/composer-state.ts');
 const { createAgenticWorkspace } = loadRendererModule(root, 'renderer/features/agentic/workspace.ts');
 
-function openEditor(api: any = null) {
+function openEditor(api: any = null, reconnectProject = undefined) {
   const state: any = { agenticWorkspaceId: '', agenticThreadId: 'initial', agenticTaskDraft: '', agenticAttachments: [], agenticRuns: [] };
   const composer = createAgenticComposerState({ state, getAppApi: api ? () => api : undefined });
   const workspace = createAgenticWorkspace({
-    state, composerState: composer, getAppApi: () => api, render() {}, resetOutputScrollState() {},
+    state, composerState: composer, getAppApi: () => api, reconnectProject, render() {}, resetOutputScrollState() {},
     transcript: { agenticRunIdValue: (run) => run?.runId || '', agenticRunThreadId: (run) => run?.threadId || '',
       agenticRunWorkspaceId: (run) => run?.workspaceId || '', mergeAgenticRunPreservingLocal: (run) => run },
     modelService: { defaultAgenticModelId: () => 'model', agenticCapableModelRecords: () => [{ id: 'model' }, { id: 'second-model' }] },
@@ -20,6 +20,59 @@ function openEditor(api: any = null) {
     storage: { loadStoredAgenticWorkspaceId: () => 'project-a', saveStoredAgenticWorkspaceId() {}, saveStoredAgenticThreadId() {} }
   });
   return { state, composer, workspace };
+}
+
+async function checkSshProjects() {
+  const disconnected = [];
+  const reconnects = [];
+  const reads = [];
+  const api = {
+    async reconnectAgenticWorkspace(options) {
+      reconnects.push({ ...options });
+      return { connection: { state: 'connected' } };
+    },
+    async disconnectAgenticWorkspace({ workspaceId }) { disconnected.push(workspaceId); },
+    async listAgenticRuns({ workspaceId }) { reads.push(workspaceId); return { runs: [] }; }
+  };
+  const { state, composer, workspace } = openEditor(api, record => sheet.chooseRecent(record));
+  const { createAgenticHistoryView } = loadRendererModule(root, 'renderer/features/agentic/history-view.ts');
+  const view = createAgenticHistoryView({ state, composerState: composer, esc: String, escAttr: String });
+  for (const id of ['a', 'b']) {
+    await workspace.applyAgenticWorkspaceSelection({
+      id, kind: 'ssh', targetLabel: 'host-' + id, rootLabel: '/srv/app', displayName: 'app', connectionState: 'connected'
+    });
+    composer.setText('draft-' + id);
+  }
+  assert.deepEqual(disconnected, [], 'switching projects must keep idle SSH connections');
+  const html = view.renderAgenticHistoryList();
+  for (const id of ['a', 'b']) {
+    assert(html.includes('data-project-id="' + id + '"') && html.includes('host-' + id));
+    await workspace.projectAction(id, 'open');
+    assert.equal(state.agenticWorkspaceId, id);
+    assert.equal(state.agenticTaskDraft, 'draft-' + id);
+  }
+  const { createAgenticSshConnectionSheet } = loadRendererModule(root, 'renderer/features/agentic/ssh-connection-sheet.ts');
+  const sheet = createAgenticSshConnectionSheet({
+    state, workspace, getAppApi: () => api, render() {},
+    refreshRuns: workspace.refreshAgenticRuns, async refreshGit() {}, async refreshApprovals() {}
+  });
+  await sheet.workspaceAction('disconnect');
+  assert.deepEqual(disconnected, ['b']);
+  reads.length = 0;
+  await workspace.projectAction('a', 'open');
+  assert(!reads.includes('b'));
+  sheet.handleConnectionState({ workspaceId: 'b', state: 'connected' });
+  assert.equal(state.agenticProjects.get('b').record.connectionState, 'connected');
+  sheet.handleConnectionState({ workspaceId: 'b', state: 'disconnected' });
+  assert.equal(state.agenticProjects.get('b').record.connectionState, 'disconnected');
+  assert.equal(state.agenticWorkspaceConnectionState, 'connected');
+  assert.deepEqual(reconnects, []);
+  await workspace.projectAction('b', 'open');
+  assert.deepEqual(reconnects, [{ workspaceId: 'b', reuseConnection: true }]);
+  assert.equal(state.agenticWorkspaceId, 'b');
+  assert.equal(state.agenticWorkspaceConnectionState, 'connected');
+  assert.equal(state.agenticTaskDraft, 'draft-b');
+  assert.equal(state.agenticSshFlow.open, false);
 }
 
 async function checkWorkspaceReopen() {
@@ -277,6 +330,7 @@ async function checkPortableDrafts() {
 
 async function main() {
   await checkReloadDuringSubmission();
+  await checkSshProjects();
   await checkWorkspaceReopen();
   await checkStorageFailuresAndRaces();
   await checkPortableDrafts();

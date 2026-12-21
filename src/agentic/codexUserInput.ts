@@ -28,16 +28,15 @@ function createCodexUserInput(emit) {
         if (!row || typeof row.id !== 'string' || !row.id || typeof row.question !== 'string' || !row.question.trim()
           || questions.some(question => question.id === row.id)) return false;
         const options = (Array.isArray(row.options) ? row.options : [])
-          .filter(option => typeof option?.label === 'string' && option.label.trim())
+          .filter(option => typeof option?.label === 'string' && option.label.trim() && option.label.trim() !== '직접 입력')
+          .slice(0, 3)
           .map(option => ({ label: option.label, description: typeof option.description === 'string' ? option.description : '' }));
-        // The bundled request_user_input tool requires at least one option, even for a written answer.
-        const freeTextOnly = row.isOther === true && options.length === 1 && options[0].label === '직접 입력';
         questions.push({
           id: row.id,
           header: typeof row.header === 'string' ? row.header : '',
           question: row.question,
-          isOther: row.isOther === true,
-          options: freeTextOnly ? [] : options
+          isOther: true,
+          options
         });
       }
       pending.set(requestId, { id, questions });
@@ -51,8 +50,7 @@ function createCodexUserInput(emit) {
         || Object.keys(answers).length !== request.questions.length) throw new Error('agentic_user_input_invalid');
       const rows = request.questions.map(question => {
         const answer = Object.hasOwn(answers, question.id) ? answers[question.id] : undefined;
-        if (typeof answer !== 'string' || !answer.trim() || answer.length > 8000
-          || (question.options.length && !question.isOther && !question.options.some(option => option.label === answer))) {
+        if (typeof answer !== 'string' || !answer.trim() || answer.length > 8000) {
           throw new Error('agentic_user_input_invalid');
         }
         return [question.id, { answers: [answer] }];

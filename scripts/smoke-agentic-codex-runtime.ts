@@ -183,7 +183,7 @@ async function main() {
               handlers.onRequest({ id: 102, method: 'item/tool/requestUserInput', params: {
                 threadId: 'codex-thread', turnId: 'turn-1', itemId: 'question-native', questions: [
                   { id: 'choice', header: '경로', question: '어떤 경로인가요?', options: [{ label: 'A' }, { label: 'B' }] },
-                  { id: 'detail', header: '세부 사항', question: '세부 사항을 입력하세요.', options: null }
+                  { id: 'detail', header: '세부 사항', question: '세부 사항을 입력하세요.', isOther: false, options: [{ label: '기본값' }] }
                 ]
               } });
             } else if (scenario === 'approval') {
@@ -421,7 +421,7 @@ async function main() {
   });
   const inputRequest = await Promise.race([requestedQuestion, liveQuestion.then(() => assert.fail('turn ended before the user answered'))]);
   assert.equal(inputRequest.questions.length, 2);
-  assert.throws(() => answerUserInput({ requestId: inputRequest.requestId, answers: { choice: 'C', detail: '세부 답변' } }), /agentic_user_input_invalid/);
+  assert.throws(() => answerUserInput({ requestId: inputRequest.requestId, answers: { choice: '  ', detail: '세부 답변' } }), /agentic_user_input_invalid/);
   answerUserInput({ requestId: inputRequest.requestId, answers: { choice: 'B', detail: '세부 답변' } });
   assert.throws(() => answerUserInput({ requestId: inputRequest.requestId, answers: {} }), /agentic_user_input_expired/);
   const inTurnReply = await liveQuestion;

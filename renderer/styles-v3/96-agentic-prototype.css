@@ -785,6 +785,11 @@
   .agentic-user-input fieldset { min-width: 0; margin: 0; padding: 0 3px 3px; border: 0; }
   #agenticQuestionText { padding: 0 3px .35em; }
   #agenticQuestionText:not(:has(*)) { white-space: pre-wrap; }
+  .agentic-question-choices {
+    display: grid; gap: .45em; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  }
+  .agentic-question-choices .agentic-question-option { border-color: var(--v3-line-strong); padding: .55em; }
+  .agentic-question-option:focus-within { outline: 2px solid var(--v3-accent); }
   .agentic-question-option {
     display: flex; align-items: flex-start; gap: .65em; margin-block: 2px; padding: .35em .55em;
     border: 1px solid transparent; border-radius: 6px; cursor: pointer; font-size: max(13px, .85em);

@@ -218,12 +218,34 @@ async function checkFolderPicker() {
   }
 }
 
+async function checkCommitModel() {
+  const { generateCommitMessage } = require('../src/agentic/gitCommitMessage');
+  const { installUpstreamLlmTransport } = require('../src/upstreamLlmClient');
+  const runtime = { baseUrl: 'https://example.invalid', apiMode: 'responses', model: 'selected-model', timeoutMs: 180000 };
+  let request;
+  installUpstreamLlmTransport(options => {
+    request = options;
+    return { ok: false, status: 401, errorText: 'private detail' };
+  });
+  await assert.rejects(generateCommitMessage(runtime, '+token=secret123'), error =>
+    /selected-model.*401/.test(error.message) && !error.message.includes('private detail'));
+  assert.equal(request.generation.body.model, runtime.model);
+  assert.equal(request.generation.runtime.baseUrl, runtime.baseUrl);
+  assert.equal(request.apiMode, 'responses');
+  assert.equal(request.idleTimeoutMs, runtime.timeoutMs);
+  assert.equal(request.generation.body.temperature, undefined);
+  assert.doesNotMatch(JSON.stringify(request.body), /secret123/);
+  installUpstreamLlmTransport(() => ({ ok: true, content: 'fix: 수정', reasoningContent: 'private' }));
+  assert.equal(await generateCommitMessage(runtime, '+change'), 'fix: 수정');
+}
+
 async function main() {
   await checkFolderPicker();
   checkModel();
   checkPanels();
   checkHistory();
   await checkRepository();
+  await checkCommitModel();
   console.log('Git management UI smoke passed');
 }
 

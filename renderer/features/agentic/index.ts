@@ -204,6 +204,7 @@ function createAgenticFeature(dependencies: any = {}) {
     renderHistory: () => view?.renderHistoryListMount(),
     addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent,
     agenticEventIpcSequence,
+    reconnectProject: (record) => sshSheet.chooseRecent(record),
     openWorkspacePicker: (invoker) => sshSheet?.open?.(invoker)
   });
 

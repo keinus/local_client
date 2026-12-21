@@ -22,7 +22,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     renderHistory,
     addWorkspaceOpenEvent,
     agenticEventIpcSequence,
-    openWorkspacePicker
+    openWorkspacePicker,
+    reconnectProject
   } = dependencies;
   const {
     agenticRunIdValue,
@@ -44,7 +45,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
   const projectReads = new Map();
 
   function rememberProject(record) {
-    if (!record?.id || record.kind === 'ssh') return;
+    if (!record?.id) return;
     const project = projects.get(record.id) || { expanded: false };
     project.record = record;
     projects.set(record.id, project);
@@ -52,9 +53,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
     return project;
   }
 
+  function isOffline(record) {
+    return record.kind === 'ssh' && record.connectionState !== 'connected';
+  }
+
   async function readProjectHistory(id) {
     const project = projects.get(id);
-    if (!project || id === state.agenticWorkspaceId) return;
+    if (!project || isOffline(project.record) || id === state.agenticWorkspaceId) return;
     const request = {};
     projectReads.set(id, request);
     project.error = false;
@@ -97,6 +102,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
       renderHistory?.();
       if (project.expanded) await readProjectHistory(id);
       return;
+    }
+    if (isOffline(project.record)) {
+      await reconnectProject(project.record);
+      if (state.agenticWorkspaceId !== id || state.agenticWorkspaceConnectionState !== 'connected') return;
     }
     const summary = project.runs?.find(row => agenticRunIdValue(row) === runId);
     project.expanded = true;
@@ -317,20 +326,15 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const request = ++selectionRequest;
     selectionGeneration += 1;
     indexRequest = null;
-    const offline = workspace.kind === 'ssh' && workspace.connectionState !== 'connected';
+    const offline = isOffline(workspace);
     const savedThreadId = offline ? null : await composerState?.loadWorkspace?.(workspaceId);
     if (request !== selectionRequest) return false;
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
-    const previousWorkspaceKind = String(state.agenticWorkspaceKind || 'local');
     const project = rememberProject(workspace);
     if (project) {
       project.expanded = true;
       projectReads.delete(workspaceId);
       clearTimeout(project.refreshTimer);
-    }
-    if (previousWorkspaceId && previousWorkspaceId !== workspaceId && previousWorkspaceKind === 'ssh' &&
-        !workspaceHasActiveRun()) {
-      void getAppApi()?.disconnectAgenticWorkspace?.({ workspaceId: previousWorkspaceId }).catch(() => {});
     }
     state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
     const needsNewThread = savedThreadId === null || (previousWorkspaceId && previousWorkspaceId !== workspaceId);

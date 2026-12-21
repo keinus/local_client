@@ -123,17 +123,21 @@ function createAgenticHistoryView(dependencies: any = {}) {
     for (const [id, project] of projects) {
       const current = id === state.agenticWorkspaceId;
       const { displayName, rootLabel } = project.record;
-      const name = displayName || rootLabel;
+      const remote = project.record.kind === 'ssh';
+      const offline = remote && project.record.connectionState !== 'connected';
+      const target = remote ? project.record.targetLabel || 'SSH' : '';
+      const name = (displayName || rootLabel) + (target ? ' · ' + target : '');
       const runs = current ? state.agenticRuns || [] : project.runs || [];
       const approvals = current ? state.agenticApprovals : project.approvals;
       const waitingIds = new Set((approvals || []).map(row => row.runId || row.run_id).filter(Boolean));
       const waiting = waitingIds.size || runs.some(run => run.status === 'waiting_approval');
       const running = runs.filter(run => run.status === 'running').length;
-      const badge = waiting ? '승인 대기' : running ? `실행 ${running}` : '';
+      const badge = offline ? '재연결' : waiting ? '승인 대기' : running ? `실행 ${running}` : '';
       const attr = `type="button" data-project-id="${escAttr(id)}"`;
       let body = '';
       if (project.expanded) {
-        if (current) body = renderCurrentHistory();
+        if (offline) body = '<p class="empty-note">프로젝트 이름을 눌러 다시 연결하세요.</p>';
+        else if (current) body = renderCurrentHistory();
         else if (project.error) body = '<p class="empty-note">대화를 불러오지 못했습니다.</p>';
         else if (!project.runs) body = '<p class="empty-note">불러오는 중…</p>';
         else body = groupHistoryConversations(runs).map(({ first, latest }) => {
@@ -149,7 +153,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
       rows.push(`<section class="agentic-project-group">
         <div class="agentic-project-row${current ? ' is-current' : ''}">
           <button ${attr} data-agentic-project-action="toggle" aria-expanded="${project.expanded}" aria-label="${escAttr(name)} 대화 목록">›</button>
-          <button ${attr} data-agentic-project-action="open" title="${escAttr(rootLabel)}"><span>${esc(name)}</span>${badge ? `<small>${badge}</small>` : ''}</button>
+          <button ${attr} data-agentic-project-action="open" title="${escAttr(remote ? target + ' · ' + rootLabel : rootLabel)}"><span>${esc(name)}</span>${badge ? `<small>${badge}</small>` : ''}</button>
           <button ${attr} data-agentic-project-action="new" title="새 대화" aria-label="${escAttr(name)} 새 대화">＋</button>
         </div>
         ${body ? `<div class="agentic-project-threads">${body}</div>` : ''}
@@ -299,7 +303,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <span class="sr-only">현재 프로젝트의 대화 제목 또는 상태 검색</span>
           <input type="search" value="${escAttr(state.agenticTaskSearchQuery || '')}" placeholder="대화 검색" data-agentic-task-search aria-keyshortcuts="Control+K" />
         </label>
-        ${context.docked ? `<div class="agentic-rail-project"><span>${state.agenticWorkspaceKind === 'ssh' ? esc(identity.name) + ' · SSH' : '프로젝트'}</span>
+        ${context.docked ? `<div class="agentic-rail-project"><span>프로젝트</span>
           <button type="button" data-agentic-workspace-picker title="프로젝트 추가" aria-label="프로젝트 추가">＋</button></div>` : ''}
         <nav class="agentic-inbox-runs" data-agentic-history-list aria-label="대화">${renderAgenticHistoryList()}</nav>
       </aside>

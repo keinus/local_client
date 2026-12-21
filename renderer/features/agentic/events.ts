@@ -525,6 +525,7 @@ function bindAgenticEvents({ host, state, actions, attachmentFilesFromClipboard 
     const question = event.target?.closest?.('[data-agentic-user-input]');
     if (question) {
       rememberAgenticUserInput(state, question);
+      if (event.target.matches('[data-question-other]')) question.querySelector('textarea')?.focus();
     } else if (event.target?.matches?.('[data-agentic-task-search]')) {
       actions.searchHistory(event.target.value);
     } else if (event.target?.id === 'agenticTaskPrompt') {

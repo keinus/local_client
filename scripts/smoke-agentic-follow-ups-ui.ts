@@ -85,7 +85,8 @@ async function main() {
     assert(harness.requests.length === planStart + 1, 'the native Plan run must reach the provider');
     harness.release(res => replyCodexCall(res, 'request_user_input', { questions: [
       { id: 'path', header: '경로', question: '어떤 경로를 사용할까요?', isOther: false, isSecret: false,
-        options: [{ label: 'A', description: '첫 번째 경로' }, { label: 'B', description: '두 번째 경로' }] },
+        options: [{ label: 'A', description: '첫 번째 경로' }, { label: 'B', description: '두 번째 경로' },
+          { label: 'C', description: '세 번째 경로' }] },
       { id: 'detail', header: '조건', question: '추가 조건을 입력해 주세요.', isOther: true, isSecret: false,
         options: [{ label: '확인', description: '안전 확인' }, { label: '기록', description: '결과 기록' }] }
     ] }, 'ui-plan-question'));
@@ -107,9 +108,11 @@ async function main() {
     await waitFor(client, `document.querySelector('[data-agentic-current-activity]')?.textContent.includes('답변 대기 중')`);
     await input(client, prompt, '질문과 별개로 남길 초안');
     assert(await client.evaluate(`document.querySelector('${question}').innerText.includes('두 번째 경로')`), 'option descriptions must be visible before selection');
+    assert(await client.evaluate(`document.querySelectorAll('${question} .agentic-question-choices input').length === 3`), 'show all three suggested answers');
     await click(client, pathOption);
     await click(client, submit);
     await click(client, `${question} [data-question-other]`);
+    assert(await client.evaluate(`document.activeElement === document.querySelector('${detailField}')`), 'focus the written answer');
     await input(client, detailField, '별도 조건');
     await click(client, `${question} [data-question-previous]`);
     assert(await client.evaluate(`document.querySelector('${pathOption}').checked`), 'back must restore the selected option');

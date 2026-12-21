@@ -206,20 +206,35 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
 
   async function chooseRecent(workspaceRecord) {
     reset({ step: 'connecting', busy: true });
+    const current = flow();
     render();
     try {
       const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId: workspaceRecord.id, reuseConnection: true });
+      if (!isOpen(current)) return;
       const connectionState = String(out?.connection?.state || 'connected');
       if (await workspace.applyAgenticWorkspaceSelection({ ...workspaceRecord, connectionState }) === false) return;
+      current.open = false;
       await refreshApprovals();
       await refreshRuns({ render: false });
       await refreshGit({ render: false });
-      flow().open = false;
     } catch (err) {
-      if (state.agenticWorkspaceId === workspaceRecord.id) state.agenticWorkspaceConnectionState = 'disconnected';
-      state.agenticRunEvents = [{ type: 'workspace_error', message: err?.message || String(err || 'ssh_reconnect_failed') }];
+      if (current !== flow()) return;
+      const message = err?.message || String(err || 'ssh_reconnect_failed');
+      if (current.open) {
+        updateConnectionState(workspaceRecord.id, 'disconnected');
+        current.busy = false;
+        current.error = message;
+      } else if (state.agenticWorkspaceId === workspaceRecord.id) {
+        state.agenticRunEvents = [{ type: 'workspace_error', message }];
+      }
     }
     render();
+  }
+
+  function updateConnectionState(id, connectionState) {
+    const record = state.agenticProjects?.get(id)?.record;
+    if (record?.kind === 'ssh') record.connectionState = connectionState;
+    if (id === state.agenticWorkspaceId) state.agenticWorkspaceConnectionState = connectionState;
   }
 
   function handleConnectionState(event: any = {}) {
@@ -227,13 +242,14 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     const scope = String(event.workspaceId || '');
     const connectionState = String(event.state || 'disconnected');
     const workspaceChanged = scope && scope === String(state.agenticWorkspaceId || '') && state.agenticWorkspaceConnectionState !== connectionState;
-    if (workspaceChanged) state.agenticWorkspaceConnectionState = connectionState;
+    const projectChanged = state.agenticProjects?.has(scope) && state.agenticProjects.get(scope).record.connectionState !== connectionState;
+    if (workspaceChanged || projectChanged) updateConnectionState(scope, connectionState);
     if (scope === String(current.connectionAttemptId || '') || (!current.connectionAttemptId && current.open && current.step === 'connecting')) {
       current.connectionAttemptId = scope || current.connectionAttemptId;
     }
     const dismissPrompt = current.open && current.externalPrompt && scope === current.connectionAttemptId && connectionState === 'connected';
     if (dismissPrompt) current.open = false;
-    if (workspaceChanged || dismissPrompt) render();
+    if (workspaceChanged || projectChanged || dismissPrompt) render();
   }
 
   function handleAuthPrompt(prompt) {
@@ -308,7 +324,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
         render();
         const out = await getAppApi().reconnectAgenticWorkspace({ workspaceId });
         if (state.agenticWorkspaceId !== workspaceId) return;
-        state.agenticWorkspaceConnectionState = String(out?.connection?.state || 'connected');
+        updateConnectionState(workspaceId, String(out?.connection?.state || 'connected'));
         flow().open = false;
         await refreshApprovals();
         await refreshRuns({ render: false, restoreDraft: true });
@@ -320,7 +336,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
           return;
         }
         await getAppApi().disconnectAgenticWorkspace({ workspaceId });
-        state.agenticWorkspaceConnectionState = 'disconnected';
+        updateConnectionState(workspaceId, 'disconnected');
       } else if (action === 'mcp') {
         const out = await getAppApi().manageAgenticSshMcp({ workspaceId, action: 'status' });
         if (workspaceId === state.agenticWorkspaceId) reset({ step: 'mcp', rows: out.rows, workspaceId }, invoker);
@@ -598,6 +614,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   return {
     open,
     close,
+    chooseRecent,
     handleAction,
     workspaceAction,
     handleConnectionState,

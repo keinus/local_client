@@ -75,7 +75,7 @@ function renderAgenticUserInput(request, runId, { esc, escAttr }, savedDraft = n
     <input type="radio" name="agentic-question-choice" value="${escAttr(option.label)}" required${!field?.other && field?.choice === option.label ? ' checked' : ''}>
     <span><strong>${esc(option.label)}</strong>${option.description ? `<small>${esc(option.description)}</small>` : ''}</span>
   </label>`).join('');
-  const other = options.length > 0 && question.isOther;
+  const other = options.length > 0;
   const textHidden = other && !field?.other;
   const buttonLabel = status === 'sending' ? '보내는 중…' : status === 'retry' ? '다시 보내기' : last ? '답변 보내기' : '다음 질문';
   return `<form class="agentic-user-input" data-agentic-user-input data-request-id="${escAttr(request.requestId)}" data-run-id="${escAttr(runId)}"
@@ -84,9 +84,9 @@ function renderAgenticUserInput(request, runId, { esc, escAttr }, savedDraft = n
     <div class="agentic-question-body">
       <div id="agenticQuestionText" class="markdown-viewer" tabindex="-1">${esc(question.question)}</div>
       <fieldset aria-labelledby="agenticQuestionText"${locked ? ' disabled' : ''}>
-        ${choices}
+        ${other ? `<div class="agentic-question-choices">${choices}</div>` : ''}
         ${other ? `<label class="agentic-question-option"><input type="radio" name="agentic-question-choice" data-question-other required${field?.other ? ' checked' : ''}><span>직접 입력</span></label>` : ''}
-        ${other || !options.length ? `<textarea rows="2" aria-label="${escAttr(question.question)}" placeholder="답변을 입력하세요" maxlength="8000" required${textHidden ? ' hidden disabled' : ''}>${'\n' + esc(field?.text || '')}</textarea>` : ''}
+        <textarea rows="2" aria-label="${escAttr(question.question)}" placeholder="답변을 입력하세요" maxlength="8000" required${textHidden ? ' hidden disabled' : ''}>${'\n' + esc(field?.text || '')}</textarea>
       </fieldset>
     </div>
     <div class="agentic-user-input-actions"><span role="status">${esc(draft?.feedback || '')}</span>
