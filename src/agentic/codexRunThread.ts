@@ -11,6 +11,10 @@ const { userInput, textInput } = require('./codexRunInput');
 
 async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal, runtime, scopedOptions, skillRoots, remote, localCwd,
   approvalPolicy, dependencies, signal }) {
+  // A pooled process keeps its startup catalog even when the server reloads the same model.
+  if (!dependencies.createClient && !clearGoal && !runtime.contextWindowTokens) {
+    runtime = { ...runtime, contextWindowTokens: await discoverCodexContextWindow(runtime, signal) };
+  }
   const processSettings = { ...scopedOptions, runtime, skillRoots, agenticRun: true, workspaceSession: Boolean(workspaceSession), ...(remote ? {
     allowGoals: true, workspaceContext: { ...scopedOptions.workspaceContext, workspaceRoot: localCwd }
   } : {}) };
@@ -36,16 +40,13 @@ async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal,
     };
     try {
       lifetime.throwIfAborted();
-      let selectedRuntime = runtime;
       if (!dependencies.createClient && !clearGoal) {
-        const contextWindowTokens = runtime.contextWindowTokens || await discoverCodexContextWindow(runtime, lifetime);
-        selectedRuntime = { ...runtime, contextWindowTokens };
-        gateway = await openCodexAgenticGateway(selectedRuntime, lifetime, callbacks.getProviderDiagnosticReporter,
+        gateway = await openCodexAgenticGateway(runtime, lifetime, callbacks.getProviderDiagnosticReporter,
           { getWorkspaceMemoryReference: callbacks.getWorkspaceMemoryReference, getNetworkRecovery: callbacks.getNetworkRecovery });
       }
-      const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || selectedRuntime }, codexHome);
+      const actualOptions = codexProcessOptions({ ...processSettings, runtime: gateway?.runtime || runtime }, codexHome);
       if (gateway) {
-        catalog = await writeCodexContextCatalog(codexHome, selectedRuntime);
+        catalog = await writeCodexContextCatalog(codexHome, runtime);
         if (catalog) actualOptions.args.push('-c', 'model_catalog_json=' + JSON.stringify(catalog));
       }
       nativeClient = dependencies.createClient ? await dependencies.createClient(actualOptions, callbacks)
@@ -59,7 +60,7 @@ async function prepareThreadConnection({ codexHome, workspaceSession, clearGoal,
       if (actualOptions.requiresWindowsSandbox) await require('./codexWindowsSandbox').requireCodexWindowsSandbox(nativeClient);
       if (skillRoots.length) await nativeClient.request('skills/extraRoots/set', { extraRoots: skillRoots });
       lifetime.throwIfAborted();
-      return { client: nativeClient, runtime: selectedRuntime, close };
+      return { client: nativeClient, runtime, close };
     } catch (error) { await close(); throw error; }
   });
   return { key, start, threadConfig, permissionProfile: processOptions.permissionProfile };

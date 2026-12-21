@@ -37,7 +37,9 @@ async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-context-'));
   const requests: string[] = [];
   const commands: string[] = [];
-  let mode = 'large-window';
+  let mode = 'resize';
+  let serverWindow = 256000;
+  let configuredWindow = 256000;
   let regular = 0;
   let pendingInput;
   let compaction = 0;
@@ -50,8 +52,9 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url?.startsWith('/v1/models')) {
+        const n_ctx = mode === 'resize' ? serverWindow : mode === 'large-window' ? 2097152 : mode === 'auto' ? 131072 : 196608;
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-          data: [{ id: model, meta: { n_ctx: mode === 'large-window' ? 2097152 : mode === 'auto' ? 131072 : 196608, n_ctx_train: 2097152 } }]
+          data: [{ id: model, meta: { n_ctx, n_ctx_train: 2097152 } }]
         }));
         return;
       }
@@ -112,10 +115,22 @@ async function main() {
     dataRoot, threadId, runId: threadId,
     workspaceContext: { kind: 'ssh', workspaceId: 'fixture', workspaceRoot: '/workspace', backend },
     runtime: { model, baseUrl: 'http://127.0.0.1:' + (server.address() as any).port + '/v1',
-      modelProfile: mode === 'large-window' ? { contextWindowSource: 'configured', limit: { context: 1048576 } } : undefined },
+      modelProfile: mode === 'resize' ? { contextWindowSource: 'configured', limit: { context: configuredWindow } }
+        : mode === 'large-window' ? { contextWindowSource: 'configured', limit: { context: 1048576 } } : undefined },
     messages: [{ role: 'user', content }], signal: AbortSignal.timeout(30000)
   });
   try {
+    const initial = await execute('resize', 'Start.');
+    configuredWindow = 512000;
+    const limited = await execute('resize', 'Continue under the server cap.');
+    assert.equal(limited.events.filter(row => row.type === 'context_window').at(-1)?.output.contextWindowTokens, 256000);
+    serverWindow = 512000;
+    const resized = await execute('resize', 'Continue after the server changes.');
+    assert.equal(resized.codexThreadId, initial.codexThreadId);
+    assert.equal(resized.events.filter(row => row.type === 'context_window').at(-1)?.output.contextWindowTokens, 512000);
+    requests.length = 0;
+    regular = 0;
+    mode = 'large-window';
     const large = await execute('large-window', 'Start a long conversation.');
     assert.deepEqual(large.events.find(row => row.type === 'context_window')?.output,
       { usedTokens: 300005, contextWindowTokens: 1048576 });
