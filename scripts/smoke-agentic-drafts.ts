@@ -144,11 +144,18 @@ async function checkStorageFailuresAndRaces() {
   await new Promise(resolve => setImmediate(resolve));
   earlier.reject(new Error('outdated completion'));
   await new Promise(resolve => setImmediate(resolve));
+  assert.match(composer.storageStatus(), /저장 중/, 'fast acknowledgements must not toggle the status on every keystroke');
+  composer.setText('최신 입력 중');
+  const latest = finishWrite;
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.match(composer.storageStatus(), /저장 중/, 'a delayed success must not replace a newer pending write');
+  latest.resolve();
+  await new Promise(resolve => setTimeout(resolve, 600));
   assert.match(composer.storageStatus(), /저장됨/);
   slowRead({ activeThreadId: 'old', drafts: [] });
   assert.equal(await first, false);
   assert.equal(state.agenticWorkspaceId, 'fast');
-  assert.equal(state.agenticTaskDraft, '최신 입력', 'late read replaced a different project');
+  assert.equal(state.agenticTaskDraft, '최신 입력 중', 'late read replaced a different project');
 }
 
 async function checkReloadDuringSubmission() {

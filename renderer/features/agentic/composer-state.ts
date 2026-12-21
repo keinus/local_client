@@ -34,7 +34,15 @@ function createAgenticComposerState({ state, now = () => Date.now(), getAppApi, 
       await getAppApi().saveAgenticDraft(input);
       if (latestWrites.get(key) !== request) return;
       onSuccess?.();
-      report(key, saved);
+      // Keep the status text stable while typing. Only the success label waits,
+      // never the write, its acknowledgement, or an error.
+      if (saved) {
+        setTimeout(() => {
+          if (latestWrites.get(key) === request) report(key, saved);
+        }, 500);
+      } else {
+        report(key, '');
+      }
     } catch {
       if (latestWrites.get(key) === request) {
         report(key, input.active ? '마지막 작업 위치를 저장하지 못했습니다.' : '초안을 저장하지 못했습니다. 창을 닫기 전에 입력을 복사해 주세요.');

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { parseShortStatus } = require('../gitStatus');
+const { statusPreview, RECORD_LIMIT } = require('../gitStatus');
 const { unbornHeadEmptyTree } = require('../gitService');
 const {
   normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
@@ -9,18 +9,19 @@ const { shQuote, isRemoteConnectionLoss, remoteOperationAmbiguous } = require('.
 
 async function readGit(input, args, options: any = {}) {
   const maxOutputBytes = Math.max(1000, Math.min(120000, Number(options.maxChars) || 120000));
+  const prefixLimit = options.fullRecords ? RECORD_LIMIT : maxOutputBytes;
   // The SSH transport keeps the tail for terminal output. Git records need the prefix.
   const chunks = [];
   let bytes = 0;
   const result = await input.backend.exec({
     command: `git ${args.map(shQuote).join(' ')} </dev/null`, cwd: '.', timeoutMs: 30000, maxOutputBytes, readOnly: true,
     onStdout(chunk) {
-      if (bytes < maxOutputBytes) chunks.push(chunk.subarray(0, maxOutputBytes - bytes));
+      if (bytes < prefixLimit) chunks.push(chunk.subarray(0, prefixLimit - bytes));
       bytes += chunk.length;
     }
   }, input.signal);
   if (!chunks.length) return result;
-  return { ...result, stdout: Buffer.concat(chunks).toString('utf8'), truncated: bytes > maxOutputBytes };
+  return { ...result, stdout: Buffer.concat(chunks).toString('utf8'), truncated: bytes > prefixLimit };
 }
 
 async function hasWorkspaceRepository(input) {
@@ -36,15 +37,16 @@ async function getSshGitStatus(input: any = {}) {
   const [branch, head, status, tracking] = await Promise.all([
     readGit(input, ['branch', '--show-current']),
     readGit(input, ['rev-parse', '--verify', 'HEAD']),
-    readGit(input, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']),
+    readGit(input, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'], { fullRecords: true }),
     upstreamInfo(readGit.bind(null, input))
   ]);
   if (!status.ok) return { ok: false, isRepo: true, error: status.stderr || 'git_status_failed' };
   const firstRecord = String(status.stdout || '').split('\0')[0];
-  const files = parseShortStatus(status.stdout);
+  const preview = statusPreview(status, 120000);
+  const { files } = preview;
   return { ok: true, isRepo: true, branch: String(branch.stdout || '').trim() || 'detached',
-    sha: String(head.stdout || '').trim(), ...tracking, truncated: !!status.truncated,
-    branchLine: firstRecord.startsWith('## ') ? firstRecord.slice(3) : '', files, clean: files.length === 0 && !status.truncated,
+    sha: String(head.stdout || '').trim(), ...tracking, ...preview,
+    branchLine: firstRecord.startsWith('## ') ? firstRecord.slice(3) : '', clean: files.length === 0 && !preview.truncated,
     counts: { files: files.length, staged: files.filter((file) => file.staged).length,
       unstaged: files.filter((file) => file.unstaged).length, untracked: files.filter((file) => file.untracked).length, dirty: files.length } };
 }

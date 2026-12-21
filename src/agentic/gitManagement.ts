@@ -1,4 +1,4 @@
-const { parseShortStatus } = require('./gitStatus');
+const { parseShortStatus, statusDigest, isConflict } = require('./gitStatus');
 
 const HASH = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const REF = /^refs\/(heads|remotes|tags)\/(.+)$/;
@@ -220,16 +220,17 @@ async function checkExpectedState(read, action, input) {
 async function autoCommit(read, write, input, generate) {
   const model = String(input.model || '').trim();
   if (!model || typeof generate !== 'function') throw new Error('Agentic 모델을 선택하세요.');
-  if (!input.expectedBranch || typeof input.expectedHead !== 'string' || !Array.isArray(input.expectedFiles)) {
+  const digest = input.expectedStatusDigest;
+  if (!input.expectedBranch || typeof input.expectedHead !== 'string' || (!digest && !Array.isArray(input.expectedFiles))) {
     throw new Error('커밋 대상 정보를 새로고침하세요.');
   }
   const checkHead = () => checkExpectedState(read, 'commit', input);
   await checkHead();
-  const status = await read(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  const status = await read(['status', '--porcelain=v1', '-z', '--untracked-files=all'], { fullRecords: true });
   const files = parseShortStatus(status.stdout);
   const expected = new Set(input.expectedFiles);
-  if (!status.ok || status.truncated || !files.length || files.length !== expected.size ||
-      files.some(file => !expected.has(file.path) || /^(DD|AU|UD|UA|DU|AA|UU)$/.test(file.xy))) {
+  if (!status.ok || status.truncated || !files.length || files.some(isConflict) ||
+      (digest ? statusDigest(status.stdout) !== digest : files.length !== expected.size || files.some(file => !expected.has(file.path)))) {
     throw new Error('변경 목록이 달라졌거나 충돌이 있습니다. 새로고침 후 다시 시도하세요.');
   }
   const run = async args => {
@@ -246,7 +247,7 @@ async function autoCommit(read, write, input, generate) {
   await run(['add', '--all']);
   const staged = await indexTree();
   try {
-    const names = await read(['diff', '--cached', '--name-only', '--no-renames', '-z', ...PATCH_FLAGS]);
+    const names = await read(['diff', '--cached', '--name-only', '--no-renames', '-z', ...PATCH_FLAGS], { fullRecords: true });
     const allowed = new Set(files.flatMap(file => [file.path, file.originalPath]));
     if (!names.ok || names.truncated || completeRecords(names.stdout).some(name => !allowed.has(name))) {
       throw new Error('스테이징 도중 커밋 대상이 변경되었습니다. 새로고침 후 다시 시도하세요.');

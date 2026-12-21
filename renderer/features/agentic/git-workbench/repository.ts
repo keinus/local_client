@@ -52,7 +52,7 @@ export async function performAction(api, workspaceId, repo, type, data, committe
   if ((type === 'push' || type === 'commitPush') && !repo.target) {
     throw new Error('푸시할 원격 브랜치를 확인하세요.');
   }
-  if (['commit', 'commitPush', 'autoCommit'].includes(type) && repo.truncated) {
+  if (repo.truncated && (['commit', 'commitPush'].includes(type) || (type === 'autoCommit' && !repo.statusDigest))) {
     throw new Error('변경 파일 목록이 잘려 커밋을 중단했습니다.');
   }
   const run = async (action, params = {}) => {
@@ -76,8 +76,9 @@ export async function performAction(api, workspaceId, repo, type, data, committe
       await run('revert', type === 'discardAll' ? { all: true } : fileTarget(data.file));
       return '변경을 되돌렸습니다.';
     case 'autoCommit': {
-      const expectedFiles = [...new Set(repo.files.map(file => file.path))];
-      const result = await run('auto_commit', { model: data.model, expectedFiles });
+      const expected = repo.truncated ? { expectedStatusDigest: repo.statusDigest }
+        : { expectedFiles: [...new Set(repo.files.map(file => file.path))] };
+      const result = await run('auto_commit', { model: data.model, ...expected });
       return '전체 커밋 완료 · ' + result.message;
     }
     case 'commit':

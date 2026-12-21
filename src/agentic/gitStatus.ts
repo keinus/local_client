@@ -29,4 +29,18 @@ function parseShortStatus(stdout) {
   return files;
 }
 
-module.exports = { parseShortStatus };
+// Keep the UI preview small while validating the full set locally or over SSH.
+const RECORD_LIMIT = 16 * 1024 * 1024;
+const isConflict = file => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(file.xy);
+const statusDigest = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+
+function statusPreview(result, limit) {
+  const text = result.stdout.replace(/^## [^\0]*\0/, '');
+  const truncated = !!result.truncated || result.stdout.length > limit;
+  const files = parseShortStatus(result.stdout.slice(0, limit));
+  if (!truncated || result.truncated) return { files, truncated, statusDigest: '', hasConflicts: false };
+  const all = parseShortStatus(text);
+  return { files, truncated, statusDigest: statusDigest(text), hasConflicts: all.some(isConflict) };
+}
+
+module.exports = { parseShortStatus, RECORD_LIMIT, statusPreview, statusDigest, isConflict };

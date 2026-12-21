@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
-const { parseShortStatus } = require('./gitStatus');
+const { statusPreview, RECORD_LIMIT } = require('./gitStatus');
 const { loadWorkspacePolicy, isPathAllowedByPolicy } = require('./workspacePolicy');
 const {
   normalizePathspecs, literalPaths, readGitHistory, readGitCommit, readFileDiff, upstreamInfo,
@@ -29,7 +29,7 @@ function compactText(value, maxChars = MAX_OUTPUT_CHARS) {
 
 function runProcess(command, args, cwd, options: any = {}) {
   const timeoutMs = Math.max(1000, Math.min(300000, Number(options.timeoutMs || DEFAULT_TIMEOUT_MS)));
-  const maxChars = Math.max(1000, Math.min(MAX_OUTPUT_CHARS, Number(options.maxChars || MAX_OUTPUT_CHARS)));
+  const maxChars = options.fullRecords ? RECORD_LIMIT : Math.max(1000, Math.min(MAX_OUTPUT_CHARS, Number(options.maxChars || MAX_OUTPUT_CHARS)));
   return new Promise((resolve) => {
     let child;
     try {
@@ -236,13 +236,14 @@ async function getGitStatus(workspaceRoot) {
   const [branch, sha, shortStatus, upstream] = await Promise.all([
     runGit(repoRoot, ['branch', '--show-current'], { timeoutMs: 10000, maxChars: 20000 }),
     runGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], { timeoutMs: 10000, maxChars: 20000 }),
-    runGit(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeoutMs: 10000, maxChars: 60000 }),
+    runGit(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeoutMs: 10000, fullRecords: true }),
     upstreamInfo(runGit.bind(null, repoRoot))
   ]);
   if (!(shortStatus as any).ok) {
     return { ok: false, isRepo: true, repoRoot, error: 'git_status_failed', stderr: (shortStatus as any).stderr || '', files: [] };
   }
-  const files = parseShortStatus((shortStatus as any).stdout || '');
+  const preview = statusPreview(shortStatus, 60000);
+  const { files } = preview;
   const counts = countStatusFiles(files);
   return {
     ok: true,
@@ -251,10 +252,9 @@ async function getGitStatus(workspaceRoot) {
     branch: oneLine((branch as any).stdout) || 'detached',
     sha: oneLine((sha as any).stdout),
     ...upstream,
-    clean: counts.dirty === 0 && !(shortStatus as any).truncated,
-    truncated: (shortStatus as any).truncated === true,
-    counts,
-    files
+    clean: counts.dirty === 0 && !preview.truncated,
+    ...preview,
+    counts
   };
 }
 

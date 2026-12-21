@@ -13,6 +13,13 @@ function loadRenderer(name): any {
 }
 
 function checkModel() {
+  const { statusPreview, statusDigest } = require('../src/agentic/gitStatus');
+  const records = '?? abc\0UU hidden\0';
+  const preview = statusPreview({ stdout: '## main\0' + records }, 15);
+  assert.equal(preview.files.length, 1);
+  assert.equal(preview.hasConflicts, true);
+  assert.equal(preview.statusDigest, statusDigest(records));
+  assert.equal(statusPreview({ stdout: records, truncated: true }, 15).statusDigest, '');
   const { changes, fileTarget, parsePatch, graphRows, pushTarget } = loadRenderer('model.ts');
   const files = changes([
     { path: 'src/한 글.ts', xy: 'MM', staged: true, unstaged: true },
@@ -64,7 +71,7 @@ function checkPanels() {
   const branches = renderToStaticMarkup(React.createElement(Branches, { repo, browsing: branch.ref }));
   assert.match(branches, /aria-current="true"/);
   assert.match(branches, /origin/);
-  const panel = message => renderToStaticMarkup(React.createElement(Changes, { repo, message, model: 'selected-model' }));
+  const panel = (message, props = {}) => renderToStaticMarkup(React.createElement(Changes, { repo, message, model: 'selected-model', ...props }));
   assert.match(panel(''), /class="primary-commit" disabled/);
   assert.match(panel(''), /AI 전체 커밋/);
   assert.doesNotMatch(panel(''), /class="auto-commit"[^>]*disabled/);
@@ -73,10 +80,16 @@ function checkPanels() {
   assert.match(panel('fix'), /변경 내용 \(1\)/);
   assert.match(panel('fix'), /&lt;view&gt;\.tsx/);
   assert.doesNotMatch(panel('fix'), /<view>/);
-  Object.assign(repo, { truncated: true });
+  Object.assign(repo, { truncated: true, statusDigest: 'snapshot' });
   assert.match(panel('fix'), /class="primary-commit" disabled/, 'must not commit an incomplete file list');
-  assert.match(panel(''), /class="auto-commit"[^>]*disabled/);
+  assert.doesNotMatch(panel(''), /class="auto-commit"[^>]*disabled/);
+  assert.match(panel('', { model: '' }), /title="Agentic 모델을 선택하세요/);
+  assert.match(panel('', { busy: true }), /title="Git 작업이 진행 중/);
+  Object.assign(repo, { hasConflicts: true });
+  assert.match(panel(''), /class="auto-commit"[^>]*title="[^"]*충돌[^>]*disabled/);
+  Object.assign(repo, { hasConflicts: false, truncated: false });
   repo.files = [];
+  assert.match(panel(''), /title="커밋할 변경 사항이 없습니다/);
   assert.match(panel(''), /변경 사항이 없습니다/);
 }
 
@@ -130,6 +143,10 @@ async function checkRepository() {
     'autoCommit', { model: 'selected-model', message: 'keep draft' }, () => assert.fail('manual draft cleared'));
   assert.deepEqual(calls, [{ workspaceId: 'work', gitOnly: true, action: 'auto_commit', expectedBranch: 'topic',
     expectedHead: '1', model: 'selected-model', expectedFiles: ['same'] }]);
+  await performAction(api, workspace.id, { ...repo, truncated: true, statusDigest: 'snapshot' },
+    'autoCommit', { model: 'selected-model' }, () => {});
+  assert.equal(calls[1].expectedStatusDigest, 'snapshot');
+  assert.equal(calls[1].expectedFiles, undefined);
   api.getAgenticGitStatus = async (): Promise<any> => ({ ok: false, isRepo: false, canInit: true });
   api.getAgenticGitHistory = () => { throw new Error('unexpected history request'); };
   assert.equal((await readRepository(api, workspace)).canInit, true);
@@ -213,6 +230,19 @@ async function checkFolderPicker() {
     await assert.rejects(next(), /스테이징/);
     assert.equal(git('rev-parse', 'HEAD'), head);
     assert.equal(git('show', ':external.txt'), 'external');
+    for (let i = 0; i < 1500; i++) write('large-' + i + '-'.repeat(80), 'data');
+    const status = await invoke('git-status', { workspaceId: workspace.id, gitOnly: true });
+    assert.equal(status.truncated, true);
+    assert.ok(status.files.length < 800);
+    const large = () => invoke('git-action', { workspaceId: workspace.id, gitOnly: true, action: 'auto_commit',
+      model: 'selected-model', expectedBranch: 'main', expectedHead: head, expectedStatusDigest: status.statusDigest });
+    write('zzz-after-preview', 'late');
+    await assert.rejects(large(), /변경 목록/);
+    fs.unlinkSync(path.join(root, 'zzz-after-preview'));
+    generate = async () => 'feat: large commit';
+    await large();
+    assert.equal(git('status', '--porcelain'), '');
+    assert.equal(git('show', 'HEAD:large-999' + '-'.repeat(80)), 'data');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

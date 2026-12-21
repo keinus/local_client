@@ -59,7 +59,12 @@ const statusLabels = { M: '수정', A: '추가', D: '삭제', R: '이름 변경'
 export function Changes({ repo, model, message, setMessage, show, openFile, stage, commit, active, close, browse, busy }) {
   const staged = repo.files.filter(f => f.scope === 'staged');
   const rest = repo.files.filter(f => f.scope !== 'staged');
-  const conflicts = rest.some(f => f.conflict);
+  const conflicts = repo.hasConflicts || rest.some(f => f.conflict);
+  const autoCommitReason = busy ? 'Git 작업이 진행 중입니다. 완료 후 다시 시도하세요.'
+    : !model?.trim() ? 'Agentic 모델을 선택하세요.'
+    : conflicts ? 'Git 충돌을 먼저 해결하세요.'
+    : repo.truncated && !repo.statusDigest ? '전체 변경 목록을 확인할 수 없습니다. 변경 파일 수를 줄이고 새로고침하세요.'
+    : !repo.files.length && !repo.truncated ? '커밋할 변경 사항이 없습니다.' : '';
   const canCommit = !busy && !conflicts && !repo.truncated && staged.length > 0 && !!message.trim();
   function group(files, isStaged) {
     const action = isStaged ? '스테이징 해제' : '스테이징';
@@ -100,8 +105,9 @@ export function Changes({ repo, model, message, setMessage, show, openFile, stag
         <hr /><Btn icon="Plus" disabled={!repo.refs.length} onClick={() => show({ type: 'new' })}>새 브랜치</Btn>
       </Menu>
       <Btn className="auto-commit" icon="GitCommitHorizontal"
-        disabled={busy || !model || !repo.files.length || conflicts || repo.truncated}
-        label={model ? 'AI 전체 커밋 · ' + model : 'Agentic 모델을 선택하세요'}
+        disabled={!!autoCommitReason}
+        label={autoCommitReason || 'AI 전체 커밋 · ' + model}
+        aria-label="AI 전체 커밋" aria-description={autoCommitReason || undefined}
         onClick={() => show({ type: 'autoCommit', model })}>AI 전체 커밋</Btn>
       <textarea spellCheck="false" aria-label="커밋 메시지" placeholder="커밋 메시지 입력" maxLength={4000}
         value={message} disabled={busy} onChange={e => setMessage(e.target.value)} onKeyDown={e => {
@@ -119,7 +125,8 @@ export function Changes({ repo, model, message, setMessage, show, openFile, stag
         </Menu>
       </div>
     </div>
-    {repo.truncated && <div className="list-warning">변경 파일이 많아 일부만 표시합니다. 목록 전체를 확인할 수 있을 때 커밋할 수 있습니다.</div>}
+    {repo.truncated && <div className="list-warning">변경 파일이 많아 일부만 표시합니다. {repo.statusDigest
+      ? 'AI 전체 커밋에는 표시되지 않은 변경도 포함됩니다.' : '전체 목록을 확인할 수 없어 커밋할 수 없습니다.'}</div>}
     {conflicts && <div className="list-warning">충돌을 해결한 파일을 스테이징하세요.</div>}
     {repo.files.length ? <div className="file-scroll">{group(staged, true)}{group(rest, false)}</div> :
       <div className="empty"><Icon name="CircleCheck" size={30} /><strong>변경 사항이 없습니다.</strong>
