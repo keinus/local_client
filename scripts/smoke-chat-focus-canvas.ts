@@ -182,6 +182,7 @@ async function main() {
     assert(await client.evaluate("Math.abs(document.getElementById('workspaceConversationRail').getBoundingClientRect().width-Math.max(248,Math.min(302,innerWidth*.183)))<1 && !document.getElementById('workspaceConversationRail').inert"), 'Desktop history was not docked');
     assert(await client.evaluate("!document.querySelector('#newThreadBtn').getClientRects().length && !document.querySelector('#openConversationRailBtn').getClientRects().length && document.querySelector('#newConversationBtn').getClientRects().length && document.querySelector('#attachChatImageBtn').offsetWidth>=32"), 'duplicate history actions or small file attachment target');
     await click(client, '#toggleConversationRailBtn');
+    assert(await client.evaluate("document.querySelector('#newThreadBtn').getBoundingClientRect().width > 0"), 'Collapsed history lost new chat action');
     assert(await client.evaluate("document.getElementById('workspaceConversationRail').inert"), 'Collapsed history is not inert');
     await click(client, '#openConversationRailBtn');
     assert(await client.evaluate("document.querySelector('.workspace-shell').dataset.railCollapsed==='false' && document.activeElement.id==='threadSearch'"), 'history not open/focused');
@@ -264,7 +265,7 @@ async function main() {
     checks.push('Light composer send text contrast meets 4.5:1');
     await screenshot(client, 'conversation-light');
     await click(client, '[data-theme-choice="dark"]');
-    await click(client, '#newConversationBtn');
+    await click(client, '#newThreadBtn');
     await waitFor(client, "document.querySelector('.chat-empty-state') && document.getElementById('workspaceSourcesCount').textContent==='0'");
     assert(await client.evaluate("document.querySelector('.workspace-chat-tabs-row').hidden && !document.getElementById('workspaceChatControlsPanel').getClientRects().length"), 'empty screen should hide source tabs and settings');
     await screenshot(client, 'empty');

@@ -178,7 +178,7 @@ async function generateWithCodex(dataRoot, options) {
       workspaceContext: { workspaceRoot: cwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
     };
     const processOptions = codexProcessOptions(processSettings, home);
-    lease = await runtimePool.acquire({
+    const acquire = () => runtimePool.acquire({
       key: codexRuntimeKey({ processOptions, runtime: selectedRuntime, maxTokens: body.max_completion_tokens ?? body.max_tokens,
         temperature: body.temperature, topP: body.top_p, workspaceMemoryGeneration }), handlers, signal: controller.signal,
       start: (callbacks, lifetime) => withCodexStartupLock(home, async () => {
@@ -196,32 +196,21 @@ async function generateWithCodex(dataRoot, options) {
           const launchOptions = codexProcessOptions({
             ...processSettings, runtime: gateway?.runtime || selectedRuntime
           }, home);
-          // Only repeat the handshake. A started turn may already have reached the provider.
-          for (let attempt = 0; ; attempt++) {
-            lifetime.throwIfAborted();
-            nativeClient = createCodexClient(spawnCodexProcess(launchOptions), callbacks);
-            lifetime.throwIfAborted();
-            try {
-              await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
-                capabilities: { experimentalApi: true } });
-              nativeClient.notify('initialized');
-              break;
-            } catch (error) {
-              if (attempt || !/^codex_(stdout_closed$|stdin_closed$|process_exit:)/.test(error.message)) throw error;
-              await nativeClient.close();
-            }
-          }
+          nativeClient = createCodexClient(spawnCodexProcess(launchOptions), callbacks);
+          lifetime.throwIfAborted();
+          await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
+            capabilities: { experimentalApi: true } });
+          nativeClient.notify('initialized');
           lifetime.throwIfAborted();
           return { client: nativeClient, runtime: selectedRuntime, close };
         } catch (error) { await close(); throw error; }
       })
     });
-    client = lease.client;
-    removeCloseListener = client.onClose(error => {
-      settleTurn();
-      rejectTurn(error);
-    });
-    const setup = async () => {
+    const latest = messages.at(-1);
+    const finalUser = latest?.role === 'user';
+    const prepareThread = async () => {
+      lease = await acquire();
+      client = lease.client;
       controller.signal.throwIfAborted();
       const functions = (body.tool_choice === 'none' ? [] : body.tools || []).filter((value) => value.type === 'function');
       const dynamicTools = functions.map(({ function: fn }) => {
@@ -242,10 +231,29 @@ async function generateWithCodex(dataRoot, options) {
       if (!threadId) throw new Error('codex_thread_id_missing');
       lease.bindThread(threadId);
       controller.signal.throwIfAborted();
-      const latest = messages.at(-1);
-      const finalUser = latest?.role === 'user';
       const history = inputItems(finalUser ? messages.slice(0, -1) : messages);
       if (history.length) await client.request('thread/inject_items', { threadId, items: history });
+      controller.signal.throwIfAborted();
+    };
+    const setup = async () => {
+      // Only ephemeral thread setup is safe to replay. turn/start may reach the provider even if its reply is lost.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await prepareThread();
+          break;
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          if (attempt || !/^codex_(stdout_closed$|stdin_closed$|process_exit:|runtime_closed$)/.test(error.message)) throw error;
+          await lease?.close();
+          await lease?.release();
+          lease = undefined;
+          threadId = '';
+        }
+      }
+      removeCloseListener = client.onClose(error => {
+        settleTurn();
+        rejectTurn(error);
+      });
       controller.signal.throwIfAborted();
       const input = finalUser ? userInput(latest.content) : [{ type: 'text', text: 'Continue the conversation.', text_elements: [] }];
       if (!input.length) throw new Error('codex_generation_prompt_required');
@@ -281,9 +289,9 @@ async function generateWithCodex(dataRoot, options) {
     for (const timer of [idleTimer, firstTimer, overallTimer]) clearTimeout(timer);
     try {
       await interruption;
+      if (controller.signal.aborted && !setupFinished) await lease?.close();
+      await setupTask?.catch(() => {});
       if (lease) {
-        if (controller.signal.aborted && !setupFinished) await lease.close();
-        await setupTask?.catch(() => {});
         await interruption;
         removeCloseListener();
         if (!turnFinished || client.closed) await lease.close();

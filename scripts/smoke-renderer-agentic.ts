@@ -1118,7 +1118,10 @@ function assertTranscriptBehavior(createAgenticTranscript) {
 
   const plainValue = (value) => JSON.parse(JSON.stringify(value));
   const { pendingAgenticUserInput } = loadRendererModule(repoRoot, 'renderer/features/agentic/user-input.ts');
-  for (const [reason, detail] of [['permission', '권한'], ['file_too_large', '64 KiB'], ['first_turn', '첫 요청'], ['invalid', '형식'], ['budget', '입력 한도']]) {
+  for (const [reason, detail] of [
+    ['permission', '권한'], ['file_too_large', '64 KiB'], ['first_turn', '첫 요청'], ['invalid', '형식'], ['budget', '입력 한도'],
+    ['history', '대화 기록'], ['summary', '요약 요청'], ['write', '저장']
+  ]) {
     const segments = transcript.agenticRunTranscriptSegments({ runId: reason, events: [
       { type: 'workspace_memory', output: { status: 'failed', reason } }
     ] });

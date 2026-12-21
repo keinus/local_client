@@ -92,6 +92,12 @@ async function main() {
   assert.match(sheet.renderHtml(), /serena · test · 실행 중/);
   await sheet.handleAction({ getAttribute: name => name === 'data-agentic-ssh-action' ? 'mcp-stop' : 'serena' });
   assert.match(sheet.renderHtml(), /serena · test · 중지됨/);
+  assert.doesNotMatch(sheet.renderHtml(), /data-agentic-ssh-action="mcp-stop"/);
+  assert.match(sheet.renderHtml(), /data-agentic-ssh-action="mcp-remove" data-mcp-id="serena"/);
+  state.agenticSshFlow.rows = [];
+  html = sheet.renderHtml();
+  assert.match(html, /이 연결에서 시작한 원격 MCP가 없습니다/);
+  assert.doesNotMatch(html, /mcp-remove|재시작/);
   assert.ok(renders >= 3, 'SSH flow events should request rerendering');
   console.log(JSON.stringify({ ok: true, renders }));
 }

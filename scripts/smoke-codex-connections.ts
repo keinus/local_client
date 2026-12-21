@@ -9,6 +9,7 @@ const originalSpawn = processes.spawnCodexProcess;
 const originalCreateClient = clients.createCodexClient;
 const children: any[] = [];
 let onSpawn;
+let disconnectBeforeThread = false;
 let deferInterruptedTurn = false;
 let sawDeferredInterrupt = false;
 processes.spawnCodexProcess = options => {
@@ -31,6 +32,10 @@ clients.createCodexClient = (child, callbacks) => {
   });
   const request = client.request;
   client.request = async (method, ...args) => {
+    if (disconnectBeforeThread && method === 'thread/start') {
+      disconnectBeforeThread = false;
+      child.stdout.emit('end');
+    }
     const result = await request(method, ...args);
     if (deferInterruptedTurn && method === 'turn/interrupt') acknowledgeInterrupt();
     return result;
@@ -48,7 +53,7 @@ async function main() {
   const failures = new Map<string, number>();
   const provider = await startCodexResponseServer(({ body, res }) => {
     const latest = JSON.stringify((body.input || []).filter(row => row.role === 'user').at(-1));
-    if (latest.includes('HOLD_CONNECTION_PROBE')) { blocked?.(); return; }
+    if (latest.includes('HOLD_CONNECTION_PROBE')) { blocked?.(res); return; }
     const failure = /PROVIDER_FAILURE_(headers|stream|eof|http)/.exec(latest)?.[1];
     if (failure) {
       failures.set(failure, (failures.get(failure) || 0) + 1);
@@ -174,6 +179,19 @@ async function main() {
     };
     await generate('CHAT_PRIVATE');
     assert.equal(provider.requests.length, beforeStartup + 1, 'startup recovery must send the prompt exactly once');
+    const agentWaiting = new Promise<any>(resolve => { blocked = resolve; });
+    const agent = service.execute({ ...options, threadId: 'during-chat',
+      messages: [{ role: 'user', content: 'HOLD_CONNECTION_PROBE' }] });
+    const agentResponse = await agentWaiting;
+    const beforeChat = provider.requests.length;
+    disconnectBeforeThread = true;
+    try {
+      assert.match((await generate('CHAT_DURING_AGENT')).content, /CHAT_DURING_AGENT/);
+      assert.equal(provider.requests.length, beforeChat + 1);
+    } finally {
+      replyCodexText(agentResponse, 'AGENT_STILL_RUNNING');
+      assert.match((await agent).finalText, /AGENT_STILL_RUNNING/);
+    }
     const generationCount = children.length;
     assert.equal(children.at(-1).exitCode, null, 'Chat must retain its process after a generation');
     const chat = await generate('CHAT_NEW_CONVERSATION');

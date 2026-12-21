@@ -73,7 +73,7 @@ async function main() {
             userHeight: document.querySelector('.message.user').getBoundingClientRect().height
           };
         })()`);
-        assert(typography.size === '15px' && typography.line === '24px' && typography.box === 98 && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
+        assert(typography.size === '15px' && typography.line === '24px' && typography.box === 96 && typography.userHeight <= 80, 'Typography/short question: ' + JSON.stringify(typography));
         await h.capture('reading-' + theme + '-' + width);
       }
       const palette = await client.evaluate(`(() => {

@@ -3275,6 +3275,8 @@ async function main() {
             await wait(50);
           }
           const goal = { objective: 'LAN 토폴로지 구현과 Chrome 검증', createdAt: 1, threadId: 'fixture' };
+          const pinned = () => document.querySelector('[data-agentic-composer] [data-agentic-goal]')?.innerText || '';
+          const pins = {};
           const labels = {};
           for (const status of ['active', 'paused', 'blocked', 'complete']) {
             window.__agenticSmokeRender.renderRun({ runId: 'goal-ui', status: status === 'active' ? 'running' : 'completed',
@@ -3283,17 +3285,37 @@ async function main() {
               agenticEvents: ['active', status].map(s => ({ type: 'codex_goal', output: { engine: 'codex', goal: { ...goal, status: s } } })) });
             await wait(100);
             labels[status] = document.querySelector('[data-agentic-current-activity]')?.textContent || '';
+            pins[status] = pinned();
           }
+          const previous = { runId: 'previous', threadId: 'a', status: 'completed', prompt: goal.objective,
+            agenticEvents: [{ type: 'codex_goal', output: { goal: { ...goal, status: 'paused' } } }] };
+          for (const key of ['followUp', 'otherThread', 'clear']) {
+            const threadId = key === 'otherThread' ? 'b' : 'a';
+            window.__agenticSmokeRender.renderRuns({ threadId, activeRunId: key, selectedRunId: key,
+              runs: [{ runId: key, threadId, status: 'completed', prompt: key,
+                agenticEvents: key === 'clear' ? [{ type: 'codex_goal', output: { goal: null } }] : [] }, previous] });
+            pins[key] = pinned();
+          }
+          const live = { runId: 'live-goal', threadId: 'live', status: 'running', prompt: '진행' };
+          window.__agenticSmokeRender.renderRun(live);
+          window.__agenticSmokeRender.receiveRunEvent({ ...live, workspaceId: 'agentic-smoke-workspace', sequence: 1,
+            event: { type: 'codex_goal', output: { engine: 'codex', goal: { ...goal, status: 'active' } } } });
+          await wait(100);
+          pins.live = pinned();
           document.getElementById('attachAgenticFileBtn')?.click();
           await wait(80);
           const menuLabel = document.querySelector('[data-agentic-command="goal"]')?.textContent || '';
           document.querySelector('[data-agentic-command="goal"]')?.click();
           await wait(80);
-          return { labels, menuLabel, draft: document.getElementById('agenticTaskPrompt')?.value || '' };
+          return { labels, pins, objective: goal.objective, menuLabel, draft: document.getElementById('agenticTaskPrompt')?.value || '' };
         })()`);
         for (const [status, label] of Object.entries({ active: 'Goal 진행 중', paused: 'Goal 일시 정지', blocked: 'Goal 진행 불가', complete: 'Goal 완료 · Codex 판정' })) {
           assert(String(result.labels[status]).includes(String(label)), `goal status ${status}: ${result.labels[status]}`);
+          if (status !== 'complete') assert(result.pins[status].includes(result.objective) && result.pins[status].includes(label), `missing pinned goal: ${status}`);
         }
+        assert(result.pins.followUp.includes(result.objective), 'follow-up must keep the goal');
+        assert(result.pins.live.includes(result.objective), 'live goal missing');
+        assert(!result.pins.complete && !result.pins.otherThread && !result.pins.clear, 'resolved or unrelated goal still pinned');
         assert(result.menuLabel.includes('Goal') && result.draft.startsWith('/goal '), `goal menu must insert the native goal command: ${JSON.stringify(result)}`);
         assert(rendererErrors.length === 0, `renderer errors: ${JSON.stringify(rendererErrors)}`);
         const screenshotDir = String(process.env.LOCAL_CLIENT_SMOKE_SCREENSHOT_DIR || '').trim();

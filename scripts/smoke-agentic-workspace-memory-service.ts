@@ -187,6 +187,37 @@ async function main() {
     } finally { remote.sftp.open = open; }
     assert.ok(!fs.existsSync(workspaceRunDir(ssh.workspaceStorageRoot)), 'SSH memory reads the original remote transcript');
 
+    const remoteOptions = { ...ssh, workspaceHistory: history };
+    const missingRun = await saveRemote(history, 'missing-remote');
+    const nextRun = await saveRemote(history, 'after-missing');
+    const missingPath = [...remote.nodes.keys()].find(name => name.includes('/runs/missing-remote-'));
+    assert.ok(missingPath);
+    remote.nodes.delete(missingPath);
+    service.completed(remoteOptions, missingRun);
+    service.completed(remoteOptions, nextRun);
+    const recoveredText = await service.prepare(remoteOptions);
+    assert.match(recoveredText, /after-missing/);
+    assert.doesNotMatch(recoveredText, /missing-remote/);
+    assert.equal(remote.nodes.get('/srv/project/memory.md').mode, 0o100600);
+
+    const damagedRun = await saveRemote(history, 'damaged-remote');
+    const damagedNode = remote.nodes.get([...remote.nodes.keys()].find(name => name.includes('/runs/damaged-remote-')));
+    const originalContent = damagedNode.content;
+    damagedNode.content = Buffer.from('{');
+    service.completed(remoteOptions, damagedRun);
+    const failures = [];
+    const report = { notify: (status, reason) => { if (status === 'failed') failures.push(reason); } };
+    await service.prepare(remoteOptions, report);
+    damagedNode.content = originalContent;
+    const readFile = remote.sftp.readFile;
+    try {
+      remote.sftp.readFile = (name, cb) => name.includes('/runs/')
+        ? cb(Object.assign(new Error('connection lost'), { code: 'ECONNRESET' })) : readFile(name, cb);
+      await service.prepare(remoteOptions, report);
+    } finally { remote.sftp.readFile = readFile; }
+    assert.deepEqual(failures, ['history', 'history']);
+    assert.match(await service.prepare(remoteOptions), /damaged-remote/);
+
     await saveRemote(history, 'saved-before-ssh-crash');
     const foreign = await openAgenticWorkspaceHistory({ ...sshWorkspace, id: 'foreign-ssh-history' }, backend);
     await saveRemote(foreign, 'copied-from-foreign-project');
@@ -241,7 +272,7 @@ async function main() {
       };
       service.completed(target, persisted);
       await service.prepare(target, { notify: (status, reason) => statuses.push([status, reason]) });
-      assert.ok(statuses.some(([status]) => status === 'failed'));
+      assert.ok(statuses.some(([status, reason]) => status === 'failed' && reason === 'write'));
       assert.doesNotMatch(JSON.stringify(statuses), /secret endpoint/);
       remote.session.withSftp = withSftp;
       remote.sftp.rename = rename;
@@ -387,6 +418,16 @@ async function main() {
     assert.equal(await revoked, '', 'a send that times out after permission is revoked must omit the cached text');
     release.resolve();
     assert.match(await service.prepare(slow), /slow-work/);
+
+    const unavailable = workspace('summary-unavailable');
+    start({ summarizeWorkspaceMemory: async () => { throw new Error('workspace_memory_summary_failed:503'); } });
+    service.activate(unavailable);
+    complete(unavailable, 'retry-summary');
+    const reasons = [];
+    await service.prepare(unavailable, { notify: (status, reason) => { if (status === 'failed') reasons.push(reason); } });
+    assert.deepEqual(reasons, ['summary']);
+    start();
+    assert.match(await service.prepare(unavailable), /retry-summary/);
 
     const lost = workspace('lost-history');
     service.activate(lost);

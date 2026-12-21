@@ -45,7 +45,14 @@ function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function safeReason(error) {
+class MemoryStepError extends Error {
+  constructor(readonly stage: string, cause: unknown) {
+    super(stage, { cause });
+  }
+}
+
+function safeReason(error, fallback = 'unavailable') {
+  if (error instanceof MemoryStepError) return safeReason(error.cause, error.stage);
   const code = String(error?.code || error?.message || '');
   if (error?.name === 'TimeoutError' || /timeout|timed_out|deadline/i.test(code)) return 'timeout';
   if (code === 'stale_file') return 'conflict';
@@ -54,7 +61,12 @@ function safeReason(error) {
   if (code === 'workspace_memory_acl_unavailable') return 'acl';
   if (/too_large|size_limit/.test(code)) return 'file_too_large';
   if (/invalid|marker|encoding/.test(code)) return 'invalid';
-  return 'unavailable';
+  return fallback;
+}
+
+async function memoryStep<T>(stage: string, action: () => Promise<T>): Promise<T> {
+  try { return await action(); }
+  catch (error) { throw new MemoryStepError(stage, error); }
 }
 
 function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
@@ -249,12 +261,20 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
     async function getRun(id, threadId = '') {
       signal.throwIfAborted();
       if (options.workspaceHistory) {
-        return await waitFor<any>(options.workspaceHistory.get(id, { threadId, workspaceId: slot.id }), signal);
+        const requireFile = slot.kind === 'ssh' && !threadId;
+        return await waitFor<any>(options.workspaceHistory.get(id, { threadId, workspaceId: slot.id, requireFile }), signal);
       }
       if (slot.kind === 'ssh') throw new Error('workspace_memory_history_unavailable');
       return getWorkspaceAgenticRun(slot.history, id, { threadId });
     }
-    const run = await getRun(row.run_id);
+    let run;
+    try { run = await getRun(row.run_id); }
+    catch (error) {
+      // Only SSH_FX_NO_SUCH_FILE confirms a missing transcript. A null record
+      // may be damaged or belong to another workspace and must remain retryable.
+      if (slot.kind === 'ssh' && error?.code === 2) return null;
+      throw error;
+    }
     if (!run || run.runId !== row.run_id || run.workspaceId !== slot.id) throw new Error('workspace_memory_history_unavailable');
     if (!eligible(run, slot.id)) return null;
     const id = run.completionEvidence?.answeredRunId;
@@ -306,7 +326,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
       const rows = state.pending(slot.id, end, summary.WORKSPACE_MEMORY_BATCH_LIMIT);
       if (!rows.length) return 'done';
       end = rows.at(-1).seq;
-      const runs = (await Promise.all(rows.map(row => runForSummary(slot, row, options, signal)))).filter(Boolean);
+      const runs = (await memoryStep('history', () => Promise.all(rows.map(row => runForSummary(slot, row, options, signal))))).filter(Boolean);
       if (!runs.length) {
         state.finish(slot.id, end, before.hash);
         return 'done';
@@ -316,7 +336,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
       if (permissionResult) return permissionResult;
       const selected = { ...options, workspaceContext: initial,
         runtime: { ...options.runtime, model: runs.at(-1).model || options.runtime?.model } };
-      const update = await waitFor<any>(Promise.resolve(summarize(selected, before.text, runs, signal)), signal);
+      const update = await memoryStep('summary', () => waitFor<any>(Promise.resolve(summarize(selected, before.text, runs, signal)), signal));
       signal.throwIfAborted();
       const text = update === null ? before.text : file.renderWorkspaceMemory(before.text, update);
       if (text === before.text) {
@@ -361,7 +381,7 @@ function createWorkspaceMemoryService(dataRoot, dependencies: any = {}) {
       } catch (error) {
         signal.throwIfAborted();
         const code = error?.code || error?.message;
-        if (!['stale_file', 'workspace_memory_approval_required', 'path_not_allowed'].includes(code)) throw error;
+        if (!['stale_file', 'workspace_memory_approval_required', 'path_not_allowed'].includes(code)) throw new MemoryStepError('write', error);
         state.cancelWrite(slot.id);
         if (code === 'workspace_memory_approval_required') return 'approval';
         if (code === 'path_not_allowed') throw error;

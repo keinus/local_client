@@ -17,7 +17,8 @@ async function main() {
     const result = await c.evaluate(`(() => {
       const owner=document.querySelector(${JSON.stringify(owner)}), r=owner.getBoundingClientRect();
       const style=getComputedStyle(owner), w=owner.clientWidth;
-      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(innerWidth * .03, w * .06, 44), (w - 760) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - 760) / 2);
+      const chatWidth=owner.closest('.workspace-focus-canvas[data-empty="true"]:not([data-composer-expanded="true"])') ? 680 : 760;
+      const inset=owner.matches('.agentic-run-canvas') ? Math.max(16, Math.min(innerWidth * .03, w * .06, 44), (w - 760) / 2) : Math.max(parseFloat(style.getPropertyValue('--conversation-inset')), (w - chatWidth) / 2);
       const leftInset=${contentBox} ? parseFloat(style.paddingLeft) : inset, rightInset=${contentBox} ? parseFloat(style.paddingRight) : inset;
       return {left:r.left+owner.clientLeft+leftInset,right:r.left+owner.clientLeft+owner.clientWidth-rightInset,
         rows:${JSON.stringify(selectors)}.map(selector=>{const e=(${contentBox} ? owner : document).querySelector(selector),b=e?.getBoundingClientRect();return {selector,left:b?.left,right:b?.right,width:b?.width};}),
@@ -70,6 +71,7 @@ async function main() {
       for (const width of [900, 1280, 1920, 3440]) {
         await viewport(c, width, 900);
         await seed();
+        const agentButton = await c.evaluate("document.querySelector('.agentic-task-inbox.is-docked #newAgenticConversationBtn')?.getBoundingClientRect().toJSON() || null");
         await headerAligned('.agentic-context-bar', ['.agentic-run-identity'], '.agentic-run-toolbar button', `Agentic header ${theme} ${width}`);
         const centerBarHeight = await c.evaluate(`document.querySelector('.agentic-center-bar').getBoundingClientRect().height`);
         const centerButtons = await c.evaluate(`(() => {
@@ -107,6 +109,11 @@ async function main() {
         }
         await h.seed(chatFixture);
         await click(c, '[data-view="workspace"]');
+        if (agentButton) {
+          const chatButton = await c.evaluate("document.querySelector('#workspaceConversationRail #newConversationBtn').getBoundingClientRect().toJSON()");
+          check(['x', 'y', 'width', 'height'].every(key => Math.abs(agentButton[key] - chatButton[key]) <= 1),
+            'New conversation button alignment ' + JSON.stringify({ width, agentButton, chatButton }));
+        }
         await headerAligned('.conversation-stage-head', ['.conversation-title-block'], '.conversation-head-actions button', `Chat header ${theme} ${width}`);
         await aligned('#workspaceConversationPanel', ['#chatMessages > .message.assistant', '.chat-composer-area', '.chat-composer-area .composer-shell'], `Chat ${theme} ${width}`);
         await click(c, '#expandChatComposerBtn');

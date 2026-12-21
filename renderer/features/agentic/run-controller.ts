@@ -1170,7 +1170,7 @@ function createAgenticRunController(dependencies: any = {}) {
       view.syncRunActivity?.();
       // Settle the text above an image before another delta can patch that text node.
       if (type === 'artifact_created' && renderAgenticRunMessagesFromState(runId)) return;
-      if (['verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence',
+      if (['codex_goal', 'verification_plan', 'completion_contract', 'completion_review', 'completion_review_progress', 'document_review', 'completion_evidence',
         'codex_user_input_answered', 'codex_user_input_requested', 'codex_user_input_resolved'].includes(type)) {
         renderAgenticView({ preserveMessages: true, refreshRunId: runId });
       }

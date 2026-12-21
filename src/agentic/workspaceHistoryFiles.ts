@@ -44,13 +44,13 @@ function createWorkspaceHistoryFiles(workspace, backend = null) {
     return current;
   }
 
-  async function read(name) {
+  async function read(name, requireFile = false) {
     try {
       return remote
         ? await historyBackend.readFile(relativeName(name), { maxBytes: MAX_HISTORY_FILE_BYTES })
         : fs.readFileSync(localPath(name));
     } catch (error) {
-      if (isMissingError(error)) return null;
+      if (!requireFile && isMissingError(error)) return null;
       throw error;
     }
   }
@@ -89,8 +89,8 @@ function createWorkspaceHistoryFiles(workspace, backend = null) {
     return await write(name, JSON.stringify(value));
   }
 
-  async function readJson(name) {
-    return parseHistoryJson(await read(name));
+  async function readJson(name, requireFile = false) {
+    return parseHistoryJson(await read(name, requireFile));
   }
 
   async function remove(name) {

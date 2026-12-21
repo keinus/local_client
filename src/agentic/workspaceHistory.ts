@@ -671,7 +671,7 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
       return { runs: await readRemoteRows(rows.slice(0, limit)), hasMore: rows.length > limit };
     },
     async get(runId, options: any = {}) {
-      const row = await files.readJson(runName(runId));
+      const row = await files.readJson(runName(runId), options.requireFile === true);
       if (!row) return null;
       const run = normalizeRunRecord(row);
       const threadId = String(options.threadId || options.thread_id || '').trim();

@@ -1048,6 +1048,9 @@ function createAgenticTranscript(dependencies: any = {}) {
             invalid: '프로젝트 메모리 파일이나 요약 응답의 형식이 올바르지 않습니다.',
             conflict: '갱신 중에 memory.md가 변경됐습니다.',
             read: '프로젝트의 memory.md를 읽지 못했습니다.',
+            history: '이전 대화 기록을 불러오지 못했습니다. 다음에 다시 시도합니다.',
+            summary: '프로젝트 메모리용 대화 요약 요청에 실패했습니다.',
+            write: '프로젝트의 memory.md에 변경 내용을 저장하지 못했습니다.',
             update: '이전 대화 내용을 프로젝트 메모리에 반영하지 못했습니다.',
             first_turn: '대화의 첫 요청 상태를 읽거나 저장하지 못했습니다.',
             workspace_memory_thread_history_unavailable: '대화 기록에서 첫 요청 여부를 확인하지 못했습니다.'

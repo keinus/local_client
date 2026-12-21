@@ -222,7 +222,7 @@ function createAgenticView(dependencies: any = {}) {
       }
     }
     if (composer.hidden !== nextComposer.hidden) composer.hidden = nextComposer.hidden;
-    for (const selector of ['[data-agentic-follow-up-queue]', '.agentic-composer-hint', '.agentic-computer-status']) {
+    for (const selector of ['[data-agentic-goal]', '[data-agentic-follow-up-queue]', '.agentic-composer-hint', '.agentic-computer-status']) {
       syncPanelNode(composer.querySelector(selector), nextComposer.querySelector(selector));
     }
     const question = composer.querySelector('[data-agentic-user-input]');
@@ -891,6 +891,22 @@ function createAgenticView(dependencies: any = {}) {
     };
   }
 
+  function renderAgenticGoal() {
+    for (const run of transcript.agenticConversationRuns().reverse()) {
+      const events = agenticRunEventList(run);
+      const update = events.findLast(event => event.type === 'codex_goal');
+      const goal = update ? update.output?.goal : run.goal
+        || events.findLast(event => event.type === 'done')?.output?.goal
+        || (run.completionEvidence || run.stats?.completionEvidence)?.goal;
+      // A clear event must stop the search before an older objective resurfaces.
+      if (!update && !goal) continue;
+      if (!goal?.objective || goal.status === 'complete') return '';
+      const { label } = completionPresentation({ engine: 'codex', goal });
+      return `<strong>${esc(label)}</strong><span>${esc(goal.objective)}</span>`;
+    }
+    return '';
+  }
+
   function renderAgenticComposer(context: any = {}) {
     const canChoose = !context.reference && !context.run && getAppApi?.()?.listAgenticComputerWindows
       && canChooseComputerWindow(state);
@@ -919,6 +935,7 @@ function createAgenticView(dependencies: any = {}) {
       : context.userInput ? '질문에 대한 답변을 입력하세요' : context.run ? '후속 지시를 입력하세요' : '작업을 입력하세요';
     return `
       <div class="composer-shell agentic-composer-panel" data-agentic-composer="true" ${context.hasWorkspace ? '' : 'hidden'}>
+        <div data-agentic-goal role="status">${renderAgenticGoal()}</div>
         ${context.reference ? `<div class="agentic-composer-context" role="status">이전 결과를 참고하고 있습니다. 작성 대상: ${esc(context.activeTitle)} <button type="button" class="secondary slim-btn" data-agentic-return-active>작성 중인 작업으로</button>${!context.inputBlocked ? '<button type="button" class="secondary slim-btn" data-agentic-continue-selected>이 작업에서 이어서 작성</button>' : ''}</div>` : ''}
         ${renderAgenticUserInput(context.liveQuestion, context.run?.runId || context.run?.run_id, { esc, escAttr }, context.run?.userInputDraft)}
         ${renderFollowUpQueue(context)}

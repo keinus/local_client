@@ -869,8 +869,8 @@ function createChatView({
               <span class="pill subtle" id="threadCountPill">0개</span>
             </div>
             <button id="toggleConversationRailBtn" class="ghost-btn workspace-rail-collapse-btn" type="button" aria-label="대화 목록 닫기" title="대화 목록 닫기" aria-expanded="true" aria-controls="workspaceConversationRail"><span class="chat-ui-icon chat-icon-columns" aria-hidden="true"></span></button>
-            <button id="newThreadBtn" class="workspace-new-thread-btn" type="button" title="새 대화" aria-label="새 대화"></button>
           </div>
+          <button id="newConversationBtn" class="workspace-new-thread-btn" type="button">새 대화</button>
           <label class="field compact-field nav-thread-search workspace-rail-search">
             <span id="workspaceSidebarSearchLabel">대화 검색</span>
             <input id="threadSearch" type="search" autocomplete="off" placeholder="대화 검색" />
@@ -900,7 +900,7 @@ function createChatView({
                 </div>
                 ${conversationFindToolbarHtml('workspace')}
               </div>
-              <button type="button" id="newConversationBtn" class="secondary workspace-header-new">+ 새 대화</button>
+              <button type="button" id="newThreadBtn" class="secondary workspace-header-new" aria-label="새 대화">+ 새 대화</button>
               <button type="button" class="workspace-context-trigger" id="toggleWorkspaceChatControlsBtn" aria-label="대화 설정" title="대화 설정" aria-expanded="false" aria-controls="workspaceChatControlsPanel">
                 <span class="chat-ui-icon chat-icon-settings" aria-hidden="true"></span><span>대화 설정</span>
                 <span id="workspaceContextSummary" class="sr-only"></span>

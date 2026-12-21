@@ -1926,6 +1926,33 @@
   padding: 0;
 }
 
+.agentic-ssh-mcp {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 0 30px 28px;
+  overflow-wrap: anywhere;
+}
+
+.agentic-ssh-mcp p {
+  color: var(--v3-text-soft);
+  line-height: 1.6;
+  word-break: keep-all;
+}
+
+.agentic-ssh-mcp-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--v3-line);
+}
+
+.agentic-ssh-mcp-row > span {
+  flex: 1 1 200px;
+}
+
 .agentic-ssh-sheet-footer {
   justify-content: flex-end;
   min-height: 68px;
@@ -2010,6 +2037,10 @@
 }
 
 @media (max-width: 760px) {
+  .agentic-ssh-mcp-row > span {
+    flex-basis: 100%;
+  }
+
   .agentic-ssh-sheet {
     max-width: calc(100% - 16px);
   }
@@ -2019,6 +2050,7 @@
   }
 
   .agentic-ssh-sheet > header,
+  .agentic-ssh-mcp,
   .agentic-workspace-entry-list,
   .agentic-ssh-target-grid {
     padding-right: 18px;

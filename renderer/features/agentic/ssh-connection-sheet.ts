@@ -510,19 +510,32 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
     return '';
   }
 
+  function renderMcp(current) {
+    const rows = current.rows || [];
+    if (!rows.length) {
+      return `<div class="agentic-ssh-mcp">
+        <strong>이 연결에서 시작한 원격 MCP가 없습니다.</strong>
+        <p>관리자 MCP 설정에서 SSH 사용을 켜세요. 첫 작업에서 설치를 승인하면 여기에 서버 상태가 표시됩니다.</p>
+      </div>`;
+    }
+    return `<div class="agentic-ssh-mcp">
+      <p>현재 SSH 연결에서 사용한 MCP 서버를 중지하거나 설치한 패키지를 제거할 수 있습니다.</p>
+      ${rows.map(row => `<div class="agentic-ssh-mcp-row">
+        <span>${esc(row.id)} · ${esc(row.version)} · ${row.running ? '실행 중' : '중지됨'}</span>
+        ${row.running ? `<button type="button" class="secondary" data-agentic-ssh-action="mcp-stop" data-mcp-id="${escAttr(row.id)}">중지</button>` : ''}
+        <button type="button" class="secondary" data-agentic-ssh-action="mcp-remove" data-mcp-id="${escAttr(row.id)}">패키지 제거</button>
+      </div>`).join('')}
+      <p>중지한 서버는 다음 작업에서 다시 시작됩니다. Crowbett는 다시 인덱싱합니다.</p>
+    </div>`;
+  }
+
   function renderHtml() {
     const current = flow();
     if (!current.open) return '';
     const body = current.step === 'folders'
       ? renderFolders(current)
       : current.step === 'mcp'
-        ? `<p>관리자 MCP 설정에서 SSH 사용을 켜면 첫 작업에서 설치 승인을 요청합니다.</p>
-          ${(current.rows || []).map(row => `<div class="agentic-ssh-sheet-footer">
-            <span>${esc(row.id)} · ${esc(row.version)} · ${row.running ? '실행 중' : '중지됨'}</span>
-            ${row.running ? `<button type="button" class="secondary" data-agentic-ssh-action="mcp-stop" data-mcp-id="${esc(row.id)}">중지</button>` : ''}
-            <button type="button" class="secondary" data-agentic-ssh-action="mcp-remove" data-mcp-id="${esc(row.id)}">패키지 제거</button>
-          </div>`).join('') || '<p>이 연결에서 시작한 원격 MCP가 없습니다.</p>'}
-          <p>중지 후 다음 작업에서 재시작하며 Crowbett는 다시 인덱싱합니다.</p>`
+        ? renderMcp(current)
       : current.step === 'logs'
         ? `<pre class="agentic-ssh-log">${esc((current.logs || []).map((row) => `${row.timestamp} ${row.phase} ${row.status}${row.code ? ` ${row.code}` : ''}`).join('\n') || '연결 로그가 없습니다.')}</pre><div class="agentic-ssh-sheet-footer"><span>인증 값, key 경로, ProxyCommand 원문은 로그에서 제외됩니다.</span><button type="button" class="secondary" data-agentic-ssh-action="copy-logs">로그 복사</button></div>`
         : current.step === 'connecting'
