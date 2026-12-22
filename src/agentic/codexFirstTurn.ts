@@ -10,7 +10,7 @@ function workspaceMemoryTokenBudget(runtime, input, developerInstructions, tools
   const content = input.map(part => part.type === 'image' ? { type: 'image_url' } : part);
   const body = { messages: [{ role: 'developer', content: developerInstructions }, { role: 'user', content }], tools };
   const state = contextWindowState({ body, model: runtime.model, modelProfile });
-  return Math.max(0, Math.min(600, Math.floor(state.thresholds.hard - state.estimatedInputTokens)));
+  return Math.max(0, Math.floor(state.thresholds.hard - state.estimatedInputTokens));
 }
 
 async function createCodexFirstTurn({ paths, previous, conversation, workspaceSession, memory, memoryScope, releaseMemory, signal, emit, options, checkAbort }) {
@@ -91,24 +91,25 @@ async function createCodexFirstTurn({ paths, previous, conversation, workspaceSe
         : await memory.prepare(memoryOptions, { signal, notify: notifyMemory, approve });
       checkAbort();
       // The gateway measures the actual SSH request including native history and tools.
-      const maxTokens = refreshRemote ? 600 : workspaceMemoryTokenBudget(runtime, input, developerInstructions, dynamicTools);
-      const onOmitted = () => {
-        if (memoryStatus !== 'failed') notifyMemory('failed', 'budget');
+      const maxTokens = refreshRemote ? Infinity : workspaceMemoryTokenBudget(runtime, input, developerInstructions, dynamicTools);
+      const onOmitted = (reason = 'budget') => {
+        if (memoryStatus !== 'failed') notifyMemory('failed', reason);
       };
-      if (markdown && maxTokens > 0) {
+      if (markdown?.trim()) {
         const { workspaceMemoryInput } = require('./workspaceMemoryFile');
         const fit = remaining => workspaceMemoryInput(markdown, { maxChars: options.agenticConfig?.context?.memoryMaxChars,
-          maxTokens: Math.min(maxTokens, remaining), knownToken: runtime.token || runtime.apiKey || '' });
+          maxTokens: remaining, knownToken: runtime.token || runtime.apiKey || '' });
         const text = fit(maxTokens);
-        if (text && refreshRemote) {
+        if (!text) {
+          onOmitted(Number.isFinite(maxTokens) && fit(Infinity) ? 'budget' : 'empty');
+        } else if (refreshRemote) {
           reference = { text, fit, transient: true, onOmitted };
-        } else if (text) {
+        } else {
           input.push(textInput(text));
           const matchingParts = input.filter(part => part.type === 'text' && part.text === text).length;
           reference = { text, fit, matchingParts, onOmitted };
         }
       }
-      if (markdown?.trim() && !reference) onOmitted();
       if (memoryStatus === 'waiting') notifyMemory('ready');
     } catch {
       checkAbort();

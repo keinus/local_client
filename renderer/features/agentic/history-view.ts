@@ -25,6 +25,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
   const runStart = run => run.startedAt || run.started_at || run.createdAt || run.created_at
     || run.completedAt || run.completed_at || run.updatedAt || run.updated_at || '';
 
+  const runTime = run => run.completedAt || run.completed_at || runStart(run);
+
   function groupHistoryConversations(runs) {
     const conversations = new Map();
     for (const run of runs) {
@@ -47,6 +49,8 @@ function createAgenticHistoryView(dependencies: any = {}) {
       }
     }
     return [...conversations.values()].sort((a, b) =>
+      (new Date(runTime(b.latest)).getTime() || b.latestStart) -
+      (new Date(runTime(a.latest)).getTime() || a.latestStart) ||
       b.latestStart - a.latestStart || runIdValue(b.latest).localeCompare(runIdValue(a.latest)));
   }
 
@@ -155,7 +159,9 @@ function createAgenticHistoryView(dependencies: any = {}) {
           <button ${attr} data-agentic-project-action="toggle" aria-expanded="${project.expanded}" aria-label="${escAttr(name)} 대화 목록">›</button>
           <button ${attr} data-agentic-project-action="open" title="${escAttr(remote ? target + ' · ' + rootLabel : rootLabel)}"><span>${esc(name)}</span>${badge ? `<small>${badge}</small>` : ''}</button>
           <button ${attr} data-agentic-project-action="new" title="새 대화" aria-label="${escAttr(name)} 새 대화">＋</button>
+          ${remote ? `<button ${attr} data-agentic-project-action="remove" title="연결 끊고 목록에서 제거 (기록 유지)" aria-label="${escAttr(name)} 목록에서 제거"${project.removing ? ' disabled' : ''}>×</button>` : ''}
         </div>
+        ${project.removeError ? `<p class="empty-note" role="alert">${esc(project.removeError)}</p>` : ''}
         ${body ? `<div class="agentic-project-threads">${body}</div>` : ''}
       </section>`);
     }
@@ -211,23 +217,12 @@ function createAgenticHistoryView(dependencies: any = {}) {
     }
     const today = new Date();
     const todayStart = today.setHours(0, 0, 0, 0);
-    const yesterdayStart = new Date(today).setDate(today.getDate() - 1);
-    const weekStart = new Date(today).setDate(today.getDate() - (today.getDay() + 6) % 7);
-    function historyGroup(day) {
-      if (!Number.isFinite(day)) return '날짜 미상';
-      if (day === todayStart) return '오늘';
-      if (day === yesterdayStart) return '어제';
-      if (day > todayStart) return '다른 날짜';
-      return day >= weekStart ? '이번 주' : '이전 기록';
-    }
-    const groups = new Map<string, string[]>(
-      ['작성 중', '오늘', '어제', '이번 주', '이전 기록', '다른 날짜', '날짜 미상'].map((group) => [group, []])
-    );
+    const rows: string[] = [];
     for (const draft of draftOnly) {
       const selected = !state.agenticSelectedRunId && draft.threadId === state.agenticThreadId;
       const title = draftTitle(draft);
       const model = draft.model || (selected && state.agenticModel) || defaultAgenticModelId?.() || '모델 미선택';
-      groups.get('작성 중').push(`
+      rows.push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}" data-agentic-history-status="draft"
           data-agentic-draft-thread-id="${escAttr(draft.threadId)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model)}">
           <span class="agentic-history-dot" aria-hidden="true"></span>
@@ -249,15 +244,14 @@ function createAgenticHistoryView(dependencies: any = {}) {
       const hasDraft = drafts.some(draft => draft.threadId === threadId);
       const showMeta = status !== 'completed' || detail || hasDraft;
       const model = run.model || runs.find(turn => turn.model)?.model || '모델 미상';
-      const timestamp = runStart(run) || undefined;
+      const timestamp = runTime(run) || undefined;
       const date = new Date(timestamp);
       const day = new Date(date).setHours(0, 0, 0, 0);
-      const group = historyGroup(day);
       const title = runTitle(first);
-      const shortTime = group === '오늘' || group === '어제'
+      const shortTime = day === todayStart
         ? date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })
         : date.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
-      groups.get(group).push(`
+      rows.push(`
         <button type="button" class="agentic-run-item${selected ? ' active' : ''}"
           data-agentic-run-id="${escAttr(runId)}" data-agentic-history-status="${escAttr(status)}"${selected ? ' aria-current="true"' : ''} title="${escAttr(title + ' · ' + model + ' · ' + (outcome || label))}">
           <span class="agentic-history-dot" aria-hidden="true"></span>
@@ -271,8 +265,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
         </button>
       `);
     }
-    return `<div class="agentic-run-list">${Array.from(groups, ([label, rows]) => rows.length
-      ? `<section class="agentic-history-group"><h3>${label}</h3>${rows.join('')}</section>` : '').join('')}${footer}</div>`;
+    return `<div class="agentic-run-list">${rows.join('')}${footer}</div>`;
   }
 
   function renderAgenticHistoryOverlay(context: any = {}) {

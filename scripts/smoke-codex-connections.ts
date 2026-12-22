@@ -235,6 +235,18 @@ async function main() {
     await assert.rejects(generate('CANCEL_STARTUP', { model: 'generation-startup' },
       AbortSignal.any([signal, generationStartupCancel.signal])), { name: 'AbortError' });
     onSpawn = null;
+
+    const blockedRoot = path.join(dataRoot, 'blocked-state');
+    const generationHome = path.join(blockedRoot, 'codex', 'generation');
+    const blockedFile = path.join(generationHome, 'state_5.sqlite');
+    fs.mkdirSync(blockedFile, { recursive: true });
+    installCodexGeneration(blockedRoot);
+    const beforeRecovery = provider.requests.length;
+    assert.match((await generate('CHAT_STATE_RECOVERY')).content, /CHAT_STATE_RECOVERY/);
+    assert.equal(provider.requests.length, beforeRecovery + 1);
+    assert(fs.statSync(blockedFile).isDirectory());
+    await shutdownCodexGeneration();
+    assert(!fs.readdirSync(generationHome).some(name => name.startsWith('retry-db-')));
   } finally {
     onSpawn = null;
     deferInterruptedTurn = false;

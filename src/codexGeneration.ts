@@ -178,16 +178,20 @@ async function generateWithCodex(dataRoot, options) {
       workspaceContext: { workspaceRoot: cwd, policy: { writeMode: 'deny', executeMode: 'deny' } }
     };
     const processOptions = codexProcessOptions(processSettings, home);
-    const acquire = () => runtimePool.acquire({
+    const acquire = (retryStartup: boolean) => runtimePool.acquire({
       key: codexRuntimeKey({ processOptions, runtime: selectedRuntime, maxTokens: body.max_completion_tokens ?? body.max_tokens,
         temperature: body.temperature, topP: body.top_p, workspaceMemoryGeneration }), handlers, signal: controller.signal,
       start: (callbacks, lifetime) => withCodexStartupLock(home, async () => {
         let nativeClient, gateway;
+        let retryDb: string | undefined;
         const stop = () => { void nativeClient?.close().catch(() => {}); };
         lifetime.addEventListener('abort', stop, { once: true });
         const close = async () => {
           lifetime.removeEventListener('abort', stop);
-          try { await nativeClient?.close(); } finally { await gateway?.close(); }
+          try { await nativeClient?.close(); } finally {
+            await gateway?.close();
+            if (retryDb) await fs.promises.rm(retryDb, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+          }
         };
         try {
           lifetime.throwIfAborted();
@@ -196,6 +200,12 @@ async function generateWithCodex(dataRoot, options) {
           const launchOptions = codexProcessOptions({
             ...processSettings, runtime: gateway?.runtime || selectedRuntime
           }, home);
+          // An inaccessible state DB can terminate app-server before initialize.
+          // Ephemeral Chat threads can use a clean DB without changing CODEX_HOME.
+          if (retryStartup) {
+            retryDb = fs.mkdtempSync(path.join(home, 'retry-db-'));
+            launchOptions.args.push('-c', 'sqlite_home=' + JSON.stringify(retryDb));
+          }
           nativeClient = createCodexClient(spawnCodexProcess(launchOptions), callbacks);
           lifetime.throwIfAborted();
           await nativeClient.request('initialize', { clientInfo: { name: 'privatearchive_generation', version: '1' },
@@ -208,8 +218,8 @@ async function generateWithCodex(dataRoot, options) {
     });
     const latest = messages.at(-1);
     const finalUser = latest?.role === 'user';
-    const prepareThread = async () => {
-      lease = await acquire();
+    const prepareThread = async (retryStartup: boolean) => {
+      lease = await acquire(retryStartup);
       client = lease.client;
       controller.signal.throwIfAborted();
       const functions = (body.tool_choice === 'none' ? [] : body.tools || []).filter((value) => value.type === 'function');
@@ -239,7 +249,7 @@ async function generateWithCodex(dataRoot, options) {
       // Only ephemeral thread setup is safe to replay. turn/start may reach the provider even if its reply is lost.
       for (let attempt = 0; ; attempt++) {
         try {
-          await prepareThread();
+          await prepareThread(attempt > 0 && !client);
           break;
         } catch (error) {
           controller.signal.throwIfAborted();

@@ -345,6 +345,8 @@
   .agentic-rail-project button { margin-left: auto; }
   .agentic-project-row {
     display: grid; grid-template-columns: 28px minmax(0, 1fr) 30px; align-items: center;
+    &:has([data-agentic-project-action=remove]) { grid-template-columns: 28px minmax(0, 1fr) 30px 28px; }
+    [data-agentic-project-action=remove] { color: var(--v3-text-soft); }
     margin: 3px 0; border-radius: 8px; color: var(--sidebar-foreground);
     &.is-current { background: var(--v3-surface-soft); }
     [aria-expanded=true] { transform: rotate(90deg); }
@@ -361,7 +363,6 @@
     .agentic-run-item { width: 100%; }
     .empty-note { padding: 6px 10px; font-size: 13px; }
   }
-  .agentic-history-group h3 { margin: 0 .7em 4px; color: var(--v3-text-soft); font-size: max(12px, .68em); font-weight: 600; }
   .agentic-run-item {
     grid-template-columns: 16px minmax(0, 1fr);
     gap: 0 7px;

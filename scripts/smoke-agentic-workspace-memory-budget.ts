@@ -41,7 +41,7 @@ async function testRemoteMemory(provider, root) {
     assert(updated.input.includes('REMOTE_NOTE_TWO') && !updated.input.includes('REMOTE_NOTE_ONE'));
     const long = await run('remote-long', '# Notes\nREMOTE_NOTE_LONG ' + '한글😀 '.repeat(2000));
     assert(long.input.includes('REMOTE_NOTE_LONG') && !long.input.includes('REMOTE_NOTE_TWO'));
-    assert(long.input.includes('…') && !long.input.includes('한글😀 '.repeat(2000)));
+    assert(long.input.includes('한글😀 '.repeat(2000).trim()));
     const tight = await run('remote-tight', 'REMOTE_NOTE_TIGHT', 1000);
     assert(tight.events.some(event => event.type === 'workspace_memory' && event.output.reason === 'budget'));
   } finally { workspaceMemory.shutdown(); }

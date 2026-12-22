@@ -185,11 +185,32 @@ async function main() {
   await controller.disconnect(opened.workspace.id);
   let connectedRequired = false;
   try {
-    await controller.createWorkspaceBackend(opened.workspace, undefined, { requireConnected: true });
+    await controller.createWorkspaceBackend(opened.workspace);
   } catch (err) {
     connectedRequired = String(err?.message || err) === 'ssh_workspace_not_connected';
   }
   assert(connectedRequired, 'non-interactive provider path should require an already connected workspace');
+  const saved = createSshConnectionController({ dataRoot, targetResolver });
+  let attempts = 0;
+  saved.connectorFor = () => async () => {
+    attempts += 1;
+    throw new Error('ssh_auth_cancelled');
+  };
+  await saved.reconnect(opened.workspace.id).catch(() => {});
+  const afterCancel = attempts;
+  await saved.createWorkspaceBackend(opened.workspace).catch(() => {});
+  assert(afterCancel === 1 && attempts === 1, `cancelled SSH prompted ${afterCancel} times and reached ${attempts} after background access`);
+  await saved.disconnect(opened.workspace.id);
+  let pendingSignal: AbortSignal;
+  saved.connectorFor = () => async ({ signal }) => {
+    pendingSignal = signal;
+    return saved.requestSecret(opened.workspace.id, 'password', [{ text: 'Password', echo: false }], {}, signal);
+  };
+  const pending = saved.ensureWorkspaceSession(opened.workspace.id).then(() => false, () => true);
+  assert(await saved.cancel(opened.workspace.id, 'sheet_closed'), 'closing a saved workspace prompt should cancel its session');
+  assert(pendingSignal?.aborted && await pending, 'cancellation should abort the pending SSH handshake');
+  assert(!saved.sessionManager.get(opened.workspace.id), 'cancelled session should be removed');
+  await saved.shutdown();
   const reopened = await selectRecent();
   assert(reopened.connection.state === 'connected', 'selecting a disconnected recent workspace must open it again');
   await controller.shutdown();

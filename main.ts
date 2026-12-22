@@ -773,7 +773,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       historyStore,
       createMcpClient,
       resolveAgenticWorkspaceBackend: async (workspace, signal) => {
-        const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal, { requireConnected: true });
+        const workspaceBackend = await sshConnections.createWorkspaceBackend(workspace, signal);
         return { workspaceBackend, projectContext: null };
       }
     });

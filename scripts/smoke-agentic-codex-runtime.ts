@@ -112,6 +112,8 @@ async function main() {
           return approved ? '- 새 결정 승인' : '- 보존한 결정';
         }
         if (options.threadId === 'unreadable-memory') throw new Error('private fixture path');
+        if (options.threadId === 'empty-memory') return '# 프로젝트 메모리\n<!-- comment -->';
+        if (options.threadId === 'large-memory') return '긴 메모 '.repeat(900) + 'END_OF_NOTE';
         return '- MEMORY_DECISION_42. 다음 작업은 SSH 검증이다.\n- 복사된 문구 private-test-key';
       }
     },
@@ -610,6 +612,10 @@ async function main() {
   await service.execute({ ...userOptions, threadId: 'tight-space', runtime: { ...options.runtime, contextWindowTokens: 1000 },
     messages: [{ role: 'user', content: [{ type: 'text', text: 'Inspect this' }, { type: 'image_url', image_url: { url: 'https://example.test/image.png' } }] }] });
   assert(!memoryWasSent(), 'a user image alone can make the remaining input budget too small');
+  await service.execute({ ...userOptions, threadId: 'large-memory', runtime: { ...options.runtime, contextWindowTokens: 65536 } });
+  assert(JSON.stringify(lastInput()).includes('END_OF_NOTE'));
+  const empty = await service.execute({ ...userOptions, threadId: 'empty-memory' });
+  assert(empty.events.some(event => event.type === 'workspace_memory' && event.output.reason === 'empty'));
   const unreadable = await service.execute({ ...userOptions, threadId: 'unreadable-memory' });
   assert.equal(lastInput()[0].text, '현재 질문');
   assert(unreadable.events.some(event => event.type === 'workspace_memory' && event.output.status === 'failed'));

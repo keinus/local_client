@@ -520,7 +520,7 @@ function registerIpc({
 
   async function openHistory(workspace, workspaceBackend = null) {
     if (workspace.kind !== 'ssh') return await openAgenticWorkspaceHistory(workspace);
-    const backend = workspaceBackend || await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: true });
+    const backend = workspaceBackend || await sshConnections.createWorkspaceBackend(workspace);
     return await openAgenticWorkspaceHistory(workspace, backend, legacySshWorkspaceHistoryRoot(dataRoot, workspace));
   }
 

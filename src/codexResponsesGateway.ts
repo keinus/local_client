@@ -95,7 +95,7 @@ function fitWorkspaceMemory(payload, runtime, reference) {
   const message = input[index];
   const parts = message?.content;
   if (!Array.isArray(parts)) {
-    if (reference.transient) reference.onOmitted();
+    if (reference.transient) reference.onOmitted('invalid');
     return payload;
   }
   // SSH snapshots are added only on the wire. For native references, remove

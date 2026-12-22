@@ -44,6 +44,19 @@ function createAgenticWorkspace(dependencies: any = {}) {
   const projects = new Map();
   const projectReads = new Map();
 
+  function projectHidden(id, hidden?: boolean) {
+    const key = 'private-archive:hidden-ssh-project:' + id;
+    try {
+      const preferences = globalThis.localStorage;
+      if (hidden === undefined) return preferences?.getItem(key) === '1';
+      if (hidden) preferences?.setItem(key, '1');
+      else preferences?.removeItem(key);
+    } catch {
+      // The sidebar still works for this session when preferences are unavailable.
+    }
+    return false;
+  }
+
   function rememberProject(record) {
     if (!record?.id) return;
     const project = projects.get(record.id) || { expanded: false };
@@ -94,9 +107,52 @@ function createAgenticWorkspace(dependencies: any = {}) {
     project.refreshTimer = setTimeout(() => void readProjectHistory(id), 100);
   }
 
+  async function removeProject(project) {
+    const { id, kind } = project.record;
+    if (kind !== 'ssh') return;
+    project.removing = true;
+    project.removeError = '';
+    renderHistory?.();
+    try {
+      const api = getAppApi();
+      if (!isOffline(project.record)) {
+        const page = await api.listAgenticRuns({ workspaceId: id, summaries: true, limit: 1 });
+        if ((id === state.agenticWorkspaceId && workspaceHasActiveRun()) ||
+            page.runs.some(ownsActiveExecution) || page.additionalActiveRuns?.some(ownsActiveExecution)) {
+          project.removeError = '실행 중인 작업을 먼저 중지하세요.';
+          return;
+        }
+        await api.disconnectAgenticWorkspace({ workspaceId: id });
+      }
+    } catch {
+      project.removeError = '연결을 해제하지 못했습니다. 다시 시도하세요.';
+      return;
+    } finally {
+      project.removing = false;
+      if (project.removeError) renderHistory?.();
+    }
+    clearTimeout(project.refreshTimer);
+    projectReads.delete(id);
+    projects.delete(id);
+    projectHidden(id, true);
+    if (id !== state.agenticWorkspaceId) {
+      renderHistory?.();
+      return;
+    }
+    const remaining = [...projects.values()];
+    const next = remaining.find(row => !row.removing && !isOffline(row.record));
+    if (next) return projectAction(next.record.id, 'open');
+    const offline = remaining.find(row => !row.removing);
+    if (await applyAgenticWorkspaceSelection(offline?.record, { clear: !offline, event: false })) {
+      state.agenticRunEvents = [];
+      render({ preserveMessages: false });
+    }
+  }
+
   async function projectAction(id, action, runId = '') {
     const project = projects.get(id);
-    if (!project || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    if (!project || project.removing || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
+    if (action === 'remove') return removeProject(project);
     if (action === 'toggle') {
       project.expanded = !project.expanded;
       renderHistory?.();
@@ -107,13 +163,15 @@ function createAgenticWorkspace(dependencies: any = {}) {
       await reconnectProject(project.record);
       if (state.agenticWorkspaceId !== id || state.agenticWorkspaceConnectionState !== 'connected') return;
     }
-    const summary = project.runs?.find(row => agenticRunIdValue(row) === runId);
+    let summary = project.runs?.find(row => agenticRunIdValue(row) === runId);
     project.expanded = true;
     if (id === state.agenticWorkspaceId) {
       selectionRequest += 1;
       state.agenticTaskInboxOpen = false;
     } else {
-      if (!await applyAgenticWorkspaceSelection(project.record)) return;
+      if (!await applyAgenticWorkspaceSelection(project.record, { runId, project })) return;
+      const preview = selectedAgenticRun();
+      if (runId && state.agenticSelectedRunId === runId) summary = null;
       if (action === 'new') startNewAgenticConversation();
       else render({ preserveMessages: false });
       const generation = selectionGeneration;
@@ -127,6 +185,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
       }
       if (id !== state.agenticWorkspaceId || generation !== selectionGeneration) return;
       if (action === 'new') {
+        render({ preserveMessages: true });
+        return true;
+      }
+      if (preview && preview === selectedAgenticRun()) {
         render({ preserveMessages: true });
         return true;
       }
@@ -320,18 +382,36 @@ function createAgenticWorkspace(dependencies: any = {}) {
   async function applyAgenticWorkspaceSelection(workspace, options = {}) {
     workspace = workspace && typeof workspace === 'object' ? workspace : {};
     const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
-    if (!workspaceId) return false;
+    if (!workspaceId && !options.clear) return false;
     capturePrompt?.();
     composerState?.sync();
     const request = ++selectionRequest;
     selectionGeneration += 1;
     indexRequest = null;
     const offline = isOffline(workspace);
-    const savedThreadId = offline ? null : await composerState?.loadWorkspace?.(workspaceId);
+    const savedThreadId = offline || options.clear ? null : await composerState?.loadWorkspace?.(workspaceId);
     if (request !== selectionRequest) return false;
+    if (options.project && (options.project.removing || projects.get(workspaceId) !== options.project)) return false;
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
+    const previous = projects.get(previousWorkspaceId);
+    if (previous?.record.kind === 'ssh' && !isOffline(previous.record)) {
+      const selected = selectedAgenticRun();
+      const threadId = state.agenticThreadId;
+      // Keep full messages only for the visible conversation of each connected project.
+      previous.conversation = selected && agenticRunThreadId(selected) === threadId && !needsThreadDetail(selected)
+        ? {
+          threadId,
+          selectedId: agenticRunIdValue(selected),
+          runs: state.agenticRuns.filter(row => agenticRunThreadId(row) === threadId || row.summaryOnly),
+          hasMore: state.agenticHistoryHasMore
+        } : null;
+    }
     const project = rememberProject(workspace);
+    if (workspace.kind === 'ssh' && !offline) projectHidden(workspaceId, false);
+    const cached = !offline && project?.conversation;
+    const restore = cached && cached.threadId === savedThreadId && (!options.runId || options.runId === cached.selectedId);
     if (project) {
+      project.conversation = null;
       project.expanded = true;
       projectReads.delete(workspaceId);
       clearTimeout(project.refreshTimer);
@@ -342,7 +422,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     restoredThreadId = savedThreadId || '';
     preserveSelectedThread = Boolean(savedThreadId) || savedThreadId === null;
     captureThreadScroll?.();
-    if (composerState) composerState.activate(threadId, workspaceId, !offline);
+    if (composerState) composerState.activate(threadId, workspaceId, !offline && !options.clear);
     else {
       state.agenticWorkspaceId = workspaceId;
       state.agenticThreadId = threadId;
@@ -350,15 +430,15 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
     state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
     state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
-    state.agenticWorkspaceKind = String(workspace.kind || 'local');
+    state.agenticWorkspaceKind = options.clear ? '' : String(workspace.kind || 'local');
     state.agenticWorkspaceTargetLabel = String(workspace.targetLabel || '');
     state.agenticWorkspaceConnectionState = state.agenticWorkspaceKind === 'ssh'
       ? String(workspace.connectionState || 'disconnected')
       : '';
-    state.agenticRuns = [];
+    state.agenticRuns = restore ? cached.runs : [];
     indexRequest = null;
     state.agenticHistoryIndex = null;
-    state.agenticHistoryHasMore = false;
+    state.agenticHistoryHasMore = restore ? cached.hasMore : false;
     state.agenticHistoryPending = '';
     state.agenticHistoryError = null;
     state.agenticRunId = '';
@@ -368,6 +448,11 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticCanceling = false;
     state.agenticRunLastSequenceById = {};
     state.agenticFinalReplayChunksByRunId = {};
+    if (restore) {
+      state.agenticSelectedRunId = cached.selectedId;
+      rebuildAgenticRunSequenceWatermarks(state.agenticRuns);
+      activateAgenticThread(threadId, cached.selectedId);
+    }
     restoreThreadScroll?.();
     state.agenticApprovals = [];
     state.agenticApprovalBusyIds = [];
@@ -426,12 +511,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
       renderHistory?.();
     }
     const threadToRestore = autoSelect && restoredThreadId === state.agenticThreadId ? restoredThreadId : '';
+    const cachedThread = threadToRestore && selectedAgenticRun() && !needsThreadDetail(selectedAgenticRun());
     let restoredRun;
     let out;
     try {
       out = await appApi.listAgenticRuns({ workspaceId, limit: 100, summaries: true });
       if (out?.ok === false || !Array.isArray(out?.runs)) throw new Error('history_unavailable');
-      if (threadToRestore && (out.hasMore ?? out.runs.length >= 100)
+      if (threadToRestore && !cachedThread && (out.hasMore ?? out.runs.length >= 100)
         && refreshGeneration === state.agenticRunsRefreshGeneration && workspaceId === state.agenticWorkspaceId) {
         if (!out.runs.some(run => agenticRunThreadId(run) === threadToRestore)) {
           const older = await appApi.listAgenticRuns({ workspaceId, threadId: threadToRestore, threadScoped: true, limit: 1, summaries: true });
@@ -524,9 +610,22 @@ function createAgenticWorkspace(dependencies: any = {}) {
         activateAgenticThread(threadId, state.agenticSelectedRunId);
       }
     }
-    if (state.agenticHistoryHasMore) void loadHistoryIndex();
+    let archivedChanges = Boolean(threadToRestore && state.agenticHistoryHasMore);
+    if (state.agenticHistoryHasMore) {
+      const index = loadHistoryIndex();
+      if (cachedThread) {
+        await index;
+        if (refreshGeneration !== state.agenticRunsRefreshGeneration || selectionAtRequest !== selectionGeneration ||
+            workspaceId !== state.agenticWorkspaceId) return;
+        archivedChanges = state.agenticHistoryIndex?.some(row => {
+          if (agenticRunThreadId(row) !== threadToRestore) return false;
+          const local = localRunById.get(agenticRunIdValue(row));
+          return !local || local.updatedAt !== row.updatedAt || local.status !== row.status;
+        });
+      }
+    }
     const selected = selectedAgenticRun();
-    if (autoSelect && selected && (needsThreadDetail(selected) || (threadToRestore && state.agenticHistoryHasMore))) {
+    if (autoSelect && selected && (needsThreadDetail(selected) || archivedChanges)) {
       await loadHistoryRun(selected, true, refreshGeneration);
     }
     if (options.render !== false) render();
@@ -710,7 +809,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
     try {
       const out = await appApi.listAgenticWorkspaces();
       if (request !== selectionRequest || state.agenticWorkspaceId) return;
-      const workspaces = Array.isArray(out?.workspaces) ? out.workspaces : [];
+      const workspaces = (Array.isArray(out?.workspaces) ? out.workspaces : [])
+        .filter(row => row.kind !== 'ssh' || !projectHidden(row.id));
       workspaces.forEach(rememberProject);
       const storedId = loadStoredAgenticWorkspaceId();
       const workspace = workspaces.find((row) => String(row?.id || row?.workspaceId || '').trim() === storedId) || workspaces[0];

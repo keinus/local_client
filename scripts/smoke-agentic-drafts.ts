@@ -6,7 +6,11 @@ const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 const root = path.resolve(__dirname, '..', '..');
 const { createAgenticComposerState } = loadRendererModule(root, 'renderer/features/agentic/composer-state.ts');
-const { createAgenticWorkspace } = loadRendererModule(root, 'renderer/features/agentic/workspace.ts');
+const preferences = new Map();
+const { createAgenticWorkspace } = loadRendererModule(root, 'renderer/features/agentic/workspace.ts', {
+  localStorage: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value),
+    removeItem: key => preferences.delete(key) }
+});
 
 function openEditor(api: any = null, reconnectProject = undefined) {
   const state: any = { agenticWorkspaceId: '', agenticThreadId: 'initial', agenticTaskDraft: '', agenticAttachments: [], agenticRuns: [] };
@@ -20,6 +24,53 @@ function openEditor(api: any = null, reconnectProject = undefined) {
     storage: { loadStoredAgenticWorkspaceId: () => 'project-a', saveStoredAgenticWorkspaceId() {}, saveStoredAgenticThreadId() {} }
   });
   return { state, composer, workspace };
+}
+
+async function checkSshConversationCache() {
+  let revision = '1';
+  let archived = false;
+  let details = 0;
+  let release;
+  let gate = Promise.resolve();
+  const row = id => ({ workspaceId: id, threadId: 'thread-' + id, runId: 'run-' + id,
+    status: 'completed', updatedAt: revision });
+  const { state, workspace } = openEditor({
+    async readAgenticDrafts({ workspaceId }) { return { activeThreadId: 'thread-' + workspaceId, drafts: [] }; },
+    async listAgenticRuns({ workspaceId, historyIndex }) {
+      if (!historyIndex) await gate;
+      if (archived && !historyIndex) return { hasMore: true, runs: [{ ...row('recent'), summaryOnly: true }] };
+      return { runs: [{ ...row(workspaceId), summaryOnly: true }] };
+    },
+    async getAgenticRun({ workspaceId }) {
+      details++;
+      return { run: { ...row(workspaceId), finalText: workspaceId + revision } };
+    }
+  });
+  for (const id of ['a', 'b']) {
+    await workspace.applyAgenticWorkspaceSelection({ id, kind: 'ssh', connectionState: 'connected' });
+    await workspace.refreshAgenticRuns();
+  }
+  gate = new Promise<void>(resolve => { release = resolve; });
+  archived = true;
+  const returning = workspace.projectAction('a', 'open');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(workspace.selectedAgenticRun()?.finalText, 'a1', 'show cached SSH conversation before list returns');
+  release();
+  await returning;
+  assert.equal(details, 2, 'unchanged conversation should reuse its details');
+  revision = '2';
+  await workspace.projectAction('b', 'open', 'run-b');
+  assert.equal(workspace.selectedAgenticRun()?.finalText, 'b2');
+  assert.equal(details, 3, 'changed archived conversation should refresh its details');
+  archived = false;
+  gate = new Promise<void>(resolve => { release = resolve; });
+  const late = workspace.projectAction('a', 'open');
+  await new Promise(resolve => setImmediate(resolve));
+  gate = Promise.resolve();
+  await workspace.projectAction('b', 'open');
+  release();
+  await late;
+  assert.equal(workspace.selectedAgenticRun()?.finalText, 'b2');
 }
 
 async function checkSshProjects() {
@@ -45,6 +96,7 @@ async function checkSshProjects() {
   }
   assert.deepEqual(disconnected, [], 'switching projects must keep idle SSH connections');
   const html = view.renderAgenticHistoryList();
+  assert.equal(html.match(/data-agentic-project-action="remove"/g)?.length, 2);
   for (const id of ['a', 'b']) {
     assert(html.includes('data-project-id="' + id + '"') && html.includes('host-' + id));
     await workspace.projectAction(id, 'open');
@@ -73,6 +125,46 @@ async function checkSshProjects() {
   assert.equal(state.agenticWorkspaceConnectionState, 'connected');
   assert.equal(state.agenticTaskDraft, 'draft-b');
   assert.equal(state.agenticSshFlow.open, false);
+  const records = [...state.agenticProjects.values()].map(project => ({ ...project.record }));
+  state.agenticRunning = true;
+  await workspace.projectAction('b', 'remove');
+  assert.match(view.renderAgenticHistoryList(), /실행 중인 작업을 먼저/);
+  assert.deepEqual(disconnected, ['b']);
+  state.agenticRunning = false;
+  await workspace.projectAction('b', 'remove');
+  assert.deepEqual(disconnected, ['b', 'b']);
+  assert.equal(state.agenticWorkspaceId, 'a');
+  assert.equal(state.agenticTaskDraft, 'draft-a');
+  assert.doesNotMatch(view.renderAgenticHistoryList(), /data-project-id="b"/);
+  const reopened = openEditor({ ...api, listAgenticWorkspaces: async () => ({ workspaces: records }) });
+  await reopened.workspace.restoreAgenticWorkspaceSelection();
+  assert.deepEqual([...reopened.state.agenticProjects.keys()], ['a']);
+  await workspace.applyAgenticWorkspaceSelection(records[1]);
+  assert.equal(state.agenticTaskDraft, 'draft-b');
+  assert.equal(preferences.size, 0);
+  sheet.handleConnectionState({ workspaceId: 'a', state: 'disconnected' });
+  await workspace.projectAction('a', 'remove');
+  assert.equal(state.agenticWorkspaceId, 'b');
+  assert.deepEqual(disconnected, ['b', 'b']);
+  await workspace.projectAction('b', 'remove');
+  assert.deepEqual(disconnected, ['b', 'b', 'b']);
+  assert.equal(state.agenticWorkspaceId, '');
+  assert.equal(state.agenticProjects.size, 0);
+  assert.equal(state.agenticTaskDraft, '');
+  await workspace.applyAgenticWorkspaceSelection(records[0]);
+  await workspace.applyAgenticWorkspaceSelection(records[1]);
+  const disconnect = api.disconnectAgenticWorkspace;
+  api.disconnectAgenticWorkspace = async () => { throw new Error('disconnect failed'); };
+  await workspace.projectAction('a', 'remove');
+  assert.equal(state.agenticProjects.has('a'), true);
+  assert.match(view.renderAgenticHistoryList(), /연결을 해제하지 못했습니다/);
+  api.disconnectAgenticWorkspace = disconnect;
+  await workspace.projectAction('a', 'remove');
+  assert.equal(state.agenticWorkspaceId, 'b');
+  assert.equal(state.agenticTaskDraft, 'draft-b');
+  assert.equal(state.agenticProjects.has('a'), false);
+  assert.equal(disconnected.at(-1), 'a');
+  preferences.clear();
 }
 
 async function checkWorkspaceReopen() {
@@ -338,6 +430,7 @@ async function checkPortableDrafts() {
 async function main() {
   await checkReloadDuringSubmission();
   await checkSshProjects();
+  await checkSshConversationCache();
   await checkWorkspaceReopen();
   await checkStorageFailuresAndRaces();
   await checkPortableDrafts();

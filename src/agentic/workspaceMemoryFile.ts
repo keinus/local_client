@@ -78,7 +78,7 @@ function renderWorkspaceMemory(text: string, update: { decisions: string[], next
   return result;
 }
 
-function workspaceMemoryInput(text: string, { maxChars = 12000, maxTokens = 600, knownToken = '' } = {}) {
+function workspaceMemoryInput(text: string, { maxChars = 12000, maxTokens = Infinity, knownToken = '' } = {}) {
   if (!text || !(maxChars > 0) || !(maxTokens > 0)) return '';
   withinSize(Buffer.byteLength(text));
   let parts;
@@ -106,7 +106,7 @@ function workspaceMemoryInput(text: string, { maxChars = 12000, maxTokens = 600,
     if (!entries.length) return '';
     return heading ? [heading, ...entries.slice().reverse()].join('\n') : entries.join('\n');
   }).filter(Boolean).join('\n\n') });
-  const tokens = Math.min(600, maxTokens);
+  const tokens = maxTokens;
   let encoded = '';
   function include(line: string, i: number) {
     if (seen.has(line) || line.length > maxChars - encoded.length) return false;

@@ -301,7 +301,11 @@ class SshConnectionController extends EventEmitter {
   async cancel(connectionAttemptId, reason = 'user') {
     const id = String(connectionAttemptId || '').trim();
     const attempt = this.attempts.get(id);
-    if (!attempt) return false;
+    if (!attempt) {
+      const session = this.sessionManager.get(id);
+      if (!session || !['connecting', 'reconnecting'].includes(session.state)) return false;
+      return await this.disconnect(id);
+    }
     attempt.controller.abort(reason);
     this.authBroker.cancelAttempt(id, reason);
     for (const challenge of [...this.trustChallenges.values()]) {
@@ -382,6 +386,7 @@ class SshConnectionController extends EventEmitter {
       rootLabel: `${attempt.target.alias || attempt.target.host}:${canonicalRoot}`
     });
     const session = this.sessionManager.adopt(attemptId, workspace.id);
+    session.connector = this.connectorFor(attempt.target, workspace.id);
     for (const row of this.logs) {
       if (row.scopeId === attemptId) row.scopeId = workspace.id;
     }
@@ -426,10 +431,8 @@ class SshConnectionController extends EventEmitter {
     return session;
   }
 
-  async createWorkspaceBackend(workspace, signal?: AbortSignal, options: any = {}) {
-    const session = options.requireConnected === true
-      ? this.sessionManager.get(workspace.id)
-      : await this.ensureWorkspaceSession(workspace.id, signal);
+  async createWorkspaceBackend(workspace, signal?: AbortSignal) {
+    const session = this.sessionManager.get(workspace.id);
     if (!session || session.state !== 'connected') throw new Error('ssh_workspace_not_connected');
     const backend = createSshWorkspaceBackend({
       workspaceId: workspace.id,
@@ -447,7 +450,7 @@ class SshConnectionController extends EventEmitter {
 
   async reconnect(workspaceId, signal?: AbortSignal) {
     const session = this.getOrCreateWorkspaceSession(workspaceId);
-    await session.reconnect({ signal });
+    await session.reconnect({ signal, attempts: 1 });
     return session.snapshot();
   }
 

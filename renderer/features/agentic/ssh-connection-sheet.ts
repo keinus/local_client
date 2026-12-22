@@ -194,6 +194,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
       current.step = 'opened';
       current.open = false;
       if (await workspace.applyAgenticWorkspaceSelection(out.workspace) === false) return;
+      render({ preserveMessages: false });
       await refreshApprovals();
       await refreshRuns({ render: false });
       await refreshGit({ render: false });
@@ -214,6 +215,7 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
       const connectionState = String(out?.connection?.state || 'connected');
       if (await workspace.applyAgenticWorkspaceSelection({ ...workspaceRecord, connectionState }) === false) return;
       current.open = false;
+      render({ preserveMessages: false });
       await refreshApprovals();
       await refreshRuns({ render: false });
       await refreshGit({ render: false });
@@ -232,8 +234,11 @@ function createAgenticSshConnectionSheet(dependencies: any = {}) {
   }
 
   function updateConnectionState(id, connectionState) {
-    const record = state.agenticProjects?.get(id)?.record;
-    if (record?.kind === 'ssh') record.connectionState = connectionState;
+    const project = state.agenticProjects?.get(id);
+    if (project?.record.kind === 'ssh') {
+      project.record.connectionState = connectionState;
+      if (connectionState !== 'connected') project.conversation = null;
+    }
     if (id === state.agenticWorkspaceId) state.agenticWorkspaceConnectionState = connectionState;
   }
 

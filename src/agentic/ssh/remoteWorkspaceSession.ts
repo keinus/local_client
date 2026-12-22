@@ -48,6 +48,7 @@ class RemoteWorkspaceSession extends EventEmitter {
   lastError: string;
   handle: any;
   connectPromise: Promise<any> | null;
+  private readonly lifetime = new AbortController();
   closePromise: Promise<any> | null;
   activeOperations: number;
   operationQueue: any[];
@@ -123,6 +124,7 @@ class RemoteWorkspaceSession extends EventEmitter {
   }
 
   async ensureConnected(signal?: AbortSignal) {
+    signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     throwIfAborted(signal);
     if (this.state === 'connected' && this.handle) return this.handle;
     if (this.state === 'closing' || this.state === 'closed') throw new Error('ssh_session_closed');
@@ -138,7 +140,10 @@ class RemoteWorkspaceSession extends EventEmitter {
           signal,
           generation: this.generation + 1
         });
-        throwIfAborted(signal);
+        if (signal.aborted) {
+          await handle?.close?.();
+          throwIfAborted(signal);
+        }
         if (!handle || typeof handle.close !== 'function' || !handle.sftp || typeof handle.exec !== 'function') {
           throw new Error('ssh_connection_handle_invalid');
         }
@@ -149,7 +154,7 @@ class RemoteWorkspaceSession extends EventEmitter {
         return handle;
       } catch (err) {
         this.handle = null;
-        this.setState('disconnected', { error: err });
+        if (!this.lifetime.signal.aborted) this.setState('disconnected', { error: err });
         throw err;
       } finally {
         this.connectPromise = null;
@@ -254,6 +259,7 @@ class RemoteWorkspaceSession extends EventEmitter {
     if (this.state === 'closed') return;
     this.intentionallyClosing = true;
     this.setState('closing', { reason });
+    this.lifetime.abort(reason);
     this.closePromise = (async () => {
       try {
         for (const queued of this.operationQueue.splice(0)) {

@@ -98,8 +98,9 @@ function testMarkdown({ renderWorkspaceMemory, workspaceMemoryInput }) {
   const input = workspaceMemoryInput(crowded, { maxChars: 190, maxTokens: 52 });
   assert.ok(input.length <= 190 && estimateTextTokens(input) <= 52);
   for (const text of ['사용자 메모', 'ZIP으로 검증한다.', 'SSH 재접속 확인']) assert.ok(input.includes(text), input);
-  const defaultInput = workspaceMemoryInput(crowded, { maxChars: 90000, maxTokens: 99999 });
-  assert.ok(estimateTextTokens(defaultInput) <= 600);
+  const expanded = workspaceMemoryInput(crowded, { maxTokens: 900 });
+  assert.ok(estimateTextTokens(expanded) > 600 && estimateTextTokens(expanded) <= 900);
+  assert.ok(workspaceMemoryInput(crowded).includes('사용자 메모 109'));
   assert.equal(workspaceMemoryInput(crowded, { maxChars: 0 }), '');
   assert.equal(workspaceMemoryInput(crowded, { maxTokens: 1 }), '');
   assert.equal(workspaceMemoryInput(' \n \n'), '');

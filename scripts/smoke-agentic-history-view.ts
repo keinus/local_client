@@ -58,6 +58,10 @@ function checkConcurrentConversations() {
     assert.ok(runRow('older').includes('>' + label + '<'), 'missing conversation status ' + label);
     assert.deepEqual(runOrder(), ['latest', 'older']);
   }
+  older.completedAt = start(3);
+  assert.deepEqual(runOrder(), ['older', 'latest'], 'a later finish moves the conversation to the top');
+  assert.doesNotMatch(view.renderAgenticHistoryList(), /agentic-history-group|<h3>/);
+  assert.ok(runRow('older').includes(`datetime="${start(3)}"`));
   older.completionEvidence = { taskStatus: 'incomplete', checks: [{ exitCode: 1 }] };
   assert.match(runRow('older'), /작업 미완료 · 검증 실패/, 'a finished run must retain the specific verification outcome');
   state.agenticRuns.unshift({ runId: 'follow-up', threadId: 'a', startedAt: start(4), prompt: '후속 요청', status: 'running' });

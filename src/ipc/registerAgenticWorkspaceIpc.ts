@@ -300,7 +300,7 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     const p = asObject(payload);
     const workspace = getAgenticWorkspace(dataRoot, asString(p, 'workspaceId', '', 160).trim());
     if (workspace?.kind !== 'ssh') throw new Error('ssh_workspace_required');
-    const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: true });
+    const backend = await sshConnections.createWorkspaceBackend(workspace);
     const { manageRemoteMcp } = require('../agentic/ssh/remoteMcpManager');
     const rows = await manageRemoteMcp(backend, p.action, p.id, async version => {
       const result = await dialog.showMessageBox({
@@ -347,7 +347,7 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
       const options = asObject(payload);
       const workspace = gitWorkspace(options);
       if (workspace.kind === 'ssh') {
-        const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: options.gitOnly === true });
+        const backend = await sshConnections.createWorkspaceBackend(workspace);
         return remote({ dataRoot, workspace, backend, options });
       }
       return local(localWorkspaceRoot(workspace), options);
@@ -369,7 +369,7 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
     if (!workspaceId) throw new Error('workspace_required');
     const workspace = gitWorkspace(p);
     if (workspace?.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: p.gitOnly === true });
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
       return await runSshGitAction({ dataRoot, workspace, backend, options: p, generateCommitMessage });
     }
     const targetPath = localWorkspaceRoot(workspace);
@@ -404,7 +404,7 @@ function registerAgenticWorkspaceIpc({ ipcMain, dataRoot, sshConnections, agenti
         });
     if (confirmation.response !== 1) return { ok: false, canceled: true, initialized: false };
     if (workspace.kind === 'ssh') {
-      const backend = await sshConnections.createWorkspaceBackend(workspace, undefined, { requireConnected: p.gitOnly === true });
+      const backend = await sshConnections.createWorkspaceBackend(workspace);
       return await initSshGitRepository({ dataRoot, workspace, backend });
     }
     return await initGitRepository(targetPath, {
