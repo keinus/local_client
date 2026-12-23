@@ -52,7 +52,28 @@ function harness(api: any = {}, attachmentOverrides: any = {}) {
     controller.handleRunEvent({ workspaceId: 'project', threadId, runId, sequence, event });
   }
   select('a');
-  return { state, composer, controller, select, emit, run, paints };
+  return { state, composer, controller, select, emit, run, paints, workspace, transcript };
+}
+
+async function completedDuringRefresh() {
+  const summary = { runId: 'a1', workspaceId: 'project', threadId: 'a', status: 'running', summaryOnly: true, updatedAt: 'first' };
+  const { workspace, state, transcript, run } = harness({
+    listAgenticRuns: async () => ({ runs: [summary] }),
+    getAgenticRun: async () => ({ run: { ...summary, summaryOnly: false, status: 'completed', lastSequence: 8 } })
+  });
+  await workspace.refreshAgenticRuns();
+  assert.equal(run('a1').status, 'completed');
+  assert.equal(transcript.agenticInputBlocked(), false, 'completed detail must unlock the composer');
+  assert.equal(state.agenticRunLastSequenceById.a1, 8);
+}
+
+async function terminalRender() {
+  const { emit, paints, state } = harness({ listAgenticApprovals: async () => ({ approvals: [] }) });
+  state.agenticApprovalsLoaded = true;
+  state.agenticApprovals = [];
+  emit('a', 'a1', 1, { type: 'run_terminal', output: { status: 'completed', finalText: 'done' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(paints, ['shell'], 'the shell already renders the transcript and unchanged approvals');
 }
 
 async function backgroundEvents() {
@@ -349,7 +370,7 @@ async function attachmentOwnership() {
 }
 
 async function main() {
-  const checks = [backgroundEvents, overlappingCancel, cancelPendingStart, overlappingFollowUps, approvalOwnership,
+  const checks = [completedDuringRefresh, terminalRender, backgroundEvents, overlappingCancel, cancelPendingStart, overlappingFollowUps, approvalOwnership,
     concurrentApprovalLists, remainingApproval, discoveredSuccessor, hydratedQuestionResolution, liveInputOwnership, attachmentOwnership];
   const results = await Promise.allSettled(checks.map(check => check()));
   const failures = results.flatMap((result, i) => result.status === 'rejected' ? [checks[i].name + ': ' + result.reason.stack] : []);

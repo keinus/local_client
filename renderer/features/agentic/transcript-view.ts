@@ -112,10 +112,15 @@ function createAgenticTranscriptView(dependencies: any = {}) {
     });
   }
 
-  function flushAgenticMessagesRender() {
+  function cancelPendingMessagesRender() {
     if (!agenticMessagesRenderFrame) return false;
     window.cancelAnimationFrame(agenticMessagesRenderFrame);
     agenticMessagesRenderFrame = 0;
+    return true;
+  }
+
+  function flushAgenticMessagesRender() {
+    if (!cancelPendingMessagesRender()) return false;
     if (!renderAgenticRunMessagesFromState()) renderAgenticMessages();
     return true;
   }
@@ -1189,6 +1194,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   function renderAgenticRunMessagesFromState(runId = '') {
     const id = String(runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
     if (!id) return false;
+    if (id === (state.agenticRunId || state.agenticSelectedRunId)) cancelPendingMessagesRender();
     // Late run callbacks may target history outside the currently displayed conversation.
     const run = agenticConversationRuns()
       .find((row) => agenticRunIdValue(row) === id);
@@ -1242,6 +1248,7 @@ function createAgenticTranscriptView(dependencies: any = {}) {
   }
 
   function renderAgenticMessages() {
+    cancelPendingMessagesRender();
     const box = document.getElementById('agenticMessages');
     if (!box) return;
     renderedThreadScrollKey = threadScrollKey();

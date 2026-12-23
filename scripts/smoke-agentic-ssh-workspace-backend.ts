@@ -198,6 +198,17 @@ async function main() {
       'both the imported record and the new record must live on the SSH workspace');
     assert(records.every(([, record]) => (record.mode & 0o777) === 0o600), 'SSH history records must be private');
     const reopened = await openAgenticWorkspaceHistory({ ...sshWorkspace, id: 'ws_other_install' }, backend);
+    const index = remote.nodes.get('/srv/project/.agentic/history/history-index.json');
+    assert(index && (index.mode & 0o777) === 0o600, 'SSH history index should be private');
+    const originalRead = reopened.files.readJson;
+    let recordReads = 0;
+    reopened.files.readJson = async (name, required) => {
+      if (name.startsWith('runs/')) recordReads++;
+      return originalRead(name, required);
+    };
+    const preview = await reopened.list({ recentConversations: true, limit: 5 });
+    assert(preview.runs[0]?.runId === 'recent' && preview.runs[0].status === 'completed' && !recordReads,
+      'SSH previews must reuse the saved index without downloading run files');
     const run = await reopened.get('recent', { threadId: 'shared-thread' });
     assert(run?.finalText === 'Workspace answer' && run?.workspaceId === 'ws_other_install', 'fresh profile must reopen remote history');
     assert((await reopened.get('recent', { threadId: 'different-thread' })) === null, 'run detail must be scoped to its thread');

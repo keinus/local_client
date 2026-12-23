@@ -405,7 +405,14 @@ function saveWorkspaceAgenticRun(workspaceRoot, input: any = {}) {
   const filePath = runFilePath(workspaceRoot, runId);
   const existing = readJson(filePath);
   const record = normalizeRunRecord(mergeWorkspaceRunInput(existing, input));
+  const before = fs.statSync(path.dirname(filePath), { throwIfNoEntry: false })?.mtimeMs;
   writeWorkspaceJson(filePath, record, 0o600);
+  // A failed cache update must never turn a successful run save into a failure.
+  try {
+    workspaceRunEntries(workspaceRoot, { saved: { filePath, record, before } });
+  } catch {
+    localIndexes.delete(workspaceRunDir(workspaceRoot));
+  }
   return {
     ...record,
     filePath
@@ -441,39 +448,79 @@ function workspaceRunSummary(run) {
   };
 }
 
-// A workspace may already contain years of v1/v2 JSON files. Keep only compact
-// metadata for the last workspace read; a writer in another process or a copied
-// history file is discovered on the next read without a database migration.
-let cachedRunDirectory = '';
-let cachedRunFiles = new Map();
+const INDEX_FILE = 'history-index.json';
+const localIndexes = new Map();
 
-function workspaceRunEntries(workspaceRoot) {
+function newestFirst(a, b) {
+  return b.summary.completedAt.localeCompare(a.summary.completedAt)
+    || b.summary.runId.localeCompare(a.summary.runId);
+}
+
+function validIndex(value) {
+  return value?.version === 1 && Array.isArray(value.entries) && value.entries.every(entry =>
+    typeof entry?.name === 'string' && /^[^/\\:]+\.json$/.test(entry.name)
+    && typeof entry.summary?.runId === 'string' && typeof entry.summary.completedAt === 'string');
+}
+
+function workspaceRunEntries(workspaceRoot, options: any = {}) {
   const dir = workspaceRunDir(workspaceRoot);
-  let files;
-  try {
-    files = fs.readdirSync(dir, { withFileTypes: true });
-  } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  }
-  const entries = new Map();
-  for (const file of files) {
-    if (!file.isFile() || !file.name.endsWith('.json')) continue;
-    const filePath = path.join(dir, file.name);
-    const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-    if (!stat) continue;
-    let entry = dir === cachedRunDirectory ? cachedRunFiles.get(file.name) : null;
-    if (!entry || stat.mtimeMs !== entry.mtimeMs || stat.ctimeMs !== entry.ctimeMs || stat.size !== entry.size) {
-      const run = readJson(filePath);
-      if (!(run?.runId || run?.run_id)) continue;
-      entry = { filePath, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, summary: workspaceRunSummary(run) };
+  const directory = fs.statSync(dir, { throwIfNoEntry: false });
+  if (!directory) return [];
+  const indexPath = path.join(workspaceHistoryDir(workspaceRoot), INDEX_FILE);
+  const stat = fs.lstatSync(indexPath, { throwIfNoEntry: false });
+  const stamp = stat?.isFile() ? [stat.mtimeMs, stat.ctimeMs, stat.size].join(':') : '';
+  let indexStamp = stamp;
+  const cached = localIndexes.get(dir);
+  let index = stamp && cached?.stamp === stamp ? cached.index : null;
+  if (!index && stamp) {
+    try {
+      const saved = readJson(indexPath);
+      if (validIndex(saved)) index = saved;
+    } catch {
+      // A missing or unreadable index is recoverable from the run files.
     }
-    entries.set(file.name, entry);
   }
-  cachedRunDirectory = dir;
-  cachedRunFiles = entries;
-  return [...entries.values()].sort((a, b) => b.summary.completedAt.localeCompare(a.summary.completedAt)
-    || b.summary.runId.localeCompare(a.summary.runId));
+  // Atomic run replacements change the directory timestamp. Full searches also
+  // check individual file metadata to discover edits made outside the app.
+  if (!options.useIndex || index?.directoryTime !== directory.mtimeMs) {
+    const previous = new Map<string, any>(index?.entries.map(row => [row.name, row]));
+    const incremental = options.saved && index && index.directoryTime === options.saved.before;
+    const entries = incremental ? index.entries.filter(row => row.name !== path.basename(options.saved.filePath)) : [];
+    let changed = !index || index.directoryTime !== directory.mtimeMs;
+    const names = incremental ? [path.basename(options.saved.filePath)] : fs.readdirSync(dir, { withFileTypes: true })
+      .filter(file => file.isFile() && file.name.endsWith('.json')).map(file => file.name);
+    for (const name of names) {
+      const filePath = path.join(dir, name);
+      const info = fs.statSync(filePath, { throwIfNoEntry: false });
+      if (!info) continue;
+      const known = previous.get(name);
+      const saved = filePath === options.saved?.filePath ? options.saved.record : null;
+      if (!saved && known && info.mtimeMs === known.mtimeMs && info.ctimeMs === known.ctimeMs && info.size === known.size) {
+        entries.push(known);
+        continue;
+      }
+      changed = true;
+      const run = saved || readJson(filePath);
+      if (!(run?.runId || run?.run_id)) continue;
+      entries.push({ name, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, summary: workspaceRunSummary(run) });
+    }
+    if (changed || entries.length !== previous.size) {
+      index = { version: 1, directoryTime: directory.mtimeMs, entries: entries.sort(newestFirst) };
+      try {
+        writeWorkspaceJson(indexPath, index, 0o600);
+        const written = fs.statSync(indexPath);
+        indexStamp = [written.mtimeMs, written.ctimeMs, written.size].join(':');
+      } catch {
+        indexStamp = '';
+      }
+    }
+  }
+  localIndexes.delete(dir);
+  if (indexStamp) localIndexes.set(dir, { stamp: indexStamp, index });
+  if (localIndexes.size > 10) localIndexes.delete(localIndexes.keys().next().value);
+  if (options.saved) return [];
+  if (options.summaries) return index.entries;
+  return index.entries.map(entry => ({ summary: entry.summary, filePath: path.join(dir, entry.name) }));
 }
 
 function matchesWorkspace(run, workspaceId) {
@@ -481,11 +528,32 @@ function matchesWorkspace(run, workspaceId) {
   return !workspaceId || !run.workspaceId || run.workspaceId === workspaceId;
 }
 
+function recentConversationPage(entries, limit) {
+  // Keep the first prompt and status history of each selected conversation.
+  const threads = new Set();
+  const runs = [];
+  let hasMore = false;
+  for (const { summary } of entries) {
+    const key = summary.threadId ? 'thread:' + summary.threadId : 'run:' + summary.runId;
+    if (threads.size >= limit && !threads.has(key)) {
+      hasMore = true;
+      continue;
+    }
+    threads.add(key);
+    runs.push(summary);
+  }
+  return { runs, hasMore };
+}
+
 function listWorkspaceAgenticRunPage(workspaceRoot, options: any = {}) {
   const threadId = String(options.threadId || options.thread_id || '').trim();
   const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
-  const entries = workspaceRunEntries(workspaceRoot).filter(({ summary }) => (!threadId || summary.threadId === threadId)
+  const entries = workspaceRunEntries(workspaceRoot, {
+    useIndex: options.recentConversations || Boolean(threadId),
+    summaries: options.recentConversations || options.historyIndex === true
+  }).filter(({ summary }) => (!threadId || summary.threadId === threadId)
     && matchesWorkspace(summary, workspaceId));
+  if (options.recentConversations) return recentConversationPage(entries, options.limit);
   if (options.historyIndex === true) return { runs: entries.map(entry => entry.summary), hasMore: false };
   const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
   const runs = readWorkspaceRunEntries(entries.slice(0, limit));
@@ -493,12 +561,19 @@ function listWorkspaceAgenticRunPage(workspaceRoot, options: any = {}) {
 }
 
 function readWorkspaceRunEntries(entries) {
-  return entries.map(entry => readJson(entry.filePath)).filter(Boolean).map(normalizeRunRecord);
+  return entries.map(entry => {
+    if (!fs.lstatSync(entry.filePath, { throwIfNoEntry: false })?.isFile()) return null;
+    const row = readJson(entry.filePath);
+    if (!row) return null;
+    const run = normalizeRunRecord(row);
+    return run.runId === entry.summary.runId && run.threadId === entry.summary.threadId
+      && run.workspaceId === entry.summary.workspaceId ? run : null;
+  }).filter(Boolean);
 }
 
 function getWorkspaceAgenticRunContext(workspaceRoot, run) {
   if (!run?.threadId) return [];
-  const entries = workspaceRunEntries(workspaceRoot).filter(({ summary }) => summary.threadId === run.threadId
+  const entries = workspaceRunEntries(workspaceRoot, { useIndex: true }).filter(({ summary }) => summary.threadId === run.threadId
     && summary.runId !== run.runId && matchesWorkspace(summary, run.workspaceId));
   return readWorkspaceRunEntries(entries);
 }
@@ -521,7 +596,7 @@ function getWorkspaceAgenticRun(workspaceRoot, runId, options: any = {}) {
   const entry = workspaceRunEntries(workspaceRoot).find(entry => entry.summary.runId === id && matches(entry.summary));
   const row = entry && readJson(entry.filePath);
   const record = row && normalizeRunRecord(row);
-  return record && matches(record) ? record : null;
+  return record && record.runId === id && matches(record) ? record : null;
 }
 
 function compactConversationText(text, limit) {
@@ -545,8 +620,7 @@ function buildWorkspaceConversationMessages(runs, currentContent) {
 }
 
 const sshImports = new Map();
-let cachedSshDirectory = '';
-let cachedSshFiles = new Map();
+const sshIndexUpdates = new Map();
 
 async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot = '') {
   const files = createWorkspaceHistoryFiles(workspace, backend);
@@ -588,7 +662,7 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
   }
   const cacheKey = `${workspace.id}:${files.root}`;
 
-  async function save(input) {
+  async function save(input, importing = false) {
     const runId = String(input.runId || input.run_id || '').trim();
     if (!runId) throw new Error('agentic_run_id_required');
     const name = runName(runId);
@@ -596,42 +670,56 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
     const run = attachWorkspace(normalizeRunRecord(mergeWorkspaceRunInput(existing, input)));
     await files.ensureGitignore();
     await files.writeJson(name, run);
-    if (cacheKey === cachedSshDirectory) cachedSshFiles.delete(path.posix.basename(name));
+    if (!importing) {
+      const pending = (sshIndexUpdates.get(cacheKey) || Promise.resolve())
+        .then(() => remoteRuns('', { name, run })).catch(() => {
+          // The next read can rebuild a missing index from the saved runs.
+        });
+      sshIndexUpdates.set(cacheKey, pending);
+      await pending;
+      if (sshIndexUpdates.get(cacheKey) === pending) sshIndexUpdates.delete(cacheKey);
+    }
     return run;
   }
 
-  async function remoteRuns(threadId = '') {
-    const entries = (await files.list('runs')).filter(entry => entry.name.endsWith('.json'));
-    const previous = cacheKey === cachedSshDirectory ? cachedSshFiles : new Map();
-    const cache = new Map();
-    const checkedAt = Date.now();
+  async function remoteRuns(threadId = '', saved = null) {
+    const [listing, index] = await Promise.all([files.list('runs'), files.readJson(INDEX_FILE).catch(() => null)]);
+    const entries = listing.filter(entry => entry.name.endsWith('.json'));
+    const previous = new Map<string, any>(validIndex(index) ? index.entries.map(row => [row.name, row]) : []);
     const runs = [];
-    for (let index = 0; index < entries.length; index += 8) {
-      const rows = await Promise.all(entries.slice(index, index + 8).map(async entry => {
-        const name = `runs/${entry.name}`;
+    let changed = entries.length !== previous.size;
+    for (let offset = 0; offset < entries.length; offset += 8) {
+      const rows = await Promise.all(entries.slice(offset, offset + 8).map(async entry => {
+        const name = 'runs/' + entry.name;
         const known = previous.get(entry.name);
-        if (known && known.size === entry.size && known.mtimeMs === entry.mtimeMs && checkedAt - known.checkedAt < 30000) return { name, cached: known };
-        const row = await files.readJson(name);
+        if (saved?.name !== name && known && known.size === entry.size && known.mtimeMs === entry.mtimeMs) {
+          return known;
+        }
+        changed = true;
+        const row = saved?.name === name ? saved.run : await files.readJson(name);
         if (!(row?.runId || row?.run_id)) return null;
-        return { name, row, cached: { size: entry.size, mtimeMs: entry.mtimeMs, checkedAt, summary: workspaceRunSummary(row) } };
+        return { name: entry.name, size: entry.size, mtimeMs: entry.mtimeMs, summary: workspaceRunSummary(row) };
       }));
-      for (const entry of rows.filter(Boolean)) {
-        const { summary } = entry.cached;
-        cache.set(path.posix.basename(entry.name), entry.cached);
-        if (!threadId || summary.threadId === threadId) runs.push({ ...entry, summary });
-      }
+      runs.push(...rows.filter(Boolean));
     }
-    cachedSshDirectory = cacheKey;
-    cachedSshFiles = cache;
-    return runs.sort((a, b) => b.summary.completedAt.localeCompare(a.summary.completedAt)
-      || b.summary.runId.localeCompare(a.summary.runId));
+    const sorted = changed ? runs.sort(newestFirst) : index?.entries || [];
+    if (changed) {
+      await files.writeJson(INDEX_FILE, { version: 1, entries: sorted }).catch(() => {});
+    }
+    return sorted.filter(entry => !threadId || entry.summary.threadId === threadId)
+      .map(entry => ({ name: 'runs/' + entry.name, summary: entry.summary }));
   }
 
   async function readRemoteRows(entries) {
     const runs = [];
     for (let index = 0; index < entries.length; index += 8) {
-      const rows = await Promise.all(entries.slice(index, index + 8).map(entry => entry.row || files.readJson(entry.name)));
-      runs.push(...rows.filter(Boolean).map(row => attachWorkspace(normalizeRunRecord(row))));
+      const rows = await Promise.all(entries.slice(index, index + 8).map(async entry => {
+        const row = await files.readJson(entry.name);
+        if (!row) return null;
+        const run = normalizeRunRecord(row);
+        return run.runId === entry.summary.runId && run.threadId === entry.summary.threadId ? attachWorkspace(run) : null;
+      }));
+      runs.push(...rows.filter(Boolean));
     }
     return runs;
   }
@@ -645,7 +733,7 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
         for (const entry of workspaceRunEntries(legacyRoot)) {
           const row = readJson(entry.filePath);
           if (row && entry.summary.workspaceId === workspace.id && !await files.readJson(runName(entry.summary.runId))) {
-            await save(row);
+            await save(row, true);
           }
         }
         await files.writeJson('legacy-imported.json', { version: 1 });
@@ -666,6 +754,10 @@ async function openAgenticWorkspaceHistory(workspace, backend = null, legacyRoot
       const threadId = String(options.threadId || options.thread_id || '').trim();
       const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
       const rows = (await remoteRuns(threadId)).filter(entry => matchesWorkspace(entry.summary, workspaceId));
+      if (options.recentConversations) {
+        const page = recentConversationPage(rows, options.limit);
+        return { ...page, runs: page.runs.map(attachWorkspace) };
+      }
       if (options.historyIndex === true) return { runs: rows.map(entry => attachWorkspace(entry.summary)), hasMore: false };
       const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
       return { runs: await readRemoteRows(rows.slice(0, limit)), hasMore: rows.length > limit };

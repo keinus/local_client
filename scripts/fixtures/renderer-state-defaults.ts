@@ -102,7 +102,7 @@ const stateDefaults = {
   agenticTaskSearchQuery: '',
   agenticHistoryIndex: null,
   agenticHistoryHasMore: false,
-  agenticHistoryLimit: 100,
+  agenticHistoryLimit: 5,
   agenticHistoryPending: '',
   agenticHistoryError: null,
   agenticWorkspaceMenuOpen: '',

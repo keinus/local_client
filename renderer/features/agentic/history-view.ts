@@ -144,15 +144,22 @@ function createAgenticHistoryView(dependencies: any = {}) {
         else if (current) body = renderCurrentHistory();
         else if (project.error) body = '<p class="empty-note">대화를 불러오지 못했습니다.</p>';
         else if (!project.runs) body = '<p class="empty-note">불러오는 중…</p>';
-        else body = groupHistoryConversations(runs).map(({ first, latest }) => {
-          const title = runTitle(first);
-          const status = waitingIds.has(runIdValue(latest)) ? 'waiting_approval' : latest.status;
-          return `<button ${attr} class="agentic-run-item" data-agentic-project-action="open" data-project-run="${escAttr(runIdValue(latest))}"
-            data-agentic-history-status="${escAttr(status)}" title="${escAttr(title)}">
-            <span class="agentic-history-dot" aria-hidden="true"></span><span class="agentic-run-item-main"><strong>${esc(title)}</strong></span>
-            ${status === 'waiting_approval' || status === 'running' ? `<span class="agentic-history-detail">${status === 'running' ? '실행 중' : '승인 대기'}</span>` : ''}
-          </button>`;
-        }).join('') || '<p class="empty-note">아직 대화가 없습니다.</p>';
+        else {
+          const conversations = groupHistoryConversations(runs);
+          const visible = project.showAll ? conversations : conversations.slice(0, 5);
+          body = visible.map(({ first, latest }) => {
+            const title = runTitle(first);
+            const status = waitingIds.has(runIdValue(latest)) ? 'waiting_approval' : latest.status;
+            return `<button ${attr} class="agentic-run-item" data-agentic-project-action="open" data-project-run="${escAttr(runIdValue(latest))}"
+              data-agentic-history-status="${escAttr(status)}" title="${escAttr(title)}">
+              <span class="agentic-history-dot" aria-hidden="true"></span><span class="agentic-run-item-main"><strong>${esc(title)}</strong></span>
+              ${status === 'waiting_approval' || status === 'running' ? `<span class="agentic-history-detail">${status === 'running' ? '실행 중' : '승인 대기'}</span>` : ''}
+            </button>`;
+          }).join('') || '<p class="empty-note">아직 대화가 없습니다.</p>';
+          if (project.hasMore || conversations.length > visible.length) {
+            body += `<button ${attr} class="secondary slim-btn" data-agentic-project-action="more">대화 더 보기</button>`;
+          }
+        }
       }
       rows.push(`<section class="agentic-project-group">
         <div class="agentic-project-row${current ? ' is-current' : ''}">
@@ -194,12 +201,12 @@ function createAgenticHistoryView(dependencies: any = {}) {
     const draftTitle = draft => draft.text.trim().split('\n')[0].slice(0, 100) || (draft.attachments.length ? '첨부한 새 대화' : '새 대화');
     const draftOnly = drafts.filter(draft => !matchingThreads.has(draft.threadId) &&
       (!query || (draft.text || draftTitle(draft)).toLocaleLowerCase('ko-KR').includes(query)));
-    const limit = state.agenticHistoryLimit || 100;
-    const conversations = matches.slice(0, limit);
-    const needsIndex = query || limit > 100;
+    const limit = state.agenticHistoryLimit || 5;
+    const conversations = matches.slice(0, Math.max(0, limit - draftOnly.length));
+    const needsIndex = query || limit > 5;
     const pending = state.agenticHistoryPending === 'index' && !needsIndex ? '' : state.agenticHistoryPending;
     const error = state.agenticHistoryError?.kind === 'index' && !needsIndex ? null : state.agenticHistoryError;
-    const more = matches.length > limit || (!index && state.agenticHistoryHasMore && !query);
+    const more = matches.length + draftOnly.length > limit || (!index && state.agenticHistoryHasMore && !query);
     let footer = '';
     if (pending) {
       const label = pending === 'detail' ? '선택한 대화를 여는 중…' : '프로젝트 대화를 불러오는 중…';
@@ -218,7 +225,7 @@ function createAgenticHistoryView(dependencies: any = {}) {
     const today = new Date();
     const todayStart = today.setHours(0, 0, 0, 0);
     const rows: string[] = [];
-    for (const draft of draftOnly) {
+    for (const draft of draftOnly.slice(0, limit)) {
       const selected = !state.agenticSelectedRunId && draft.threadId === state.agenticThreadId;
       const title = draftTitle(draft);
       const model = draft.model || (selected && state.agenticModel) || defaultAgenticModelId?.() || '모델 미선택';

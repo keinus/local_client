@@ -1303,10 +1303,12 @@ function registerIpc({
     const scopedThreadId = p.threadScoped === true || p.thread_scoped === true ? threadId : '';
     const historyIndex = p.historyIndex === true;
     const summaries = p.summaries === true && !historyIndex;
+    const recentConversations = summaries && p.recentConversations === true;
     const page = await history.list({
       ...(history.files.remote ? {} : { workspaceId }),
       threadId: scopedThreadId,
       historyIndex: historyIndex || summaries,
+      recentConversations,
       limit
     });
     const activeSnapshots = desktopAgenticRuns.listSnapshots({
@@ -1319,10 +1321,11 @@ function registerIpc({
     for (const active of activeRows) {
       if (!runs.some(run => run.runId === active.runId)) runs.unshift(active);
     }
-    const hasMore = !historyIndex && (page.hasMore || runs.length > limit);
-    const additionalActiveRuns = !historyIndex && runs.length > limit
+    const limitRuns = !historyIndex && !recentConversations;
+    const hasMore = page.hasMore || (limitRuns && runs.length > limit);
+    const additionalActiveRuns = limitRuns && runs.length > limit
       ? runs.slice(limit).filter(run => activeById.has(run.runId)) : [];
-    if (!historyIndex) runs = runs.slice(0, limit);
+    if (limitRuns) runs = runs.slice(0, limit);
     runs = runs.map(run => {
       if (run.status !== 'running' || activeById.has(run.runId)) return run;
       return historyIndex || summaries ? { ...run, status: 'failed' } : interruptedWorkspaceRun(run, run.updatedAt || run.completedAt);

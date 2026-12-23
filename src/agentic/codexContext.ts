@@ -52,10 +52,15 @@ async function writeCodexContextCatalog(home, runtime) {
   return file;
 }
 
+function codexCompletionLimit(runtime) {
+  const limit = runtime.modelProfile?.generation?.maxCompletionTokens;
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+}
+
 function codexContextConfig(runtime) {
   const window = contextTokens(runtime.contextWindowTokens);
   if (!window) return {};
-  const reserve = resolveOutputReserveTokens({}, runtime.model, runtime.modelProfile, window);
+  const reserve = resolveOutputReserveTokens({ max_completion_tokens: codexCompletionLimit(runtime) }, runtime.model, runtime.modelProfile, window);
   const { auto } = computeThresholds(window, undefined, reserve);
   return { model_context_window: window, model_auto_compact_token_limit: Math.max(1, Math.floor(auto)) };
 }
@@ -79,4 +84,4 @@ function recoveryContextWindow(runtime, error) {
   return contextTokens(Math.floor((current || DEFAULT_CONTEXT_WINDOW_TOKENS) * 0.8));
 }
 
-module.exports = { discoverCodexContextWindow, writeCodexContextCatalog, codexContextConfig, readContextRejection, recoveryContextWindow };
+module.exports = { discoverCodexContextWindow, writeCodexContextCatalog, codexCompletionLimit, codexContextConfig, readContextRejection, recoveryContextWindow };

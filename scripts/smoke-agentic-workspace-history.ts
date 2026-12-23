@@ -20,6 +20,22 @@ function main() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-workspace-history-'));
   const workspaceRoot = path.join(tempRoot, 'repo');
   fs.mkdirSync(workspaceRoot, { recursive: true });
+  const indexed = path.join(tempRoot, 'indexed');
+  const indexFile = path.join(workspaceRunDir(indexed), '..', 'history-index.json');
+  for (let i = 0; i < 7; i++) {
+    saveWorkspaceAgenticRun(indexed, { runId: 'r' + i, threadId: 't' + i, prompt: 'prompt ' + i,
+      finalText: 'private full response', completedAt: new Date(1000 * i).toISOString() });
+  }
+  assert(fs.existsSync(indexFile), 'saves must persist the sorted project index');
+  const recent = () => listWorkspaceAgenticRuns(indexed, { recentConversations: true, limit: 5 });
+  assert(recent().map(row => row.runId).join() === 'r6,r5,r4,r3,r2', 'recent history should be newest first');
+  saveWorkspaceAgenticRun(indexed, { runId: 'r1', completedAt: new Date(9000).toISOString() });
+  const stored = fs.readFileSync(indexFile, 'utf8');
+  assert(!stored.includes('private full response') && JSON.parse(stored).entries[0].summary.runId === 'r1',
+    'updating a run must move its summary to the front without storing the response');
+  fs.writeFileSync(indexFile, '{');
+  assert(recent()[0].runId === 'r1' && JSON.parse(fs.readFileSync(indexFile, 'utf8')).entries.length === 7,
+    'invalid indexes must rebuild from the source records');
 
   const statusWorkspaceRoot = path.join(tempRoot, 'status-repo');
   saveWorkspaceAgenticRun(statusWorkspaceRoot, { runId: 'status-transition', status: 'running', statusDetail: '도구 응답 대기' });

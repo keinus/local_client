@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { pipeline } = require('node:stream/promises');
 const { codexProviderBaseUrl } = require('./agentic/codexConfig');
-const { readContextRejection } = require('./agentic/codexContext');
+const { codexCompletionLimit, readContextRejection } = require('./agentic/codexContext');
 const { DEFAULT_IMAGE_TOKEN_ESTIMATE, estimateTextTokens, resolveContextWindowTokens } = require('./contextWindow/tokenEstimation');
 const { resolveOutputReserveTokens } = require('./contextWindow/requestPreflight');
 const { computeThresholds } = require('./contextWindow/thresholds');
@@ -202,6 +202,10 @@ async function openCodexResponsesGateway(runtime, signal, { overrides = {}, agen
     });
     try {
       const incoming = responseRoute ? { ...JSON.parse(await readBody(req)), ...overrides } : null;
+      if (agentic && req.url === '/v1/responses') {
+        const limit = codexCompletionLimit(runtime);
+        if (limit != null) incoming.max_output_tokens = limit;
+      }
       const payload = agentic && incoming ? omitMalformedToolHistory(incoming) : incoming;
       if (allowedFunctionTools && Array.isArray(payload?.tools)) {
         payload.tools = payload.tools.filter(tool => tool?.type === 'function' && allowedFunctionTools.includes(tool.name));

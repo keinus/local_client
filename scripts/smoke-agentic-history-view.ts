@@ -147,7 +147,9 @@ async function checkArchivedHistory() {
       runIdValue: run => run.runId, runTitle: run => run.prompt, runTimeLabel: String,
       runPresentation: run => ({ status: run.status, statusLabel: run.status === 'failed' ? '실패' : '완료' }) });
     await workspace.refreshAgenticRuns({ autoSelect: false });
-    assert.equal(state.agenticRuns.length, 100);
+    assert.equal(state.agenticRuns.length, 5);
+    assert.equal(indexRequests, 0, 'initial render must not request the full index');
+    assert.equal((view.renderAgenticHistoryList().match(/data-agentic-run-id=/g) || []).length, 5);
     assert(state.agenticRuns.every(run => run.summaryOnly && !('events' in run) && !('finalText' in run)));
     assert.equal(detailRequests, 0);
     assert.doesNotMatch(view.renderAgenticHistoryList(), /오래된 고유 제목/);
@@ -261,6 +263,15 @@ async function checkArchivedHistory() {
     assert.equal(state.agenticWorkspaceId, other.id);
     assert.equal(state.agenticSelectedRunId, 'outside');
     assert.equal(state.agenticWorkspaceRootLabel, otherRoot);
+    await new Promise(resolve => setImmediate(resolve));
+    const preview = view.renderAgenticHistoryList();
+    assert.equal((preview.match(/data-project-run=/g) || []).length, 5);
+    assert.match(preview, /data-agentic-project-action="more"/);
+    assert.doesNotMatch(preview, /data-agentic-history-more/);
+    const beforeExpand = indexRequests;
+    await workspace.projectAction(archive.id, 'more');
+    assert.equal(indexRequests, beforeExpand + 1);
+    assert.equal((view.renderAgenticHistoryList().match(/data-project-run=/g) || []).length, 101);
     const beforeNew = detailRequests;
     await workspace.projectAction(archive.id, 'new');
     assert.equal(detailRequests, beforeNew);

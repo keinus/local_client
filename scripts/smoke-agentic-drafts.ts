@@ -26,7 +26,7 @@ function openEditor(api: any = null, reconnectProject = undefined) {
   return { state, composer, workspace };
 }
 
-async function checkSshConversationCache() {
+async function checkConversationCache(kind) {
   let revision = '1';
   let archived = false;
   let details = 0;
@@ -47,14 +47,14 @@ async function checkSshConversationCache() {
     }
   });
   for (const id of ['a', 'b']) {
-    await workspace.applyAgenticWorkspaceSelection({ id, kind: 'ssh', connectionState: 'connected' });
+    await workspace.applyAgenticWorkspaceSelection({ id, kind, connectionState: 'connected' });
     await workspace.refreshAgenticRuns();
   }
   gate = new Promise<void>(resolve => { release = resolve; });
   archived = true;
   const returning = workspace.projectAction('a', 'open');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(workspace.selectedAgenticRun()?.finalText, 'a1', 'show cached SSH conversation before list returns');
+  assert.equal(workspace.selectedAgenticRun()?.finalText, 'a1', 'show cached ' + kind + ' conversation before list returns');
   release();
   await returning;
   assert.equal(details, 2, 'unchanged conversation should reuse its details');
@@ -430,7 +430,8 @@ async function checkPortableDrafts() {
 async function main() {
   await checkReloadDuringSubmission();
   await checkSshProjects();
-  await checkSshConversationCache();
+  await checkConversationCache('ssh');
+  await checkConversationCache('local');
   await checkWorkspaceReopen();
   await checkStorageFailuresAndRaces();
   await checkPortableDrafts();

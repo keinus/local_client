@@ -1,5 +1,6 @@
 const { readCodexFirstTurn, saveCodexFirstTurn, openWorkspaceCodexFirstTurn } = require('./codexSessionStore');
 const { contextWindowState } = require('../contextWindow/requestPreflight');
+const { codexCompletionLimit } = require('./codexContext');
 const { textInput } = require('./codexRunInput');
 
 function workspaceMemoryTokenBudget(runtime, input, developerInstructions, tools) {
@@ -8,7 +9,8 @@ function workspaceMemoryTokenBudget(runtime, input, developerInstructions, tools
     ? { ...profile, limit: { ...profile?.limit, context: runtime.contextWindowTokens } } : profile;
   // The shared estimator recognizes provider image parts, while app-server uses `image` here.
   const content = input.map(part => part.type === 'image' ? { type: 'image_url' } : part);
-  const body = { messages: [{ role: 'developer', content: developerInstructions }, { role: 'user', content }], tools };
+  const body = { messages: [{ role: 'developer', content: developerInstructions }, { role: 'user', content }], tools,
+    max_completion_tokens: codexCompletionLimit(runtime) };
   const state = contextWindowState({ body, model: runtime.model, modelProfile });
   return Math.max(0, Math.floor(state.thresholds.hard - state.estimatedInputTokens));
 }

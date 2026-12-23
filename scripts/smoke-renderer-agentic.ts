@@ -365,6 +365,10 @@ function assertTranscriptViewBehavior() {
   assert.equal(view.flushMessagesRender(), true);
   assert.deepStrictEqual(canceledFrames, [17]);
   assert.equal(view.flushMessagesRender(), false);
+  view.scheduleMessagesRender();
+  view.renderMessages();
+  assert.equal(view.flushMessagesRender(), false, 'a synchronous redraw supersedes the scheduled frame');
+  assert.deepStrictEqual(canceledFrames, [17, 17]);
 
   const liveFrames = [];
   const liveText = { nodeType: 3, data: '검사 결과를', appendData(text) { this.data += text; } };

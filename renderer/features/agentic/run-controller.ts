@@ -35,9 +35,7 @@ function createAgenticRunController(dependencies: any = {}) {
   } = transcript;
   const {
     scheduleMessagesRender: scheduleAgenticMessagesRender,
-    flushMessagesRender: flushAgenticMessagesRender,
     renderRunMessagesFromState: renderAgenticRunMessagesFromState,
-    renderMessages: renderAgenticMessages,
     appendLiveOutput: appendAgenticLiveOutput,
     appendLiveThinking: appendAgenticLiveThinking,
     patchStructuredEventGroup: patchAgenticStructuredEventGroup,
@@ -389,7 +387,10 @@ function createAgenticRunController(dependencies: any = {}) {
   }
 
   function refreshApprovalsForRun(workspaceId, threadId, runId = '') {
+    const emptyBefore = state.agenticApprovalsLoaded && !state.agenticApprovals?.length;
     void refreshAgenticApprovals(threadId).then(() => {
+      if (!runId && emptyBefore && state.agenticApprovalsLoaded && !state.agenticApprovals?.length &&
+        activeAgenticRun()?.status === 'completed') return;
       if (workspaceId === state.agenticWorkspaceId && threadId === state.agenticThreadId) renderRunUpdate(workspaceId, threadId, runId);
     });
   }
@@ -1070,9 +1071,7 @@ function createAgenticRunController(dependencies: any = {}) {
           state.agenticCanceling = false;
           if (output.historySaved === false) state.agenticComposerNotice = '워크스페이스에 작업 기록을 저장하지 못했습니다.';
         }
-        if (visible && !flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
-          renderAgenticMessages();
-        }
+        // The shell updates the composer and renders the terminal transcript in one pass.
         renderRunUpdate(workspaceId, threadId, runId);
         refreshApprovalsForRun(workspaceId, threadId);
         clearTimeout(liveGitRefreshTimer);

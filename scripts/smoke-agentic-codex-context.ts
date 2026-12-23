@@ -41,6 +41,8 @@ async function main() {
   let serverWindow = 256000;
   let configuredWindow = 256000;
   let regular = 0;
+  let maxCompletionTokens: number | null = 12345;
+  let sentLimit;
   let pendingInput;
   let compaction = 0;
   let serverError;
@@ -75,6 +77,7 @@ async function main() {
         return replyCodexText(res, 'Compacted history. The prior command was already executed.');
       }
       requests.push('turn');
+      sentLimit = body.max_output_tokens;
       regular += 1;
       if (mode === 'offline') {
         if (regular === 1) return replyCodexCall(res, 'ssh_run_command', { command: 'pwd', cwd: '.' }, 'before-outage');
@@ -115,12 +118,17 @@ async function main() {
     dataRoot, threadId, runId: threadId,
     workspaceContext: { kind: 'ssh', workspaceId: 'fixture', workspaceRoot: '/workspace', backend },
     runtime: { model, baseUrl: 'http://127.0.0.1:' + (server.address() as any).port + '/v1',
-      modelProfile: mode === 'resize' ? { contextWindowSource: 'configured', limit: { context: configuredWindow } }
+      modelProfile: mode === 'resize' ? { contextWindowSource: 'configured', limit: { context: configuredWindow },
+        generation: { maxCompletionTokens } }
         : mode === 'large-window' ? { contextWindowSource: 'configured', limit: { context: 1048576 } } : undefined },
     messages: [{ role: 'user', content }], signal: AbortSignal.timeout(30000)
   });
   try {
     const initial = await execute('resize', 'Start.');
+    assert.equal(sentLimit, 12345);
+    maxCompletionTokens = null;
+    await execute('resize', 'Use the server default.');
+    assert.equal(sentLimit, undefined);
     configuredWindow = 512000;
     const limited = await execute('resize', 'Continue under the server cap.');
     assert.equal(limited.events.filter(row => row.type === 'context_window').at(-1)?.output.contextWindowTokens, 256000);

@@ -43,6 +43,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
   let selectionGeneration = 0;
   const projects = new Map();
   const projectReads = new Map();
+  const recentProjects = new Set();
+  const recentHistory = { summaries: true, recentConversations: true, limit: 5 };
 
   function projectHidden(id, hidden?: boolean) {
     const key = 'private-archive:hidden-ssh-project:' + id;
@@ -79,12 +81,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
     try {
       const api = getAppApi();
       const [out, pending] = await Promise.all([
-        api.listAgenticRuns({ workspaceId: id, historyIndex: true }),
+        api.listAgenticRuns({ workspaceId: id, ...(project.showAll ? { historyIndex: true } : recentHistory) }),
         api.listAgenticApprovals?.({ workspaceId: id })
       ]);
       if (projectReads.get(id) !== request) return;
       if (!Array.isArray(out?.runs)) throw new Error('history_unavailable');
-      project.runs = out.runs;
+      project.runs = out.runs.map(row => ({ ...row, summaryOnly: true }));
+      project.hasMore = out.hasMore;
       project.approvals = pending?.approvals || [];
     } catch {
       if (projectReads.get(id) === request) project.error = true;
@@ -133,6 +136,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     }
     clearTimeout(project.refreshTimer);
     projectReads.delete(id);
+    recentProjects.delete(project);
     projects.delete(id);
     projectHidden(id, true);
     if (id !== state.agenticWorkspaceId) {
@@ -153,8 +157,18 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const project = projects.get(id);
     if (!project || project.removing || Number(state.agenticAttachmentPendingCount || 0) > 0) return;
     if (action === 'remove') return removeProject(project);
+    if (action === 'more') {
+      project.showAll = true;
+      return readProjectHistory(id);
+    }
     if (action === 'toggle') {
       project.expanded = !project.expanded;
+      if (!project.expanded) {
+        project.showAll = false;
+        if (id === state.agenticWorkspaceId && !state.agenticTaskSearchQuery) {
+          state.agenticHistoryLimit = recentHistory.limit;
+        }
+      }
       renderHistory?.();
       if (project.expanded) await readProjectHistory(id);
       return;
@@ -201,10 +215,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
     render({ preserveMessages: false });
   }
 
-  function resetHistorySearch(query = '') {
+  function resetHistorySearch(query = '', limit = query.trim() ? 100 : recentHistory.limit) {
     selectionGeneration += 1;
     state.agenticTaskSearchQuery = query;
-    state.agenticHistoryLimit = 100;
+    state.agenticHistoryLimit = limit;
     if (state.agenticHistoryPending === 'detail') state.agenticHistoryPending = '';
     if (state.agenticHistoryError?.kind === 'detail') state.agenticHistoryError = null;
   }
@@ -245,7 +259,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
   }
 
   function showMoreHistory() {
-    state.agenticHistoryLimit = Number(state.agenticHistoryLimit || 100) + 100;
+    state.agenticHistoryLimit = Number(state.agenticHistoryLimit || recentHistory.limit) + 100;
     return loadHistoryIndex();
   }
 
@@ -263,11 +277,9 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const events = Array.isArray(run?.agenticEvents)
       ? run.agenticEvents
       : Array.isArray(run?.events) ? run.events : [];
-    return Math.max(
-      0,
-      Number(run?.lastSequence || run?.last_sequence || 0) || 0,
-      ...events.map((event) => agenticEventIpcSequence(event))
-    );
+    let sequence = Math.max(0, Number(run?.lastSequence || run?.last_sequence || 0) || 0);
+    for (const event of events) sequence = Math.max(sequence, agenticEventIpcSequence(event));
+    return sequence;
   }
 
   function rebuildAgenticRunSequenceWatermarks(runs) {
@@ -394,23 +406,33 @@ function createAgenticWorkspace(dependencies: any = {}) {
     if (options.project && (options.project.removing || projects.get(workspaceId) !== options.project)) return false;
     const previousWorkspaceId = String(state.agenticWorkspaceId || '').trim();
     const previous = projects.get(previousWorkspaceId);
-    if (previous?.record.kind === 'ssh' && !isOffline(previous.record)) {
+    if (previous && !isOffline(previous.record)) {
       const selected = selectedAgenticRun();
       const threadId = state.agenticThreadId;
-      // Keep full messages only for the visible conversation of each connected project.
-      previous.conversation = selected && agenticRunThreadId(selected) === threadId && !needsThreadDetail(selected)
-        ? {
-          threadId,
-          selectedId: agenticRunIdValue(selected),
+      previous.approvals = state.agenticApprovals;
+      recentProjects.delete(previous);
+      previous.conversation = null;
+      if (selected && agenticRunThreadId(selected) === threadId && !needsThreadDetail(selected)) {
+        previous.conversation = {
+          threadId, selectedId: agenticRunIdValue(selected),
           runs: state.agenticRuns.filter(row => agenticRunThreadId(row) === threadId || row.summaryOnly),
           hasMore: state.agenticHistoryHasMore
-        } : null;
+        };
+        recentProjects.add(previous);
+        if (recentProjects.size > 10) {
+          const oldest = recentProjects.values().next().value;
+          oldest.conversation = null;
+          recentProjects.delete(oldest);
+        }
+      }
     }
     const project = rememberProject(workspace);
     if (workspace.kind === 'ssh' && !offline) projectHidden(workspaceId, false);
     const cached = !offline && project?.conversation;
     const restore = cached && cached.threadId === savedThreadId && (!options.runId || options.runId === cached.selectedId);
     if (project) {
+      project.showAll = false;
+      recentProjects.delete(project);
       project.conversation = null;
       project.expanded = true;
       projectReads.delete(workspaceId);
@@ -435,10 +457,10 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticWorkspaceConnectionState = state.agenticWorkspaceKind === 'ssh'
       ? String(workspace.connectionState || 'disconnected')
       : '';
-    state.agenticRuns = restore ? cached.runs : [];
+    state.agenticRuns = restore ? cached.runs : !offline && project?.runs ? [...project.runs] : [];
     indexRequest = null;
     state.agenticHistoryIndex = null;
-    state.agenticHistoryHasMore = restore ? cached.hasMore : false;
+    state.agenticHistoryHasMore = restore ? cached.hasMore : Boolean(project?.hasMore);
     state.agenticHistoryPending = '';
     state.agenticHistoryError = null;
     state.agenticRunId = '';
@@ -480,7 +502,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     state.agenticWorkspaceMenuOpen = '';
     state.agenticWorkInspectorOpen = false;
     saveStoredAgenticWorkspaceId(workspaceId);
-    if (previousWorkspaceId && previousWorkspaceId !== workspaceId) void readProjectHistory(previousWorkspaceId);
+    if (previous?.expanded && previousWorkspaceId !== workspaceId && !previous.runs) void readProjectHistory(previousWorkspaceId);
     if (options.event !== false) {
       state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
     }
@@ -513,16 +535,26 @@ function createAgenticWorkspace(dependencies: any = {}) {
     const threadToRestore = autoSelect && restoredThreadId === state.agenticThreadId ? restoredThreadId : '';
     const cachedThread = threadToRestore && selectedAgenticRun() && !needsThreadDetail(selectedAgenticRun());
     let restoredRun;
+    let archivedChanges = false;
     let out;
     try {
-      out = await appApi.listAgenticRuns({ workspaceId, limit: 100, summaries: true });
+      out = await appApi.listAgenticRuns({ workspaceId, ...recentHistory });
       if (out?.ok === false || !Array.isArray(out?.runs)) throw new Error('history_unavailable');
-      if (threadToRestore && !cachedThread && (out.hasMore ?? out.runs.length >= 100)
+      if (threadToRestore && (out.hasMore ?? out.runs.length >= recentHistory.limit)
         && refreshGeneration === state.agenticRunsRefreshGeneration && workspaceId === state.agenticWorkspaceId) {
         if (!out.runs.some(run => agenticRunThreadId(run) === threadToRestore)) {
-          const older = await appApi.listAgenticRuns({ workspaceId, threadId: threadToRestore, threadScoped: true, limit: 1, summaries: true });
+          const older = await appApi.listAgenticRuns({ workspaceId, threadId: threadToRestore, threadScoped: true,
+            ...(cachedThread ? { historyIndex: true } : { limit: 1, summaries: true }) });
           if (older?.ok === false || !Array.isArray(older?.runs)) throw new Error('history_unavailable');
-          restoredRun = older.runs.find(run => agenticRunThreadId(run) === threadToRestore);
+          if (cachedThread) {
+            const cached = new Map(state.agenticRuns.map(row => [agenticRunIdValue(row), row]));
+            archivedChanges = older.runs.some(row => {
+              const local: any = cached.get(agenticRunIdValue(row));
+              return !local || local.updatedAt !== row.updatedAt || local.status !== row.status;
+            });
+          } else {
+            restoredRun = older.runs.find(run => agenticRunThreadId(run) === threadToRestore);
+          }
         }
       }
     } catch (error) {
@@ -537,7 +569,13 @@ function createAgenticWorkspace(dependencies: any = {}) {
     if (threadToRestore) restoredThreadId = '';
     if (state.agenticHistoryPending === 'recent') state.agenticHistoryPending = '';
     if (state.agenticHistoryError?.kind === 'recent') state.agenticHistoryError = null;
-    state.agenticHistoryHasMore = out.hasMore ?? out.runs.length >= 100;
+    state.agenticHistoryHasMore = out.hasMore ?? out.runs.length >= recentHistory.limit;
+    const currentProject = projects.get(workspaceId);
+    if (currentProject) {
+      currentProject.runs = out.runs;
+      currentProject.hasMore = state.agenticHistoryHasMore;
+      currentProject.error = false;
+    }
     state.agenticHistoryIndex = null;
     indexRequest = null;
     if (state.agenticHistoryPending === 'index') state.agenticHistoryPending = '';
@@ -610,19 +648,8 @@ function createAgenticWorkspace(dependencies: any = {}) {
         activateAgenticThread(threadId, state.agenticSelectedRunId);
       }
     }
-    let archivedChanges = Boolean(threadToRestore && state.agenticHistoryHasMore);
-    if (state.agenticHistoryHasMore) {
-      const index = loadHistoryIndex();
-      if (cachedThread) {
-        await index;
-        if (refreshGeneration !== state.agenticRunsRefreshGeneration || selectionAtRequest !== selectionGeneration ||
-            workspaceId !== state.agenticWorkspaceId) return;
-        archivedChanges = state.agenticHistoryIndex?.some(row => {
-          if (agenticRunThreadId(row) !== threadToRestore) return false;
-          const local = localRunById.get(agenticRunIdValue(row));
-          return !local || local.updatedAt !== row.updatedAt || local.status !== row.status;
-        });
-      }
+    if (state.agenticTaskSearchQuery?.trim() || state.agenticHistoryLimit > recentHistory.limit) {
+      void loadHistoryIndex();
     }
     const selected = selectedAgenticRun();
     if (autoSelect && selected && (needsThreadDetail(selected) || archivedChanges)) {
@@ -663,7 +690,7 @@ function createAgenticWorkspace(dependencies: any = {}) {
     preserveSelectedThread = true;
     activateAgenticThread(agenticRunThreadId(run) || state.agenticThreadId, state.agenticSelectedRunId);
     state.agenticTaskInboxOpen = false;
-    resetHistorySearch();
+    resetHistorySearch('', state.agenticTaskSearchQuery ? recentHistory.limit : state.agenticHistoryLimit);
     state.agenticWorkspaceMenuOpen = '';
     render({ preserveMessages: false });
     return true;
@@ -723,7 +750,17 @@ function createAgenticWorkspace(dependencies: any = {}) {
       for (const row of recent) context.delete(agenticRunIdValue(row));
       const older = [...context.values()].sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
       state.agenticRuns = [...recent, ...older];
-      if (refreshGeneration) return true;
+      rebuildAgenticRunSequenceWatermarks(state.agenticRuns);
+      if (refreshGeneration) {
+        // The run can finish between the summary and detail reads.
+        if (threadId === state.agenticThreadId) {
+          const running = runningAgenticRunInThread(threadId);
+          if (running) state.agenticRunId = agenticRunIdValue(running);
+          state.agenticRunning = Boolean(running);
+          state.agenticCanceling = Boolean(running?.cancelPending);
+        }
+        return true;
+      }
       return selectLoadedRun(state.agenticRuns.find(row => agenticRunIdValue(row) === runId));
     } catch {
       if (selectionGeneration === generation && state.agenticWorkspaceId === workspaceId) state.agenticHistoryError = { kind: 'detail', runId };
